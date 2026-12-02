@@ -53,11 +53,94 @@
     // multi-step conversation produces several results that the model needs
     // to see together.
     insertMode: 'append',
+    autoSend: null,
+    autoRun: null,
+    // Reported by the bridge: true only when it was started with
+    // --agentic (npm run start:agentic).
+    allowAnyCommand: false,
+    // Desktop apps connected to the bridge; images and pages are read only then.
+    desktops: 0,
+    // A message the user queued while Gemini was working. It goes in front
+    // of the next automatic result, or alone once Gemini is idle.
+    queued: { text: '', files: [] },
     prompt: '',
     panel: null
   };
 
+  // ------------------------------------------------- background-tab timing
+  // Chromium throttles timers in hidden tabs to about once a second, and to
+  // about once a minute after five minutes. Agentic mode, Auto-send and the
+  // desktop mirror would then crawl while Gemini sits behind another window.
+  // So every wait goes through later(): a normal timer, which the extension's
+  // service worker can also fire early with a tick (awt:tick) while this tab
+  // is hidden and has work to do.
+  var waits = [];
+  function runWait(w) {
+    if (w.done) return;
+    w.done = true;
+    var i = waits.indexOf(w);
+    if (i !== -1) waits.splice(i, 1);
+    w.fn();
+  }
+  function later(fn, ms) {
+    var w = { due: Date.now() + (ms || 0), fn: fn, done: false };
+    waits.push(w);
+    window.setTimeout(function () { runWait(w); }, ms);
+    updateTicks();
+    return w;
+  }
+  function runDueWaits() {
+    var now = Date.now();
+    waits.slice().forEach(function (w) { if (w.due <= now) runWait(w); });
+  }
+
+  function tabHidden() {
+    return document.visibilityState === 'hidden' || document.hidden === true;
+  }
+
+  var ticking = false;
+  function needsTicks() {
+    if (!tabHidden()) return false;
+    return Boolean(state.autoRun || state.autoSend || waits.length || (state.config.mirror && state.desktops > 0));
+  }
+  // Tell the service worker whether this tab needs ticks. Sent only on change.
+  function updateTicks() {
+    var want = needsTicks();
+    if (want === ticking) return;
+    ticking = want;
+    try {
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
+        chrome.runtime.sendMessage({ type: 'awt:ticks', on: want }, function () { void chrome.runtime.lastError; });
+      }
+    } catch (e) { /* context invalidated */ }
+  }
+  function onTick() {
+    // Let pageMain.js run the page's own due timers and frames too.
+    if (state.config.mirror && tabHidden()) {
+      try { window.postMessage({ source: 'llm2shell', type: 'pump' }, '*'); } catch (e) {}
+    }
+    runDueWaits();
+    try {
+      if (state.autoRun) checkForAutomaticCommand();
+      if (state.config.mirror) { updateMirror(); reportTabState(); scanMedia(); flushQueueIfIdle(); }
+    } catch (e) { /* a page update mid-read; the next tick retries */ }
+    updateTicks();
+  }
+  document.addEventListener('visibilitychange', function () {
+    updateTicks();
+    // Catch up at once when the tab comes back.
+    if (!document.hidden) runDueWaits();
+  });
+
   var APPEND_SEPARATOR = '\n\n';
+  var AUTO_RUN_LIMIT = 5;
+  // Agentic mode has no command budget. It still stops when turned off, on
+  // chat switch or reload, and when the bridge disconnects or withdraws it.
+  var AUTO_RUN_ANY_LIMIT = Infinity;
+  var AUTO_RUN_ANY_LANGS = ['bash', 'sh', 'zsh', 'shell', 'powershell', 'pwsh', 'ps1', 'cmd', 'bat', 'batch'];
+  // Polls (250ms apart) to wait after typing before pressing Send with files
+  // attached. Counted, not timed, so tests with instant timers still pass.
+  var SETTLE_POLLS = 3;
 
   // Safety cap on the in-memory transcript copy (the visible panel keeps the
   // full text). Large enough for any realistic session; bounds memory if a
@@ -180,10 +263,28 @@
   function detectLang(pre, code) {
     var attr =
       (code && code.getAttribute('data-language')) ||
+      // ChatGPT (2026): <code data-code-language="powershell">.
+      (code && code.getAttribute('data-code-language')) ||
+      (pre && pre.getAttribute('data-code-language')) ||
       (pre && pre.getAttribute('data-language')) ||
       (code && code.getAttribute('lang')) ||
       (pre && pre.getAttribute('lang'));
     if (attr && String(attr).trim()) return String(attr).trim().toLowerCase();
+
+    // ChatGPT (2026): the label sits in the block's header, several levels up.
+    var chatgptBlock = pre && pre.closest && pre.closest('[data-code-block]');
+    if (chatgptBlock) {
+      var head = chatgptBlock.querySelector('[data-markdown-copy="exclude"]');
+      for (var h = 0; head && h < head.children.length; h++) {
+        var label = (head.children[h].textContent || '').trim();
+        if (label && LANG_WORDS.test(label)) return label.toLowerCase();
+      }
+    }
+
+    // Claude (2026): <div role="group" aria-label="powershell code"> holds the block.
+    var claudeBlock = pre && pre.closest && pre.closest('[role="group"][aria-label]');
+    var claudeLabel = claudeBlock && /^\s*([\w+#.-]{1,24})\s+code\s*$/i.exec(claudeBlock.getAttribute('aria-label'));
+    if (claudeLabel) return claudeLabel[1].toLowerCase();
 
     var fromClass = langFromClasses(code) || langFromClasses(pre);
     if (fromClass) return fromClass;
@@ -193,9 +294,11 @@
 
   function redact(text) {
     var t = String(text || '');
+    t = t.replace(/((?:password|passwd|pwd|token|secret|api[_-]?key|authorization)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2)[^\\\r\n])*\2/gi, '$1$2***$2');
     t = t.replace(/((?:password|passwd|pwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*)([^\s"']+)/gi, '$1***');
     t = t.replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer ***');
     t = t.replace(/AKIA[0-9A-Z]{16}/g, 'AKIA****************');
+    t = t.replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g, '[private key redacted]');
     return t;
   }
 
@@ -205,8 +308,39 @@
     return { text: text.slice(0, max), truncated: true };
   }
 
+  // The composer you type in. ChatGPT can keep an old composer in the page:
+  // its home-page one stays after a chat starts, still showing a Stop
+  // button. So when there are several, the last visible one is used.
+  function activeComposer() {
+    var cfg = state.config.autoSend;
+    if (!cfg) return null;
+    var all = document.querySelectorAll(cfg.composer);
+    if (all.length < 2) return all[0] || null;
+    for (var i = all.length - 1; i >= 0; i--) {
+      if (all[i].offsetParent !== null) return all[i];
+    }
+    return all[all.length - 1];
+  }
+  // The site's Stop button while it answers, in the active composer.
+  function busyButton() {
+    var cfg = state.config.autoSend;
+    if (!cfg) return null;
+    var root = activeComposer();
+    return root ? root.querySelector(cfg.busy) : document.querySelector(cfg.busy);
+  }
+
   // ------------------------------------------------------------- input fill
   function findInput() {
+    // Several composers (see activeComposer): use the active one's box.
+    var cfg = state.config.autoSend;
+    if (cfg && document.querySelectorAll(cfg.composer).length > 1) {
+      var root = activeComposer();
+      var scoped = state.config.inputSelectors || [];
+      for (var s = 0; s < scoped.length; s++) {
+        var box = root.querySelector(scoped[s]);
+        if (box) return box;
+      }
+    }
     var selectors = state.config.inputSelectors || [
       'textarea',
       'div[contenteditable="true"]',
@@ -266,15 +400,56 @@
       return true;
     }
     // contenteditable (ProseMirror / rich-textarea): replace the whole content
-    // so the caret ends up at the bottom of the appended text.
+    // so the caret ends up at the bottom of the appended text. The selection
+    // is put on the box itself: selecting "all" can reach past it.
     try {
-      document.execCommand('selectAll', false, null);
+      el.focus();
+      selectContents(el);
       document.execCommand('insertText', false, value);
     } catch (e) {
       el.textContent = value;
     }
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
+  }
+
+  function selectContents(el) {
+    var selection = window.getSelection && window.getSelection();
+    if (selection && document.createRange) {
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else {
+      document.execCommand('selectAll', false, null);
+    }
+  }
+
+  // Whether the box shows the text (spacing and Markdown marks aside).
+  function inputHolds(el, value) {
+    var squash = function (s) { return String(s || '').replace(/[\s#*>`_-]+/g, ''); };
+    var shown = squash(readInput(el));
+    var want = squash(value);
+    if (!want) return !shown;
+    var edge = Math.min(40, want.length);
+    return shown.slice(0, edge) === want.slice(0, edge) && shown.slice(-edge) === want.slice(-edge);
+  }
+
+  // Type the message and make sure the box holds exactly it. A box that kept
+  // an old draft, or an editor that missed the typing, gets one more try as
+  // a paste, which editors take as a whole.
+  function typeMessage(el, value) {
+    applyInputValue(el, value);
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || inputHolds(el, value)) return true;
+    try {
+      el.focus();
+      selectContents(el);
+      document.execCommand('delete', false, null);
+      var data = new window.DataTransfer();
+      data.setData('text/plain', value);
+      el.dispatchEvent(new window.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    } catch (e) { /* no paste support: checked below */ }
+    return inputHolds(el, value);
   }
 
   function fillInput(text, mode) {
@@ -312,6 +487,19 @@
         '<button class="awt-btn awt-prompt-btn" data-awt="prompt" title="Put the formatting prompt into the AI input">Prompt</button>' +
         '<button class="awt-btn" data-awt="ssh" title="Connect a remote host">+ SSH</button>' +
         '<button class="awt-btn awt-disconnect" data-awt="disconnect" title="Disconnect the selected SSH session">Disconnect</button>' +
+        (state.config.autoSend ?
+          '<button type="button" class="awt-btn" data-awt="autosend" aria-pressed="false" ' +
+            'title="Send the result of a ' + ai() + ' code block you run in this chat">Auto-send output</button>' : '') +
+        (state.config.autoRun && window.LLM2ShellAutoCommand ?
+          '<button type="button" class="awt-btn" data-awt="autorun" aria-pressed="false" ' +
+            'title="Run the first shell block in each new ' + ai() + ' reply if it is read-only, up to five commands">Auto-run read-only</button>' : '') +
+        (state.config.autoRun ?
+          '<button type="button" class="awt-btn awt-danger" data-awt="autorunany" aria-pressed="false" ' +
+            'title="Agentic mode: run the first shell block in each new ' + ai() + ' reply, whatever it does, until you turn it off. ' +
+            ai() + ' can also take screenshots, attach files and call MCP tools. Needs the bridge started with npm run start:agentic">Agentic</button>' : '') +
+        (state.config.autoRun?.folderWrites ?
+          '<button type="button" class="awt-btn" data-awt="folderwrites" aria-pressed="false" ' +
+            'title="Allow ' + ai() + ' text file writes in the folder selected in Settings">Folder writes</button>' : '') +
         '<button class="awt-btn" data-awt="send" title="Put the last result into the AI input">Send Output</button>' +
         '<button class="awt-btn" data-awt="sendall" title="Put every result in this panel into the AI input">Send All</button>' +
         '<button class="awt-btn" data-awt="sendsel" title="Send the selected text">Send Selected</button>' +
@@ -394,6 +582,10 @@
       if (!btn) return;
       var action = btn.getAttribute('data-awt');
       if (action === 'send') sendToAI('output');
+      else if (action === 'autosend' && e.isTrusted) setAutoSend(!state.autoSend);
+      else if (action === 'autorun' && e.isTrusted) setAutoRun(!isReadOnlyAutoRun(state.autoRun));
+      else if (action === 'autorunany' && e.isTrusted) toggleAutoRunAny(btn);
+      else if (action === 'folderwrites' && e.isTrusted) toggleFolderWrites(btn);
       else if (action === 'sendall') sendToAI('all');
       else if (action === 'sendsel') sendToAI('selected');
       else if (action === 'prompt') sendPrompt();
@@ -641,6 +833,669 @@
     );
   }
 
+  function setAutoSend(enabled) {
+    state.autoSend = enabled ? { url: window.location.href, pending: null } : null;
+    var button = state.panel.querySelector('[data-awt="autosend"]');
+    button.setAttribute('aria-pressed', String(enabled));
+    reportTabState();
+    updateTicks();
+  }
+
+  // A new chat lives at a start address until its first message, then moves
+  // to its own: Gemini /app -> /app/<id>; ChatGPT / -> /c/<id> (or /uc/<id>
+  // signed out), and /g/<gpt> -> /g/<gpt>/c/<id>. That is the same
+  // conversation, not a switch to another one.
+  function sameChat(oldUrl, newUrl) {
+    if (oldUrl === newUrl) return true;
+    try {
+      var before = new URL(oldUrl);
+      var after = new URL(newUrl);
+      if (before.origin !== after.origin) return false;
+      if (/^(\/u\/\d+)?\/app\/?$/.test(before.pathname) && /^(\/u\/\d+)?\/app\/[^/]+$/.test(after.pathname)) return true;
+      if (before.pathname === '/' && /^\/u?c\/[^/]+$/.test(after.pathname)) return true;
+      // Claude: /new (or a project's page) -> /chat/<id>.
+      if (/^\/(new|project\/[^/]+)\/?$/.test(before.pathname) && /^\/chat\/[^/]+$/.test(after.pathname)) return true;
+      // ChatGPT first gives a new chat a local address (/c/local-chatgpt:<id>),
+      // then its saved one.
+      var local = before.pathname.match(/^(.*\/u?c\/)local-[^/]+$/);
+      if (local && after.pathname.indexOf(local[1]) === 0 && /^[^/]+$/.test(after.pathname.slice(local[1].length))) return true;
+      var gpt = before.pathname.match(/^(\/g\/[^/]+)\/?$/);
+      return Boolean(gpt && after.pathname.indexOf(gpt[1] + '/c/') === 0);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function pathOf(url) {
+    try { return new URL(url).pathname; } catch (e) { return String(url); }
+  }
+
+  function resetModesForNavigation() {
+    var here = window.location.href;
+    // Follow a new chat to its own address; a real switch turns modes off.
+    if (state.autoSend && state.autoSend.url !== here) {
+      if (sameChat(state.autoSend.url, here)) state.autoSend.url = here;
+      else setAutoSend(false);
+    }
+    if (state.autoRun && state.autoRun.url !== here) {
+      if (sameChat(state.autoRun.url, here)) state.autoRun.url = here;
+      else {
+        var label = automationLabel(state.autoRun);
+        var from = state.autoRun.url;
+        setAutoRun(false);
+        appendOut('[LLM2Shell] ' + label + ' turned off because the tab moved to another chat (' +
+          pathOf(from) + ' to ' + pathOf(here) + ').\n', 'stderr');
+      }
+    }
+  }
+
+  // A fence one backtick longer than any run inside the text, so output that
+  // itself contains ``` cannot close the block early.
+  function mdFence(text, lang) {
+    var runs = String(text).match(/`{3,}/g) || [];
+    var size = 3;
+    for (var i = 0; i < runs.length; i++) size = Math.max(size, runs[i].length + 1);
+    var fence = new Array(size + 1).join('`');
+    return fence + (lang || '') + '\n' + String(text).replace(/\n+$/, '') + '\n' + fence;
+  }
+
+  // The Auto-send message: a Markdown report the model can parse reliably.
+  // It holds the command Gemini itself wrote and its result, never the
+  // session id or working directory.
+  function autoOutputFor(rec, limits) {
+    limits = limits || { stdout: 10000, stderr: 4000 };
+    var status;
+    if (rec.invalid) status = 'not executed (malformed syntax)';
+    else if (rec.timedOut) status = 'timed out';
+    else status = rec.exitCode === 0 ? 'success' : 'failed';
+
+    var lines = ['### LLM2Shell result', ''];
+    lines.push('**Status:** ' + status + (rec.exitCode != null && !rec.invalid ? ' · **Exit code:** ' + rec.exitCode : ''));
+    if (rec.command) lines.push('', '**Command**', mdFence(redact(rec.command)));
+
+    var stdout = truncate(redact(rec.stdout || ''), limits.stdout);
+    var stderr = truncate(redact(rec.stderr || ''), limits.stderr);
+    if (stdout.text.trim()) lines.push('', '**Output**', mdFence(stdout.text, 'text'));
+    if (stderr.text.trim()) lines.push('', '**Errors (stderr)**', mdFence(stderr.text, 'text'));
+    if (!stdout.text.trim() && !stderr.text.trim() && !rec.invalid) lines.push('', '_The command printed no output._');
+    if (rec.attachments && rec.attachments.length) {
+      lines.push('', '**Attached files:** ' + rec.attachments.map(function (file) { return file.name; }).join(', '));
+    }
+
+    var notes = [];
+    if (stdout.truncated || stderr.truncated) notes.push('Output was truncated by LLM2Shell. Filter it (for example with head, tail, or grep) to see more.');
+    if (rec.timedOut) notes.push('The command was stopped after the time limit. Avoid interactive or long-running commands.');
+    if (notes.length) lines.push('', '_' + notes.join(' ') + '_');
+    return lines.join('\n');
+  }
+
+  function comparableInput(text) {
+    return text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
+  }
+
+  function sendResultAutomatically(rec) {
+    resetModesForNavigation();
+    var autoSend = state.autoSend;
+    var pending = autoSend && autoSend.pending;
+    if (!pending || !pending.reqId || pending.reqId !== rec.reqId) return;
+    pending.reqId = null;
+
+    var config = state.config.autoSend;
+    var input = findInput();
+    var composer = input && input.closest(config.composer);
+
+    // Your queued message rides along with this result.
+    var queued = takeQueue();
+
+    function finish(message) {
+      autoSend.pending = null;
+      if (queued && !/^Sent /.test(message)) restoreQueue(queued);
+      reportTabState(true);
+      appendOut('[LLM2Shell] ' + message + '\n', 'stdout');
+      // Tell the desktop app when a result did not go back to Gemini.
+      if (!/^Sent /.test(message)) quietRuntime({ type: 'awt:notice', level: 'warn', text: message });
+    }
+
+    if (!composer || composer.querySelector(config.busy)) {
+      finish('Auto-send skipped because the ' + ai() + ' composer is unavailable. The result is in this panel.');
+      return;
+    }
+    if (readInput(input).trim() || composer.querySelector(config.attachment)) {
+      finish('Auto-send skipped because ' + ai() + ' has a draft. The result is in this panel.');
+      return;
+    }
+
+    var extras = rec.attachments || [];
+
+    // Preferred: attach the report as a .md file with a one-line note, the
+    // way a person would drop a file into Gemini, followed by any files an
+    // LLM2Shell tool returned (screenshots, attached files, MCP images). If
+    // Gemini does not take the report, fall back to pasting it as text.
+    if (config.attachResults && window.DataTransfer && window.File) {
+      var files = resultFiles(rec).concat(queuedFileObjects(queued));
+      var resultName = files[0].name;
+      attachFiles(files, composer, input, config, function (attached, failed, aborted) {
+        if (state.autoSend !== autoSend || autoSend.pending !== pending) return;
+        if (aborted) {
+          finish('Auto-send stopped because the ' + ai() + ' composer changed while attaching. The result is in this panel.');
+          return;
+        }
+        if (attached.length) {
+          if (failed.length) appendOut('[LLM2Shell] ' + ai() + ' did not accept ' + failed.join(', ') + '.\n', 'stderr');
+          // Images and documents can take a while to upload before Send is enabled.
+          typeAndSubmit(resultSummary(rec, attached, failed), attached.length,
+            'Sent ' + attached.join(', ') + ' to ' + ai() + '.', attached.length > 1 ? 480 : 120);
+          return;
+        }
+        // In a background tab Gemini can show the file after we stopped
+        // waiting. A late attachment with no text is the report: send it.
+        var late = composer.querySelectorAll(config.attachment).length;
+        if (late && !readInput(input).trim()) {
+          typeAndSubmit(resultSummary(rec, [resultName], []), late, 'Sent ' + resultName + ' to ' + ai() + '.', 120);
+          return;
+        }
+        if (late || readInput(input).trim()) {
+          finish('Auto-send stopped because the ' + ai() + ' composer changed while attaching. The result is in this panel.');
+          return;
+        }
+        appendOut('[LLM2Shell] ' + ai() + ' did not accept the result file, so it is sent as text.\n', 'stderr');
+        typeAndSubmit(autoOutputFor(rec) + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', 12);
+      });
+      return;
+    }
+    typeAndSubmit(autoOutputFor(rec) + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', 12);
+
+    // Put text in the composer and click Send once Gemini enables it. With a
+    // file attached, Send stays disabled while the upload finishes.
+    function typeAndSubmit(text, attachments, done, maxAttempts) {
+      // The queued message comes first, then LLM2Shell's note.
+      if (queued && queued.text.trim()) text = queued.text.trim() + '\n\n' + text;
+      var expected = comparableInput(text);
+      input.focus();
+      applyInputValue(input, text);
+      var attempts = 0;
+      // With a file attached, Send is on before the editor has taken in the
+      // typed text (Claude enables it for the file alone), and an early click
+      // sends the file without it. Give the editor a moment first.
+      var settle = attachments ? SETTLE_POLLS : 0;
+      // A hidden tab uploads slowly; give Send about three minutes there.
+      if (tabHidden()) maxAttempts = Math.max(maxAttempts, 720);
+      function submitWhenReady() {
+        if (state.autoSend !== autoSend || autoSend.pending !== pending || !sameChat(autoSend.url, window.location.href)) return;
+        if (!input.isConnected || comparableInput(readInput(input)) !== expected ||
+            composer.querySelectorAll(config.attachment).length !== attachments ||
+            composer.querySelector(config.busy)) {
+          finish('Auto-send skipped because the ' + ai() + ' composer changed. The result is in this panel.');
+          return;
+        }
+        var button = composer.querySelector(config.sendButton);
+        var uploading = attachments && config.uploading && composer.querySelector(config.uploading);
+        if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
+          if (settle > 0) { settle--; later(submitWhenReady, 250); return; }
+          pressSend(composer, input, config, function (ok) {
+            finish(ok ? done : ai() + ' did not take the message after several tries. The draft is in the ' + ai() + ' tab; press Send there.');
+          });
+        } else if (++attempts < maxAttempts) {
+          later(submitWhenReady, attachments ? 250 : 50);
+        } else {
+          finish(ai() + '’s Send button is unavailable. Review and send the draft manually.');
+        }
+      }
+      submitWhenReady();
+    }
+  }
+
+  // ------------------------------------------------------- queued message
+  function hasQueue() {
+    return Boolean(state.queued.text.trim() || state.queued.files.length);
+  }
+  function takeQueue() {
+    if (!hasQueue()) return null;
+    var taken = state.queued;
+    state.queued = { text: '', files: [] };
+    return taken;
+  }
+  function restoreQueue(taken) {
+    state.queued = {
+      text: [taken.text, state.queued.text].filter(function (t) { return t && t.trim(); }).join('\n\n'),
+      files: taken.files.concat(state.queued.files)
+    };
+  }
+  function queuedFileObjects(taken) {
+    if (!taken) return [];
+    var out = [];
+    taken.files.forEach(function (f) {
+      try { out.push(new window.File([base64Bytes(f.data)], f.name, { type: f.type || 'application/octet-stream' })); } catch (e) { /* skip */ }
+    });
+    return out;
+  }
+
+  // With nothing left to carry it (Gemini finished without running a
+  // command), send the queued message on its own once Gemini is idle.
+  var queueIdleTicks = 0;
+  function automationIdle() {
+    if (geminiBusy()) return false;
+    if (state.autoSend && state.autoSend.pending) return false;
+    var autoRun = state.autoRun;
+    if (autoRun) {
+      if (autoRun.pending || autoRun.candidate) return false;
+      var latest = latestGeminiResponse();
+      if (latest && !autoRun.seen.has(latest) && firstAutomationBlock(latest, autoRun)) return false;
+    }
+    return true;
+  }
+  function flushQueueIfIdle() {
+    if (!hasQueue() || !state.config.mirror) { queueIdleTicks = 0; return; }
+    queueIdleTicks = automationIdle() ? queueIdleTicks + 1 : 0;
+    if (queueIdleTicks < 2) return; // idle for two checks in a row
+    queueIdleTicks = 0;
+    var taken = takeQueue();
+    sendFromDesktop(taken.text, taken.files, function (reply) {
+      if (!reply.ok) {
+        restoreQueue(taken);
+        quietRuntime({ type: 'awt:notice', level: 'warn', text: 'Your queued message was not sent: ' + (reply.message || ai() + ' did not take it.') });
+      }
+      reportTabState(true);
+    });
+    reportTabState(true);
+  }
+
+  // Click Send, then make sure Gemini took the message: the box empties, a
+  // new message appears, or Gemini starts answering. Gemini sometimes ignores
+  // a click that lands just as an upload finishes, so click again (up to five
+  // times, about two seconds apart). Calls back with true once it is sent.
+  function pressSend(composer, input, config, callback) {
+    var userSelector = (state.config.mirror && state.config.mirror.user) || 'user-query';
+    var before = document.querySelectorAll(userSelector).length;
+    var files = config.attachment ? composer.querySelectorAll(config.attachment).length : 0;
+    var clicks = 0;
+    // Gemini empties the text box the moment it sends, so a cleared box means
+    // sent (attachment previews can linger a moment). Files leaving the box
+    // mean sent too: clicking again would send the text on its own. Never
+    // click twice for a message that already went.
+    function taken() {
+      if (composer.querySelector(config.busy)) return true;
+      if (document.querySelectorAll(userSelector).length > before) return true;
+      if (files && !composer.querySelectorAll(config.attachment).length) return true;
+      return !readInput(input).trim();
+    }
+    function click() {
+      clicks++;
+      var button = composer.querySelector(config.sendButton);
+      if (button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) button.click();
+      var checks = 0;
+      (function check() {
+        if (taken()) { callback(true); return; }
+        if (++checks < 8) { later(check, 250); return; }
+        if (clicks < 5) click();
+        else callback(false);
+      })();
+    }
+    click();
+  }
+
+  var resultFileCount = 0;
+
+  function resultSummary(rec, attached, failed) {
+    var status = rec.invalid ? 'not executed' : rec.timedOut ? 'timed out' : rec.exitCode === 0 ? 'success' : 'failed';
+    var text = 'LLM2Shell result attached as ' + attached[0] + ' (' + status +
+      (rec.exitCode != null && !rec.invalid ? ', exit code ' + rec.exitCode : '') + ')';
+    if (attached.length === 1 && !(failed && failed.length)) return text + '. Read the file and continue.';
+    if (attached.length > 1) text += ', with ' + attached.slice(1).join(', ');
+    text += '.';
+    if (failed && failed.length) text += ' These files could not be attached: ' + failed.join(', ') + '.';
+    return text + ' Read the files and continue.';
+  }
+
+  function notAttachedNote(extras) {
+    if (!extras.length) return '';
+    return '\n\n_These files could not be attached: ' +
+      extras.map(function (file) { return file.name; }).join(', ') + '._';
+  }
+
+  function base64Bytes(data) {
+    var binary = window.atob(String(data || ''));
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  // The Markdown report first, then the files a tool returned.
+  function resultFiles(rec) {
+    var files = [new window.File([autoOutputFor(rec, { stdout: 100000, stderr: 20000 })],
+      'llm2shell-result-' + (++resultFileCount) + '.md', { type: 'text/markdown' })];
+    (rec.attachments || []).forEach(function (item) {
+      try {
+        files.push(new window.File([base64Bytes(item.data)], item.name, { type: item.type || 'application/octet-stream' }));
+      } catch (e) {
+        appendOut('[LLM2Shell] Could not read the attachment ' + item.name + '.\n', 'stderr');
+      }
+    });
+    return files;
+  }
+
+  // Hand Gemini each File the way a paste or drag-and-drop would, one at a
+  // time, waiting for its attachment preview before the next. Calls back with
+  // (attachedNames, failedNames, aborted). A rejected first file (the report)
+  // stops the rest; `aborted` means the composer changed under us.
+  function attachFiles(files, composer, input, config, callback) {
+    var dropzone = (config.dropzone && composer.closest(config.dropzone)) || composer;
+    var attached = [];
+    var failed = [];
+    var fileIndex = 0;
+
+    function names(list) {
+      return list.map(function (file) { return file.name; });
+    }
+
+    function nextFile() {
+      if (fileIndex >= files.length) { callback(attached, failed, false); return; }
+      var file = files[fileIndex++];
+      attachOne(file, attached.length + 1, function (outcome) {
+        if (outcome === 'aborted') { callback(attached, failed.concat(names(files.slice(fileIndex - 1))), true); return; }
+        if (outcome === 'attached') {
+          attached.push(file.name);
+        } else {
+          failed.push(file.name);
+          if (!attached.length) { callback(attached, failed.concat(names(files.slice(fileIndex))), false); return; }
+        }
+        nextFile();
+      });
+    }
+
+    function attachOne(file, expected, done) {
+      function transfer() {
+        var data = new window.DataTransfer();
+        data.items.add(file);
+        return data;
+      }
+      function fire(target, type, Ctor, key) {
+        var data = transfer();
+        var init = { bubbles: true, cancelable: true };
+        init[key] = data;
+        var event;
+        try { event = new Ctor(type, init); } catch (e) { event = new Event(type, init); }
+        if (event[key] !== data) Object.defineProperty(event, key, { value: data });
+        target.dispatchEvent(event);
+      }
+      // Paste is what Gemini accepts today (checked on gemini.google.com,
+      // December 2026). The drop is a fallback in case that changes.
+      var attempts = [
+        function () {
+          input.focus();
+          fire(input, 'paste', window.ClipboardEvent || Event, 'clipboardData');
+        },
+        function () {
+          var Drag = window.DragEvent || Event;
+          fire(input, 'dragenter', Drag, 'dataTransfer');
+          fire(input, 'dragover', Drag, 'dataTransfer');
+          fire(input, 'drop', Drag, 'dataTransfer');
+          dropzone.dispatchEvent(new Event('dragleave', { bubbles: true }));
+        }
+      ];
+      // A site's own file picker input, given the file as if it were chosen
+      // there. Claude ignores a pasted file while its tab is in the
+      // background (checked on claude.ai, December 2026), but takes this.
+      var picker = config.fileInput && (composer.querySelector(config.fileInput) || document.querySelector(config.fileInput));
+      if (picker) {
+        attempts.unshift(function () {
+          try { picker.files = transfer().files; } catch (e) { return false; } // not taken: try the next way
+          picker.dispatchEvent(new Event('input', { bubbles: true }));
+          picker.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
+      // In a background tab Gemini's own timers are throttled, so its preview
+      // can take many seconds. Wait for the first way (about two minutes)
+      // instead of trying another too, which could attach the file twice.
+      var hidden = tabHidden();
+      var maxPolls = hidden ? 600 : 20;
+
+      var index = 0;
+      function next() {
+        if (index >= attempts.length) { done('rejected'); return; }
+        if (attempts[index++]() === false) { next(); return; }
+        var polls = 0;
+        (function check() {
+          var count = composer.querySelectorAll(config.attachment).length;
+          if (count === expected) { done('attached'); return; }
+          if (count > expected || count < expected - 1 || readInput(input).trim()) { done('aborted'); return; }
+          if (++polls < maxPolls) later(check, 200);
+          else if (hidden) done('rejected');
+          else next();
+        })();
+      }
+      next();
+    }
+
+    nextFile();
+  }
+
+  // folderScope and unrestricted are mutually exclusive: at most one
+  // automation mode is active in a chat.
+  function setAutoRun(enabled, folderScope, unrestricted) {
+    if (state.autoRun) clearInterval(state.autoRun.timer);
+    state.autoRun = null;
+    if (enabled) {
+      var limit = unrestricted ? AUTO_RUN_ANY_LIMIT : AUTO_RUN_LIMIT;
+      state.autoRun = {
+        url: window.location.href,
+        folderScope: folderScope || null,
+        unrestricted: !folderScope && unrestricted === true,
+        seen: new WeakSet(document.querySelectorAll(state.config.autoRun.response)),
+        candidate: null,
+        pending: null,
+        limit: limit,
+        remaining: limit,
+        timer: setInterval(checkForAutomaticCommand, 350)
+      };
+    }
+    var active = state.autoRun;
+    state.panel.querySelector('[data-awt="autorun"]')?.setAttribute('aria-pressed', String(isReadOnlyAutoRun(active)));
+    state.panel.querySelector('[data-awt="autorunany"]')?.setAttribute('aria-pressed', String(Boolean(active?.unrestricted)));
+    state.panel.querySelector('[data-awt="folderwrites"]')?.setAttribute('aria-pressed', String(Boolean(active?.folderScope)));
+    reportTabState();
+    updateTicks();
+  }
+
+  function isReadOnlyAutoRun(autoRun) {
+    return Boolean(autoRun && !autoRun.folderScope && !autoRun.unrestricted);
+  }
+
+  function toggleAutoRunAny(button) {
+    if (state.autoRun?.unrestricted) {
+      setAutoRun(false);
+      return;
+    }
+    var url = window.location.href;
+    var previous = state.autoRun;
+    button.disabled = true;
+    sendRuntime({ type: 'awt:status', waitForBridge: true }, function (reply) {
+      button.disabled = false;
+      if (!sameChat(url, window.location.href) || state.autoRun !== previous) return;
+      if (!reply || !reply.connected) {
+        setConnected(false);
+        appendOut('[LLM2Shell] Agentic mode needs the local bridge. Start it and try again.\n', 'stderr');
+        return;
+      }
+      setConnected(true);
+      state.allowAnyCommand = reply.allowAnyCommand === true;
+      if (!state.allowAnyCommand) {
+        appendOut(
+          '[LLM2Shell] The bridge does not allow Agentic mode. Restart it with `npm run start:agentic`, then try again.\n',
+          'stderr'
+        );
+        return;
+      }
+      var confirmed = window.confirm(
+        'Agentic mode runs the first shell block in each new ' + ai() + ' reply on this computer ' +
+          'without asking, with no command limit, until you turn it off. That includes commands that ' +
+          'delete files, install software, or send data off this machine. ' + ai() + ' can also take ' +
+          'screenshots, attach your files to the chat, and call your MCP tools.\n\n' +
+          'Text ' + ai() + ' reads from web pages or files can steer what it writes. Turn this on only ' +
+          'in a chat you are watching.\n\nTurn on Agentic mode?'
+      );
+      if (!confirmed || !sameChat(url, window.location.href) || state.autoRun !== previous) return;
+      setAutoRun(true, null, true);
+      // The agent prompt promises that results come back on their own.
+      if (state.config.autoSend && !state.autoSend) setAutoSend(true);
+      appendOut(
+        '[LLM2Shell] Agentic mode and Auto-send output are on for this chat. ' +
+          'Click Prompt and send it so ' + ai() + ' knows it is working as a local agent.\n',
+        'stderr'
+      );
+    });
+  }
+
+  function toggleFolderWrites(button) {
+    if (state.autoRun?.folderScope) {
+      setAutoRun(false);
+      return;
+    }
+    var url = window.location.href;
+    var previous = state.autoRun;
+    button.disabled = true;
+    sendRuntime({ type: 'awt:folder.status' }, function (reply) {
+      button.disabled = false;
+      if (!sameChat(url, window.location.href) || state.autoRun !== previous) return;
+      if (!reply?.scope) {
+        appendOut('[LLM2Shell] ' + (reply?.message || 'Select a folder in the LLM2Shell extension options first.') + '\n', 'stderr');
+        return;
+      }
+      setAutoRun(true, reply.scope);
+      appendOut('[LLM2Shell] Folder writes is on. Click Prompt for the file request format.\n', 'stdout');
+    });
+  }
+
+  function checkForAutomaticCommand() {
+    resetModesForNavigation();
+    var autoRun = state.autoRun;
+    if (!autoRun || autoRun.pending) return;
+
+    var composer = activeComposer();
+    if (!composer || composer.querySelector(state.config.autoSend.busy)) {
+      autoRun.candidate = null;
+      return;
+    }
+    var response = latestGeminiResponse();
+    if (!response || autoRun.seen.has(response)) return;
+
+    var block = firstAutomationBlock(response, autoRun);
+    if (!block) return;
+    var pre = block.pre;
+    var lang = block.lang;
+    var command = blockText(pre);
+    var candidate = autoRun.candidate;
+    if (!candidate || candidate.response !== response || candidate.command !== command || candidate.lang !== lang) {
+      autoRun.candidate = { response: response, command: command, lang: lang };
+      return;
+    }
+
+    autoRun.seen.add(response);
+    autoRun.candidate = null;
+    if (autoRun.folderScope) {
+      prepareAutomaticCommand(autoRun, response, pre, command, lang, block.request);
+      return;
+    }
+    if (autoRun.unrestricted) {
+      prepareAutomaticCommand(autoRun, response, pre, command, lang);
+      return;
+    }
+    if (!window.LLM2ShellAutoCommand(command)) {
+      appendOut('[LLM2Shell] Auto-run skipped the first shell block because its command requires manual Run.\n', 'stdout');
+      return;
+    }
+    if (state.sessions.some(function (session) { return session.id === state.sessionId && session.type === 'ssh'; })) {
+      appendOut('[LLM2Shell] Auto-run skipped. Select a local session to run automatically.\n', 'stdout');
+      return;
+    }
+    prepareAutomaticCommand(autoRun, response, pre, command, lang);
+  }
+
+  function latestGeminiResponse() {
+    var responses = document.querySelectorAll(state.config.autoRun.response);
+    return responses[responses.length - 1];
+  }
+
+  function firstAutomationBlock(response, autoRun) {
+    var folderScope = autoRun.folderScope;
+    for (var pre of response.querySelectorAll('pre')) {
+      var lang = normLang(detectLang(pre, pre.querySelector('code')));
+      if (autoRun.unrestricted) {
+        // Only blocks tagged as a runnable shell. Transcript tags such as
+        // `console` mix prompts with output and are left for manual Run.
+        if (AUTO_RUN_ANY_LANGS.indexOf(lang) !== -1) return { pre: pre, lang: lang };
+      } else if (folderScope && lang === 'json') {
+        try {
+          var request = JSON.parse(blockText(pre));
+          if (request?.action === 'write_file') return { pre: pre, lang: lang, request: request };
+        } catch (error) {
+          // Gemini may include ordinary JSON examples, or an unfinished block.
+        }
+      } else if (!folderScope && ['bash', 'sh', 'zsh', 'shell'].includes(lang)) {
+        return { pre: pre, lang: lang };
+      }
+    }
+    return null;
+  }
+
+  function prepareAutomaticCommand(autoRun, response, pre, command, lang, fileRequest) {
+    var pending = { reqId: null };
+    autoRun.pending = pending;
+    sendRuntime({ type: 'awt:status', waitForBridge: true }, function (reply) {
+      resetModesForNavigation();
+      if (state.autoRun !== autoRun || autoRun.pending !== pending) return;
+      if (!reply || !reply.connected) {
+        setConnected(false);
+        setAutoRun(false);
+        appendOut('[LLM2Shell] ' + automationLabel(autoRun) + ' paused because the local bridge could not reconnect.\n', 'stderr');
+        return;
+      }
+      setConnected(true);
+      var composer = activeComposer();
+      var currentBlock = firstAutomationBlock(response, autoRun);
+      if (!composer || composer.querySelector(state.config.autoSend.busy) ||
+          latestGeminiResponse() !== response || !currentBlock ||
+          currentBlock.pre !== pre || currentBlock.lang !== lang || blockText(pre) !== command) {
+        autoRun.pending = null;
+        appendOut('[LLM2Shell] ' + automationLabel(autoRun) + ' skipped because the ' + ai() + ' reply changed while connecting.\n', 'stdout');
+        return;
+      }
+      autoRun.remaining--;
+      if (autoRun.folderScope) applyFolderWrite(autoRun, fileRequest);
+      else runCommand(command, lang, true, autoRun);
+    });
+  }
+
+  function applyFolderWrite(autoRun, request) {
+    sendRuntime({ type: 'awt:folder.write', scope: autoRun.folderScope, request: request }, function (reply) {
+      if (state.autoRun !== autoRun) return;
+      if (reply?.ok) appendOut('[LLM2Shell] Wrote ' + request.path + '.\n', 'stdout');
+      else appendOut('[LLM2Shell] ' + (reply?.message || 'The file write was not acknowledged.') + '\n', 'stderr');
+      if (reply?.stale) setAutoRun(false);
+      else completeAutomationStep(autoRun);
+    });
+  }
+
+  function automationLabel(autoRun) {
+    if (autoRun.folderScope) return 'Folder writes';
+    return autoRun.unrestricted ? 'Agentic mode' : 'Auto-run';
+  }
+
+  function finishAutomaticCommand(reqId) {
+    var autoRun = state.autoRun;
+    if (!reqId || !autoRun || !autoRun.pending || autoRun.pending.reqId !== reqId) return;
+    completeAutomationStep(autoRun);
+  }
+
+  function completeAutomationStep(autoRun) {
+    autoRun.pending = null;
+    if (autoRun.remaining === 0) {
+      setAutoRun(false);
+      appendOut('[LLM2Shell] ' + automationLabel(autoRun) + ' stopped after ' + autoRun.limit +
+        ' requests. Turn it on again to continue.\n', 'stdout');
+    }
+  }
+
   // ------------------------------------------------------------- insert mode
   function setInsertMode(mode, persist) {
     state.insertMode = mode === 'replace' ? 'replace' : 'append';
@@ -667,18 +1522,48 @@
 
   // ----------------------------------------------------------- prompt button
   function promptText() {
+    if (state.autoRun?.folderScope) return window.LLM2ShellFolderWritePrompt;
+    if (state.autoRun?.unrestricted) return autoRunAnyPrompt();
+    if (state.autoRun) return window.LLM2ShellAutoRunPrompt;
     if (state.config.prompt) return state.config.prompt;
     if (typeof window.LLM2ShellPrompt === 'string' && window.LLM2ShellPrompt) {
       return window.LLM2ShellPrompt;
     }
     return typeof window.LLM2ShellPromptShort === 'string'
       ? window.LLM2ShellPromptShort
-      : 'Put each runnable command batch in a fenced block tagged `powershell` / `bash` / `sh`.';
+      : 'For each terminal step, reply with exactly one shell-tagged fenced code block and nothing outside it.';
+  }
+
+  // Tell the agent where its commands run. The bridge executes with bash on
+  // macOS and Linux and with PowerShell on Windows, whatever the block's tag.
+  // The folder the desktop app opened for this tab, while its session is the
+  // one in use.
+  function currentWorkspace() {
+    return state.workspace && state.workspaceSession === state.sessionId ? state.workspace : '';
+  }
+
+  function autoRunAnyPrompt() {
+    var build = window.LLM2ShellAutoRunAnyPrompt;
+    if (typeof build !== 'function') return build;
+    var session = null;
+    for (var i = 0; i < state.sessions.length; i++) {
+      if (state.sessions[i].id === state.sessionId) session = state.sessions[i];
+    }
+    if (session && session.type === 'ssh') return build({ remote: true });
+    var workspace = currentWorkspace();
+    var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+    if (/win/i.test(platform)) return build({ os: 'Windows', shell: 'powershell', workspace: workspace });
+    if (/mac/i.test(platform)) return build({ os: 'macOS', shell: 'bash', workspace: workspace });
+    return build({ os: 'Linux', shell: 'bash', workspace: workspace });
   }
 
   function sendPrompt() {
     expandPanel();
     var text = promptText();
+    if (!text) {
+      appendOut('[LLM2Shell] The formatting prompt is unavailable. Reload this tab and try again.\n', 'stderr');
+      return;
+    }
     // Clicking twice in append mode would stack two copies of the prompt.
     var probe = text.slice(0, 40);
     var el = findInput();
@@ -693,7 +1578,7 @@
     }
     appendOut(
       '\n[LLM2Shell] ' + (res.mode === 'append' ? 'Appended' : 'Inserted') +
-        ' the formatting prompt. Send it once per conversation.\n',
+        ' the formatting prompt. Send it for the active mode.\n',
       'stderr'
     );
   }
@@ -798,7 +1683,7 @@
     b.addEventListener('click', function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
-      fn();
+      fn(ev);
     });
     return b;
   }
@@ -809,6 +1694,10 @@
   // command (typically ending in an unterminated quote).
   function blockText(pre) {
     if (!pre) return '';
+    // ChatGPT keeps the exact code on the block's wrapper (its Copy button's
+    // text); its <pre> holds one highlighted <span> per token.
+    var holder = pre.closest && pre.closest('[data-chatgpt-copy-code]');
+    if (holder) return String(holder.getAttribute('data-chatgpt-copy-code') || '').replace(/\n+$/, '');
     var code = pre.querySelector('code') || pre;
     var t = code.innerText;
     if (typeof t !== 'string') t = code.textContent || '';
@@ -824,11 +1713,11 @@
     tag.textContent = 'LLM2Shell';
     bar.appendChild(tag);
 
-    bar.appendChild(makeButton('Run', 'Run in the selected terminal', function () {
-      runCommand(blockText(pre), lang);
+    bar.appendChild(makeButton('Run', 'Run in the selected terminal', function (event) {
+      runCommand(blockText(pre), lang, event.isTrusted);
     }));
-    bar.appendChild(makeButton('Run All', 'Run this block', function () {
-      runCommand(blockText(pre), lang);
+    bar.appendChild(makeButton('Run All', 'Run this block', function (event) {
+      runCommand(blockText(pre), lang, event.isTrusted);
     }));
     bar.appendChild(makeButton('Copy', 'Copy to clipboard', function () {
       try { navigator.clipboard.writeText(blockText(pre)); } catch (e) {}
@@ -843,8 +1732,12 @@
     return bar;
   }
 
-  function runCommand(command, lang) {
+  function runCommand(command, lang, fromCodeBlock, autoRun) {
     if (!command || !String(command).trim()) return;
+    if (state.autoRun?.folderScope) {
+      appendOut('[LLM2Shell] Turn off Folder writes to use the terminal in this chat.\n', 'stderr');
+      return;
+    }
     expandPanel();
     // The panel is a transcript: previous commands and their output stay, each
     // new one is introduced by its own `$ command` header. Clear it manually
@@ -869,9 +1762,31 @@
     if (!state.connected) {
       appendOut('[LLM2Shell] Bridge not connected. Start it with `npm start` and set the token in the extension options.\n', 'stderr');
     }
+    resetModesForNavigation();
+    var autoSend = fromCodeBlock ? state.autoSend : null;
+    var pending = null;
+    if (autoSend && !autoSend.pending) {
+      pending = { reqId: null };
+      autoSend.pending = pending;
+    } else if (autoSend) {
+      appendOut('[LLM2Shell] Auto-send is handling another command. This result will stay in the panel.\n', 'stdout');
+    }
     sendRuntime(
-      { type: 'awt:run', command: command, lang: lang, sessionId: state.sessionId },
+      {
+        type: autoRun ? (autoRun.unrestricted ? 'awt:run.any' : 'awt:run.auto') : 'awt:run',
+        command: command,
+        lang: lang,
+        sessionId: state.sessionId
+      },
       function (resp) {
+        if (autoRun && state.autoRun === autoRun && autoRun.pending) {
+          if (resp && resp.ok && resp.reqId) autoRun.pending.reqId = resp.reqId;
+          else setAutoRun(false);
+        }
+        if (pending && autoSend.pending === pending) {
+          if (resp && (resp.ok || resp.queued) && resp.reqId) pending.reqId = resp.reqId;
+          else autoSend.pending = null;
+        }
         if (resp && !resp.ok && !resp.queued && !resp.contextInvalidated) {
           appendOut('[LLM2Shell] Bridge unavailable.\n', 'stderr');
         }
@@ -965,8 +1880,17 @@
   }
 
   // -------------------------------------------------------------- messaging
-  function onMessage(message) {
+  function onMessage(message, sender, sendResponse) {
     if (!message || !message.type) return;
+    if (message.type === 'awt:tick') {
+      onTick();
+      return;
+    }
+    if (message.type === 'awt:tab.request') {
+      if (!state.config.mirror) return;
+      handleTabRequest(message, sendResponse || function () {});
+      return true; // the response is asynchronous
+    }
     var p = message.payload || {};
     switch (message.type) {
       case 'awt:run.started':
@@ -976,8 +1900,12 @@
         appendOut(p.data || '', p.stream);
         break;
       case 'awt:result':
-        state.lastResult = p;
-        state.history.push(p);
+        // Keep file names in the history, not megabytes of base64.
+        var stored = p.attachments ? Object.assign({}, p, {
+          attachments: p.attachments.map(function (file) { return { name: file.name, type: file.type, size: file.size }; })
+        }) : p;
+        state.lastResult = stored;
+        state.history.push(stored);
         if (state.history.length > 50) state.history.shift();
         if (p.invalid) {
           appendOut('[LLM2Shell] Nothing was executed: the command is malformed.\n', 'stderr');
@@ -989,8 +1917,14 @@
           );
         }
         appendOut('\n[exit ' + p.exitCode + ' · ' + p.status + ']\n', p.exitCode === 0 ? 'stdout' : 'stderr');
+        sendResultAutomatically(p);
+        finishAutomaticCommand(p.reqId);
         break;
       case 'awt:error':
+        finishAutomaticCommand(p.reqId);
+        if (p.reqId && state.autoSend && state.autoSend.pending && state.autoSend.pending.reqId === p.reqId) {
+          state.autoSend.pending = null;
+        }
         appendOut('\n[error] ' + (p.message || 'unknown') + '\n', 'stderr');
         break;
       case 'awt:sessions':
@@ -1012,10 +1946,1146 @@
         sendRuntime({ type: 'awt:sessions' });
         break;
       case 'awt:status':
+        if (state.connected && !p.connected) {
+          if (state.autoSend) state.autoSend.pending = null;
+          if (state.autoRun) {
+            var label = automationLabel(state.autoRun);
+            setAutoRun(false);
+            appendOut('[LLM2Shell] ' + label + ' paused because the local bridge disconnected.\n', 'stderr');
+          }
+        }
+        if (typeof p.desktops === 'number') { state.desktops = p.desktops; updateTicks(); }
+        if (typeof p.allowAnyCommand === 'boolean') {
+          state.allowAnyCommand = p.allowAnyCommand;
+          if (!p.allowAnyCommand && state.autoRun?.unrestricted) {
+            setAutoRun(false);
+            appendOut('[LLM2Shell] Agentic mode is off because the bridge no longer allows it.\n', 'stderr');
+          }
+        }
         setConnected(p.connected);
         break;
       default:
         break;
+    }
+  }
+
+  // ---------------------------------------------------------- desktop mirror
+  // The LLM2Shell desktop app shows each Gemini tab as a session. This tab
+  // reports its state and mirrors its conversation as Markdown, and carries
+  // out requests the desktop sends through the bridge.
+  var mirror = { chatId: undefined, sent: new Map(), count: 0, busy: false, stateJson: '', cache: new WeakMap(), lastBeat: 0,
+    order: new Map(), min: 0, max: -1, lastKey: '' };
+
+  // Fire-and-forget: these run every second, so a dead extension context
+  // must not print an error into the panel each time.
+  function quietRuntime(message) {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) return;
+      chrome.runtime.sendMessage(message, function () { void chrome.runtime.lastError; });
+    } catch (e) { /* context invalidated */ }
+  }
+
+  // The AI site's name for messages: "Gemini", "ChatGPT".
+  var SITE_LABELS = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
+  function ai() {
+    var config = state.config || {};
+    return config.label || SITE_LABELS[config.site] || 'the AI';
+  }
+
+  // Gemini: /app/<id>. ChatGPT: /c/<id> (signed in), /uc/<id> (signed out),
+  // and /g/<gpt>/c/<id> inside a GPT.
+  function chatIdFromUrl() {
+    var path = window.location.pathname;
+    var match = path.match(/\/app\/([^/?#]+)/) || path.match(/\/u?c\/([^/?#]+)/) || path.match(/^\/chat\/([^/?#]+)/);
+    return match ? match[1] : 'new';
+  }
+
+  // The tab title without the site's suffix.
+  function chatTitle() {
+    var title = (document.title || '').trim();
+    title = title.replace(/\s*[-|]\s*Google Gemini\s*$/i, '').replace(/^Google Gemini$/i, '');
+    if (/^ChatGPT(\s*[:\-|].*)?$/i.test(title)) title = '';
+    title = title.replace(/\s*[-|]\s*ChatGPT\s*$/i, '');
+    // Claude: "<chat> - Claude"; a new one is "New session - Claude" or "Claude".
+    title = title.replace(/\s*[-|]\s*Claude\s*$/i, '').replace(/^(Claude|New session)$/i, '');
+    return title || 'New chat';
+  }
+
+  function geminiBusy() {
+    var config = state.config.autoSend;
+    return Boolean(config && busyButton());
+  }
+
+  // ------------------------------------------------------- model picker
+  // The current model comes from the picker button's label, so reporting it
+  // never opens a menu. The list needs the menu open for a moment, so it is
+  // read only when the desktop app asks.
+  function modelPicker() {
+    var cfg = state.config.models;
+    if (!cfg) return null;
+    // The first match with a label: ChatGPT's composer has several buttons
+    // that open something, and only the model one shows text.
+    var buttons = document.querySelectorAll(cfg.button);
+    for (var i = 0; i < buttons.length; i++) {
+      if ((buttons[i].textContent || '').trim()) return buttons[i];
+    }
+    return null;
+  }
+
+  // ChatGPT's free plan has no model menu, only a "Think" switch in the
+  // composer. It is offered as two models: off and on.
+  function modelToggle() {
+    var cfg = state.config.models;
+    if (!cfg || !cfg.toggle) return null;
+    var buttons = document.querySelectorAll(cfg.toggle.button);
+    for (var i = 0; i < buttons.length; i++) {
+      if ((buttons[i].textContent || '').trim().toLowerCase() === cfg.toggle.label.toLowerCase()) return buttons[i];
+    }
+    return null;
+  }
+  function toggleModels(button) {
+    var t = state.config.models.toggle;
+    var on = button.getAttribute('aria-pressed') === 'true';
+    return [
+      { id: t.off.id, label: t.off.label, detail: t.off.detail, locked: false, selected: !on },
+      { id: t.on.id, label: t.on.label, detail: t.on.detail, locked: false, selected: on }
+    ];
+  }
+
+  function currentModel() {
+    var button = modelPicker();
+    if (!button) {
+      var toggle = modelToggle();
+      if (!toggle) return '';
+      return toggleModels(toggle).filter(function (m) { return m.selected; })[0].label;
+    }
+    if (isPlanButton(button)) return planCurrent(button);
+    // Claude: the model and its effort in separate spans: "Opus 5.5 · Medium".
+    if (state.config.models.joinParts) return textLines(button).join(' · ');
+    var match = (button.getAttribute('aria-label') || '').match(/currently\s+(.+?)\s*$/i);
+    return (match ? match[1] : button.textContent || '').trim();
+  }
+
+  function closeModelMenu(button) {
+    try { document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (e) {}
+    if (button.getAttribute('aria-expanded') === 'true') button.click();
+  }
+
+  function withModelMenu(work, done) {
+    var cfg = state.config.models;
+    var button = modelPicker();
+    if (!button) { done({ ok: false, message: 'This ' + ai() + ' page has no model picker.' }); return; }
+    if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    var tries = 0;
+    (function wait() {
+      var items = document.querySelectorAll(cfg.item);
+      if (items.length) {
+        var result = work(items);
+        if (!result.closesItself) closeModelMenu(button);
+        done(result);
+        return;
+      }
+      if (++tries < 20) { later(wait, 100); return; }
+      closeModelMenu(button);
+      done({ ok: false, message: ai() + '’s model menu did not open.' });
+    })();
+  }
+
+  function readModelItem(item) {
+    var cfg = state.config.models;
+    var label = cfg.label && item.querySelector(cfg.label);
+    var detail = cfg.sublabel && item.querySelector(cfg.sublabel);
+    var text = label ? label.textContent.trim() : item.textContent.trim();
+    var id = item.getAttribute('data-test-id') || item.getAttribute('data-testid') || text;
+    return {
+      id: id,
+      label: text,
+      detail: detail ? detail.textContent.trim() : '',
+      locked: Boolean(cfg.locked && id.toLowerCase().indexOf(cfg.locked) !== -1) || item.getAttribute('aria-disabled') === 'true',
+      selected: item.getAttribute('aria-checked') === 'true'
+    };
+  }
+
+  // ChatGPT's paid plans (read from chatgpt.com, December 2026). The
+  // composer's "Select ChatGPT model" button opens one menu with two views:
+  // the main view has a header with the model and effort ("GPT-6.2 Sol ·
+  // Light") and a Power slider moved with the arrow keys; clicking the header
+  // switches to the model list. Both go to the app, as two groups.
+  var EFFORT_ID = 'effort:';
+  function effortConfig() { return state.config.models && state.config.models.effort; }
+  function isPlanButton(button) {
+    var effort = effortConfig();
+    return Boolean(effort && button.matches(effort.button));
+  }
+
+  function pollFor(find, done, tries) {
+    var found = find();
+    if (found || (tries || 0) >= 20) { done(found || null); return; }
+    later(function () { pollFor(find, done, (tries || 0) + 1); }, 100);
+  }
+
+  function planMenu() {
+    var e = effortConfig();
+    var menus = document.querySelectorAll(e.menu);
+    for (var i = menus.length - 1; i >= 0; i--) {
+      if (menus[i].querySelector(e.toggle + ', ' + e.control + ', ' + e.modelItem)) return menus[i];
+    }
+    return null;
+  }
+
+  // Escape closes the top view; the button closes what is left.
+  function closePlan(button, done) {
+    var rounds = 0;
+    (function step() {
+      if (button.getAttribute('aria-expanded') !== 'true' || rounds >= 3) {
+        if (button.getAttribute('aria-expanded') === 'true') button.click();
+        if (done) later(done, 100);
+        return;
+      }
+      rounds++;
+      var target = planMenu() || document;
+      try { target.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); } catch (e) {}
+      later(step, 150);
+    })();
+  }
+
+  // A page that just opened can miss the first click while it starts up, so
+  // click again each second, for up to five seconds.
+  function openPlanMenu(button, done, tries) {
+    tries = tries || 0;
+    if (!button.isConnected) {
+      var fresh = modelPicker();
+      if (fresh) button = fresh;
+    }
+    if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    pollFor(planMenu, function (menu) {
+      if (menu || tries >= 4) { done(menu); return; }
+      openPlanMenu(button, done, tries + 1);
+    }, 10);
+  }
+
+  // Where the Power slider is: { index, count, label }, or null without one.
+  function readEffort(menu) {
+    var e = effortConfig();
+    var control = menu.querySelector(e.control);
+    if (!control) return null;
+    var slider = control.querySelector(e.slider);
+    var status = menu.querySelector(e.status);
+    var match = status && (status.textContent || '').match(/^\s*(.+?),\s*(\d+)\s+of\s+(\d+)/i);
+    var min = slider ? Number(slider.getAttribute('aria-valuemin') || 0) : 0;
+    var count = slider ? Number(slider.getAttribute('aria-valuemax')) - min + 1 : (match ? Number(match[3]) : 0);
+    var index = slider ? Number(slider.getAttribute('aria-valuenow')) - min : (match ? Number(match[2]) - 1 : -1);
+    if (!(count > 0) || !(index >= 0)) return null;
+    return { control: control, index: index, count: count, label: match ? match[1].trim() : '' };
+  }
+
+  // The current stop's name: the button keeps the effort as data-selected-
+  // reasoning-effort, with the names of all efforts in hidden spans. A stop
+  // of ChatGPT's Power slider can change the model too, so when the button
+  // shows the model, a stop is named by both ("GPT-6.2 Sol · Light").
+  function effortLabel(button, menu) {
+    var e = effortConfig();
+    // While the menu is open the button reads "Select model"; the menu's
+    // header shows the model and effort instead.
+    var header = menu.querySelector(e.toggle);
+    var lines = header ? textLines(header) : [];
+    if (header && lines.length > 1 && header.querySelector(e.modelLabel)) lines[0] = fullModelName(lines[0]);
+    if (lines.length) return lines.join(' · ');
+    var key = button.getAttribute(e.effortAttr);
+    var named = key && button.querySelector('[data-reasoning-effort="' + key + '"]');
+    if (named && named.textContent.trim()) return button.querySelector(e.modelLabel) ? planCurrent(button) : named.textContent.trim();
+    var at = readEffort(menu);
+    return at ? at.label : '';
+  }
+
+  function stepEffort(button, menu, target, done) {
+    var steps = 0;
+    (function step() {
+      var now = readEffort(menu);
+      if (!now) { done(null); return; }
+      if (now.index === target || ++steps > 30) {
+        if (now.index !== target) { done(null); return; }
+        // Let the page catch up before its labels are read.
+        later(function () { done({ index: now.index, count: now.count, label: effortLabel(button, menu) }); }, 250);
+        return;
+      }
+      var key = now.index < target ? 'ArrowRight' : 'ArrowLeft';
+      try { now.control.focus(); } catch (e) {}
+      now.control.dispatchEvent(new window.KeyboardEvent('keydown', { key: key, code: key, bubbles: true, cancelable: true }));
+      var before = now.index;
+      pollFor(function () { var r = readEffort(menu); return r && r.index !== before ? r : null; }, function () { step(); });
+    })();
+  }
+
+  // ChatGPT shortens some model names on its button and menu header ("6" for
+  // GPT-6); the model list has the full name.
+  function fullModelName(shown) {
+    var full = state.planModel || '';
+    if (full && full !== shown && full.toLowerCase().slice(-shown.length) === shown.toLowerCase()) return full;
+    return shown;
+  }
+
+  // When every stop has the same model (Chat mode), the stops are named by
+  // effort alone: "Instant, Medium, High".
+  function sameModelDropped(names) {
+    var parts = names.map(function (n) { return n.split(' · '); });
+    var same = parts.length > 0 && parts.every(function (p) { return p.length === 2 && p[0] === parts[0][0]; });
+    return same ? parts.map(function (p) { return p[1]; }) : names;
+  }
+
+  // The names of the slider's stops depend on the model ("Instant, Medium,
+  // High" or "Minimal … Extra High") and only the current one is shown, so
+  // they are read once per model by stepping through, then put back.
+  state.effortNames = state.effortNames || {};
+  function effortNames(button, menu, key, done) {
+    var start = readEffort(menu);
+    if (!start) { done([]); return; }
+    var known = state.effortNames[key];
+    if (known && known.length === start.count && known[start.index] === effortLabel(button, menu)) { done(sameModelDropped(known)); return; }
+    var names = [];
+    names[start.index] = effortLabel(button, menu);
+    var order = [];
+    for (var i = start.index - 1; i >= 0; i--) order.push(i);
+    for (var j = start.index + 1; j < start.count; j++) order.push(j);
+    (function next() {
+      if (!order.length) {
+        stepEffort(button, menu, start.index, function () {
+          for (var k = 0; k < start.count; k++) if (!names[k]) names[k] = 'Level ' + (k + 1);
+          state.effortNames[key] = names;
+          done(sameModelDropped(names));
+        });
+        return;
+      }
+      var target = order.shift();
+      stepEffort(button, menu, target, function (at) {
+        if (at) names[target] = at.label;
+        next();
+      });
+    })();
+  }
+  // Each text run inside an element, in order: "GPT-5.6 Sol", "Leaving on…".
+  function textLines(node) {
+    var lines = [];
+    (function walk(el) {
+      var own = '';
+      for (var c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { own += c.nodeValue; continue; }
+        if (c.nodeType !== 1 || /^(svg|style|script)$/i.test(c.tagName)) continue;
+        if (own.trim()) { lines.push(own.trim()); own = ''; }
+        walk(c);
+      }
+      if (own.trim()) lines.push(own.trim());
+    })(node);
+    return lines;
+  }
+
+  function itemLocked(item) {
+    if (item.getAttribute('aria-disabled') === 'true' || item.hasAttribute('data-disabled')) return true;
+    var ids = (item.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    return ids.some(function (id) {
+      var note = document.getElementById(id);
+      return Boolean(note && /locked|limit/i.test(note.textContent || ''));
+    });
+  }
+
+  function planModels(menu) {
+    var e = effortConfig();
+    var out = [];
+    Array.prototype.forEach.call(menu.querySelectorAll(e.modelItem), function (el) {
+      var lines = textLines(el);
+      if (!lines.length) return;
+      out.push({ el: el, model: {
+        id: el.getAttribute('data-testid') || lines[0],
+        label: lines[0],
+        detail: lines.slice(1).join(' · '),
+        group: 'Model',
+        locked: itemLocked(el),
+        selected: el.getAttribute('aria-checked') === 'true'
+      } });
+    });
+    return out;
+  }
+
+  // The model list is the menu's second view: shown by clicking the header.
+  function showModelList(menu, done) {
+    var e = effortConfig();
+    var shown = function () {
+      var item = menu.querySelector(e.modelItem);
+      return item && !item.closest('[inert], [aria-hidden="true"]') ? item : null;
+    };
+    if (shown()) { done(true); return; }
+    var toggle = menu.querySelector(e.toggle);
+    if (!toggle) { done(Boolean(menu.querySelector(e.modelItem))); return; }
+    toggle.click();
+    pollFor(shown, function (item) { done(Boolean(item)); });
+  }
+
+  // "gpt-6-thinking" -> "GPT-6": the name ChatGPT's button shortens to "6".
+  function slugModelName(slug, shown) {
+    var match = /^gpt-(\d[\d.]*)/i.exec(slug || '');
+    var name = match ? 'GPT-' + match[1] : '';
+    return name && shown && name.toLowerCase().slice(-shown.length) === shown.toLowerCase() ? name : '';
+  }
+
+  // While ChatGPT's menu is open its button reads "Select model": keep the
+  // last name read.
+  function planCurrent(button) {
+    if (button.getAttribute('aria-expanded') === 'true') {
+      // You opened it in the browser: note the checked model's full name,
+      // once, before a pick there could change it. The open button names no
+      // model, so it goes under the key read while it was closed.
+      var menu = !state.planMenuSeen && planMenu();
+      var chosen = menu && planModels(menu).filter(function (x) { return x.model.selected; })[0];
+      if (chosen && state.lastPlanKey) {
+        state.planMenuSeen = true;
+        state.planNames = state.planNames || {};
+        state.planNames[state.lastPlanKey] = chosen.model.label;
+      }
+      if (state.lastPlanCurrent) return state.lastPlanCurrent;
+    }
+    state.planMenuSeen = false;
+    state.lastPlanKey = modelKey(button);
+    var current = planCurrentNow(button);
+    if (current) state.lastPlanCurrent = current;
+    return current;
+  }
+
+  function planCurrentNow(button) {
+    var e = effortConfig();
+    var modelEl = button.querySelector(e.modelLabel);
+    var shortName = modelEl ? (modelEl.textContent || '').trim() : '';
+    var slugName = modelEl && slugModelName(modelEl.getAttribute('data-model-selection-label'), shortName);
+    // A button that names no model shows ChatGPT's default one, named only
+    // in the menu: use the name read there for that case alone.
+    var model = shortName ? (slugName || fullModelName(shortName)) : ((state.planNames || {})['default'] || '');
+    var key = button.getAttribute(e.effortAttr);
+    var effortEl = key && button.querySelector('[data-reasoning-effort="' + key + '"]');
+    var effort = effortEl ? (effortEl.textContent || '').trim() : '';
+    if (!effort) {
+      // Otherwise the shown effort is the first text that is not the model.
+      var shown = textLines(button).filter(function (l) { return l !== model && l !== shortName; });
+      effort = shown[0] || '';
+    }
+    return [model, effort].filter(Boolean).join(' · ');
+  }
+
+  function modelKey(button) {
+    var el = button.querySelector(effortConfig().modelLabel);
+    return (el && (el.getAttribute('data-model-selection-label') || el.textContent.trim())) || 'default';
+  }
+
+  function listPlanModels(button, respond) {
+    var key = modelKey(button);
+    openPlanMenu(button, function (menu) {
+      if (!menu) { closePlan(button); respond({ ok: false, message: ai() + '’s model menu did not open.' }); return; }
+      effortNames(button, menu, key, function (names) {
+        var at = readEffort(menu);
+        // Stops that also change the model use the page's name for the slider
+        // ("Power"); effort-only stops are "Thinking effort", as Chat mode says.
+        var mixed = names.some(function (n) { return n.indexOf(' · ') !== -1; });
+        var group = mixed ? (at && at.control.getAttribute('aria-label')) || 'Power' : effortConfig().label;
+        var efforts = names.map(function (label, i) {
+          return { id: EFFORT_ID + i, label: label, detail: '', group: group, locked: false, selected: Boolean(at && at.index === i) };
+        });
+        showModelList(menu, function () {
+          var models = planModels(menu).map(function (x) { return x.model; });
+          var chosen = models.filter(function (m) { return m.selected; })[0];
+          if (chosen) {
+            state.planModel = chosen.label;
+            state.planNames = state.planNames || {};
+            state.planNames[key] = chosen.label;
+          }
+          closePlan(button, function () {
+            if (!models.length && !efforts.length) { respond({ ok: false, message: ai() + '’s model menu did not open.' }); return; }
+            respond({ ok: true, current: planCurrent(button), models: models.concat(efforts) });
+          });
+        });
+      });
+    });
+  }
+
+  function selectPlanModel(button, id, respond) {
+    var effort = String(id).indexOf(EFFORT_ID) === 0 ? Number(String(id).slice(EFFORT_ID.length)) : -1;
+    var finish = function (result) {
+      closePlan(button, function () { respond(result.ok ? { ok: true, current: planCurrent(button) } : result); });
+    };
+    openPlanMenu(button, function (menu) {
+      if (!menu) { finish({ ok: false, message: ai() + '’s model menu did not open.' }); return; }
+      if (effort >= 0) {
+        var now = readEffort(menu);
+        if (!now) { finish({ ok: false, message: 'This ' + ai() + ' model has no thinking effort to set.' }); return; }
+        if (effort >= now.count) { finish({ ok: false, message: 'That thinking effort is not available for this model.' }); return; }
+        stepEffort(button, menu, effort, function (at) {
+          finish(at ? { ok: true } : { ok: false, message: 'Could not move ' + ai() + '’s thinking effort slider.' });
+        });
+        return;
+      }
+      showModelList(menu, function () {
+        var match = planModels(menu).filter(function (x) { return x.model.id === id; })[0];
+        if (!match) { finish({ ok: false, message: 'That model is not in ' + ai() + '’s menu any more.' }); return; }
+        if (match.model.locked) { finish({ ok: false, message: 'That model is not available on this ' + ai() + ' plan right now.' }); return; }
+        match.el.click();
+        state.planModel = match.model.label;
+        later(function () { finish({ ok: true }); }, 300);
+      });
+    });
+  }
+
+  // Troubleshooting: what the composer's buttons and any open popup look
+  // like, so a changed page layout can be matched again. Reads only.
+  function inspectControls() {
+    var describe = function (el) {
+      var attrs = Array.prototype.map.call(el.attributes, function (a) {
+        return a.name === 'class' ? '' : a.name + '=' + a.value.slice(0, 80);
+      }).filter(Boolean).join(' | ');
+      return '<' + el.tagName.toLowerCase() + '> ' + attrs + ' :: ' + (el.textContent || '').trim().slice(0, 60);
+    };
+    var strip = function (html, max) {
+      return html.replace(/\sclass="[^"]*"/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '<svg/>').slice(0, max);
+    };
+    var composer = activeComposer();
+    // No known composer: climb from the text box to the box holding its buttons.
+    var input = findInput();
+    if (!composer && input) {
+      composer = input;
+      for (var i = 0; i < 10 && composer.parentElement; i++) {
+        composer = composer.parentElement;
+        if (composer.querySelectorAll('button').length >= 3) break;
+      }
+    }
+    var open = function (p) {
+      try { if (p.matches(':popover-open')) return true; } catch (e) {}
+      return p.offsetParent !== null && !p.closest('[popover]:not(:popover-open)');
+    };
+    var popups = Array.prototype.filter.call(document.querySelectorAll('[data-radix-popper-content-wrapper], [popover], [role="menu"], [role="dialog"], [role="listbox"]'), open);
+    return {
+      ok: true,
+      url: window.location.pathname + window.location.search,
+      input: input ? describe(input).slice(0, 200) : '',
+      composer: composer ? strip(composer.outerHTML, 12000) : '',
+      picker: modelPicker() ? describe(modelPicker()) : '',
+      popups: popups.map(function (p) { return strip(p.outerHTML, 8000); }).slice(0, 4)
+    };
+  }
+
+  // One troubleshooting step on the model picker, then a description:
+  // { open } clicks the picker, { clickText } clicks the open popup's entry
+  // that starts with that text, { escape } closes the top popup.
+  function inspectStep(payload, done) {
+    payload = payload || {};
+    var visibleIn = function (root) {
+      return Array.prototype.filter.call(root.querySelectorAll('button, [role="menuitem"], [role="menuitemradio"], [role="option"], [role="button"], [role="slider"]'), function (el) {
+        return el.offsetParent !== null;
+      });
+    };
+    if (payload.open) {
+      var picker = modelPicker() || document.querySelector('[data-composer-model-picker] button');
+      if (picker) picker.click();
+    }
+    if (payload.clickText) {
+      var want = String(payload.clickText).toLowerCase();
+      var popups = document.querySelectorAll('[data-radix-popper-content-wrapper], [role="menu"], [role="dialog"], [role="listbox"]');
+      var hit = null;
+      for (var i = popups.length - 1; i >= 0 && !hit; i--) {
+        hit = visibleIn(popups[i]).filter(function (el) { return (el.textContent || '').trim().toLowerCase().indexOf(want) === 0; })[0] || null;
+      }
+      if (hit) hit.click();
+    }
+    if (payload.escape) {
+      var target = document.activeElement || document.body;
+      try { target.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); } catch (e) {}
+    }
+    later(function () {
+      var report = inspectControls();
+      // { selector } also returns those elements' markup, icons included.
+      if (payload.selector) {
+        try {
+          report.matches = Array.prototype.slice.call(document.querySelectorAll(payload.selector), 0, 6).map(function (el) {
+            return el.outerHTML.replace(/\sclass="[^"]*"/g, '').replace(/\sd="[^"]{40,}"/g, ' d="…"').slice(0, Number(payload.max) || 3000);
+          });
+        } catch (e) { report.matches = ['bad selector: ' + e.message]; }
+      }
+      done(report);
+    }, Number(payload.wait) || 700);
+  }
+
+  // A tab that just opened may not have drawn its model button yet: wait up
+  // to five seconds for it before asking.
+  function whenModelsReady(run, tries) {
+    tries = tries || 0;
+    var ready = modelPicker() || modelToggle();
+    if (ready || tries >= 25) { run(); return; }
+    later(function () { whenModelsReady(run, tries + 1); }, 200);
+  }
+
+  function listModels(respond) {
+    whenModelsReady(function () { listModelsNow(respond); });
+  }
+
+  function selectModel(id, respond) {
+    whenModelsReady(function () { selectModelNow(id, respond); });
+  }
+
+  function listModelsNow(respond) {
+    // A site whose model is only shown (Claude): report it, offer no list.
+    if (state.config.models && state.config.models.joinParts) { respond({ ok: true, current: currentModel(), models: [] }); return; }
+    var button = modelPicker();
+    if (button && isPlanButton(button)) { listPlanModels(button, respond); return; }
+    var toggle = !button && modelToggle();
+    if (toggle) { respond({ ok: true, current: currentModel(), models: toggleModels(toggle) }); return; }
+    withModelMenu(function (items) {
+      return { ok: true, current: currentModel(), models: Array.prototype.map.call(items, readModelItem) };
+    }, respond);
+  }
+
+  function selectModelNow(id, respond) {
+    if (state.config.models && state.config.models.joinParts) {
+      respond({ ok: false, message: 'Change ' + ai() + '’s model in the browser tab.' });
+      return;
+    }
+    var button = modelPicker();
+    if (button && isPlanButton(button)) { selectPlanModel(button, id, respond); return; }
+    var toggle = !button && modelToggle();
+    if (toggle) {
+      var t = state.config.models.toggle;
+      if (id !== t.on.id && id !== t.off.id) { respond({ ok: false, message: 'That model is not available here.' }); return; }
+      var on = toggle.getAttribute('aria-pressed') === 'true';
+      if ((id === t.on.id) !== on) toggle.click();
+      later(function () { respond({ ok: true, current: currentModel() }); }, 200);
+      return;
+    }
+    withModelMenu(function (items) {
+      var item = Array.prototype.find.call(items, function (el) { return readModelItem(el).id === id; });
+      if (!item) return { ok: false, message: 'That model is not in ' + ai() + '’s menu any more.' };
+      if (readModelItem(item).locked) return { ok: false, message: 'That model needs a paid ' + ai() + ' plan.' };
+      item.click();
+      return { ok: true, closesItself: true };
+    }, function (result) {
+      if (!result.ok) { respond(result); return; }
+      later(function () { respond({ ok: true, current: currentModel() }); }, 300);
+    });
+  }
+
+  // ------------------------------------------- Gemini images and live pages
+  // Generated images live behind page-local blob: URLs and interactive
+  // previews run in a sandboxed frame, so neither reaches the app as
+  // Markdown. Read them here once each and send them as files. Only while a
+  // desktop app is connected: reading a preview's source briefly switches it
+  // to its Code view.
+  var media = { seen: new Set(), chips: new WeakMap(), queue: Promise.resolve(), pending: 0 };
+
+  function hex(buffer) {
+    return Array.prototype.map.call(new Uint8Array(buffer), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+  function sha1(buffer) {
+    return window.crypto.subtle.digest('SHA-1', buffer).then(hex);
+  }
+  function toBase64(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var parts = [];
+    for (var i = 0; i < bytes.length; i += 0x8000) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
+    return window.btoa(parts.join(''));
+  }
+
+  // Copy the loaded image's pixels at full size. Gemini's CSP blocks
+  // fetch() of its blob: URLs, but the blob is same-origin, so the canvas
+  // is not tainted (checked on gemini.google.com, December 2026).
+  function readImage(img) {
+    return new Promise(function (resolve, reject) {
+      if (!img.naturalWidth) { reject(new Error('not loaded')); return; }
+      try {
+        var canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext('2d').drawImage(img, 0, 0);
+        canvas.toBlob(function (blob) { if (blob) resolve(blob); else reject(new Error('no pixels')); }, 'image/png');
+      } catch (e) {
+        reject(e);
+      }
+    }).catch(function () {
+      return window.fetch(img.src).then(function (res) {
+        if (!res.ok) throw new Error('fetch failed');
+        return res.blob();
+      });
+    }).then(function (blob) {
+      return blob.arrayBuffer().then(function (buffer) { return { buffer: buffer, type: blob.type || 'image/png' }; });
+    });
+  }
+
+  function toggleNamed(chip, label) {
+    var cfg = state.config.mirror;
+    var toggles = chip.querySelectorAll(cfg.immersiveToggle);
+    for (var i = 0; i < toggles.length; i++) {
+      if ((toggles[i].textContent || '').trim().toLowerCase() === label) return toggles[i];
+    }
+    return null;
+  }
+
+  // Ask pageMain.js (page world) for the source in the chip's code editor.
+  function askPageForSource(index) {
+    return new Promise(function (resolve) {
+      var nonce = Math.random().toString(36).slice(2);
+      function onMessage(event) {
+        var data = event.data;
+        if (event.source !== window || !data || data.source !== 'llm2shell-main' || data.nonce !== nonce) return;
+        window.removeEventListener('message', onMessage);
+        resolve(typeof data.code === 'string' ? data.code : null);
+      }
+      window.addEventListener('message', onMessage);
+      window.postMessage({ source: 'llm2shell', type: 'read-immersive', index: index, nonce: nonce }, '*');
+      later(function () { window.removeEventListener('message', onMessage); resolve(null); }, 800);
+    });
+  }
+
+  function readImmersive(chip, index) {
+    var code = toggleNamed(chip, 'code');
+    var preview = toggleNamed(chip, 'preview');
+    var wasPreview = preview && /checked/.test(preview.className);
+    var button = code && (code.querySelector('button') || code);
+    if (!button) return Promise.resolve(null);
+    button.click();
+    var tries = 0;
+    function attempt() {
+      return askPageForSource(index).then(function (source) {
+        if (source || ++tries >= 8) return source;
+        return new Promise(function (r) { later(r, 400); }).then(attempt);
+      });
+    }
+    return attempt().then(function (source) {
+      if (wasPreview) { var back = preview.querySelector('button') || preview; back.click(); }
+      return source;
+    });
+  }
+
+  function slug(text) {
+    return String(text || 'gemini-page').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'gemini-page';
+  }
+
+  function sendMedia(chatId, messageId, items) {
+    if (!items.length) return;
+    quietRuntime({ type: 'awt:media.put', chatId: chatId, messageId: messageId, items: items });
+  }
+
+  // Queue work so only one preview is switched at a time.
+  function enqueue(job) {
+    media.pending++;
+    media.queue = media.queue.then(job).catch(function () {}).then(function () { media.pending--; });
+  }
+
+  function scanMedia() {
+    var cfg = state.config.mirror;
+    if (!cfg || !cfg.images || !state.connected || !state.desktops || geminiBusy()) return;
+    var chatId = chatIdFromUrl();
+    var nodes = document.querySelectorAll(cfg.turn);
+    var chips = Array.prototype.slice.call(document.querySelectorAll(cfg.immersive));
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].matches(cfg.user)) continue;
+      var messageId = 'm' + i;
+      Array.prototype.forEach.call(nodes[i].querySelectorAll(cfg.images), function (img) {
+        if (!img.src || !img.naturalWidth) return; // still loading
+        var seenKey = chatId + '|' + img.src;
+        if (media.seen.has(seenKey)) return;
+        media.seen.add(seenKey);
+        enqueue(function () {
+          return readImage(img).then(function (file) {
+            return sha1(file.buffer).then(function (hash) {
+              var ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '');
+              sendMedia(chatId, messageId, [{ kind: 'image', hash: hash, name: 'gemini-image-' + hash.slice(0, 10) + '.' + ext,
+                type: file.type, data: toBase64(file.buffer), title: (img.alt || '').replace(/^,\s*/, '') }]);
+            });
+          }).catch(function () { media.seen.delete(seenKey); });
+        });
+      });
+      Array.prototype.forEach.call(nodes[i].querySelectorAll(cfg.immersive), function (chip) {
+        var titleEl = chip.querySelector(cfg.immersiveTitle);
+        var title = titleEl ? titleEl.textContent.trim() : ai() + ' page';
+        if (media.chips.get(chip) === chatId + '|' + title) return;
+        media.chips.set(chip, chatId + '|' + title);
+        var index = chips.indexOf(chip);
+        enqueue(function () {
+          return readImmersive(chip, index).then(function (source) {
+            if (!source) { media.chips.delete(chip); return; }
+            var bytes = new window.TextEncoder().encode(source);
+            return sha1(bytes).then(function (hash) {
+              sendMedia(chatId, messageId, [{ kind: 'html', hash: hash, name: slug(title) + '-' + hash.slice(0, 8) + '.html',
+                type: 'text/html', text: source, title: title }]);
+            });
+          });
+        });
+      });
+    }
+  }
+
+  function resetMediaScan() {
+    media.seen = new Set();
+    media.chips = new WeakMap();
+  }
+
+  function tabState() {
+    return {
+      // Gemini answering, or a command running or on its way back to it.
+      working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending)),
+      queued: hasQueue() ? { text: state.queued.text, files: state.queued.files.map(function (f) { return f.name; }) } : null,
+      model: currentModel(),
+      site: state.config.site,
+      title: chatTitle(),
+      url: window.location.href,
+      chatId: chatIdFromUrl(),
+      agentic: Boolean(state.autoRun && state.autoRun.unrestricted),
+      autoRun: isReadOnlyAutoRun(state.autoRun),
+      folderWrites: Boolean(state.autoRun && state.autoRun.folderScope),
+      autoSend: Boolean(state.autoSend),
+      busy: geminiBusy(),
+      connected: state.connected,
+      allowAnyCommand: state.allowAnyCommand,
+      sessionId: state.sessionId,
+      workspace: currentWorkspace(),
+      sessions: state.sessions.map(function (s) { return { id: s.id, name: s.name || s.id, type: s.type, cwd: s.cwd || '' }; })
+    };
+  }
+
+  function reportTabState(force) {
+    if (!state.config.mirror) return;
+    var current = tabState();
+    var json = JSON.stringify(current);
+    var now = Date.now();
+    // A heartbeat every few seconds refills the list after the extension's
+    // service worker restarts.
+    if (!force && json === mirror.stateJson && now - mirror.lastBeat < 5000) return;
+    mirror.stateJson = json;
+    mirror.lastBeat = now;
+    quietRuntime({ type: 'awt:tab.state', state: current });
+  }
+
+  function turnFromNode(node, index, cfg, last, busy) {
+    var isUser = node.matches(cfg.user);
+    var signature = (node.textContent || '').length + ':' + node.querySelectorAll('img').length;
+    var cached = mirror.cache.get(node);
+    var markdown;
+    if (cached && cached.signature === signature) {
+      markdown = cached.markdown;
+    } else {
+      var body = node.querySelector(isUser ? cfg.userText : cfg.responseBody) ||
+        (!isUser && cfg.responseFallback ? node.querySelector(cfg.responseFallback) : null);
+      markdown = body && window.LLM2ShellToMarkdown ? window.LLM2ShellToMarkdown(body) : '';
+      mirror.cache.set(node, { signature: signature, markdown: markdown });
+    }
+    var files = [];
+    if (isUser) {
+      node.querySelectorAll(cfg.userFiles).forEach(function (el) {
+        var name = (el.textContent || '').trim();
+        if (name) files.push(name);
+      });
+      var images = node.querySelectorAll(cfg.userImages).length;
+      for (var i = 0; i < images; i++) files.push('image');
+    }
+    return {
+      id: (isUser ? 'u' : 'm') + index,
+      role: isUser ? 'user' : 'model',
+      markdown: markdown,
+      files: files,
+      done: isUser || !(last && busy)
+    };
+  }
+
+  // ChatGPT keeps only the turns near the viewport in the page and drops the
+  // rest, so a turn's position changes as you scroll. Where the site gives
+  // each turn a key, number turns by key instead: the first ones seen count
+  // up from 0, ones that appear above them later count down from -1.
+  function turnIndexes(nodes, cfg) {
+    if (!cfg.key) return Array.prototype.map.call(nodes, function (_, i) { return i; });
+    var keys = Array.prototype.map.call(nodes, function (node) { return node.getAttribute(cfg.key) || ''; });
+    var order = mirror.order;
+    var first = -1;
+    for (var i = 0; i < keys.length; i++) if (order.has(keys[i])) { first = i; break; }
+    if (first === -1) {
+      keys.forEach(function (key) { order.set(key, ++mirror.max); });
+    } else {
+      for (var j = first - 1; j >= 0; j--) if (!order.has(keys[j])) order.set(keys[j], --mirror.min);
+      for (var k = first + 1; k < keys.length; k++) if (!order.has(keys[k])) order.set(keys[k], ++mirror.max);
+    }
+    return keys.map(function (key) { return order.get(key); });
+  }
+
+  function collectTurns(busy) {
+    var cfg = state.config.mirror;
+    var nodes = document.querySelectorAll(cfg.turn);
+    var indexes = turnIndexes(nodes, cfg);
+    var turns = [];
+    for (var i = 0; i < nodes.length; i++) turns.push(turnFromNode(nodes[i], indexes[i], cfg, i === nodes.length - 1, busy));
+    return turns;
+  }
+
+  function lastTurnKey() {
+    var cfg = state.config.mirror;
+    if (!cfg || !cfg.key) return '';
+    var nodes = document.querySelectorAll(cfg.turn);
+    return nodes.length ? nodes[nodes.length - 1].getAttribute(cfg.key) || '' : '';
+  }
+
+  function updateMirror() {
+    if (!state.config.mirror) return;
+    var busy = geminiBusy();
+    var chatId = chatIdFromUrl();
+    var keyed = Boolean(state.config.mirror.key);
+    if (chatId !== mirror.chatId) {
+      mirror.order = new Map();
+      mirror.min = 0;
+      mirror.max = -1;
+    }
+    // Keyed turns: an edit or regenerate removes the latest turn (scrolling
+    // only drops turns far from the bottom). Unkeyed: fewer turns than before.
+    var lastKey = keyed ? lastTurnKey() : '';
+    var lastGone = keyed && mirror.lastKey && lastKey !== mirror.lastKey && !document.querySelector('[' + state.config.mirror.key + '="' + mirror.lastKey.replace(/"/g, '\\"') + '"]');
+    if (lastGone && chatId === mirror.chatId) {
+      mirror.order = new Map();
+      mirror.min = 0;
+      mirror.max = -1;
+    }
+    var turns = collectTurns(busy);
+    // A new chat, or turns removed by an edit or regenerate: send everything.
+    var reset = chatId !== mirror.chatId || (keyed ? lastGone : turns.length < mirror.count);
+    mirror.lastKey = lastTurnKey();
+    if (reset) {
+      mirror.chatId = chatId;
+      mirror.sent = new Map();
+    }
+    var changed = turns.filter(function (turn) {
+      return mirror.sent.get(turn.id) !== turn.markdown + '\u0000' + turn.done + '\u0000' + turn.files.join('|');
+    });
+    if (!reset && !changed.length && busy === mirror.busy) return;
+    changed.forEach(function (turn) {
+      mirror.sent.set(turn.id, turn.markdown + '\u0000' + turn.done + '\u0000' + turn.files.join('|'));
+    });
+    mirror.count = turns.length;
+    mirror.busy = busy;
+    quietRuntime({ type: 'awt:chat.update', chatId: chatId, reset: reset, busy: busy, messages: reset ? turns : changed });
+    reportTabState();
+  }
+
+  // ChatGPT keeps a draft of what was typed on its start page and can put it
+  // back once a new chat moves to its own address, though it was sent. Clear
+  // the box when it fills again with the message just sent.
+  function clearRestoredDraft(text) {
+    if (!text || !text.trim()) return;
+    [1000, 2500, 5000, 9000].forEach(function (delay) {
+      later(function () {
+        var input = findInput();
+        if (!input || !inputHolds(input, text)) return;
+        try {
+          input.focus();
+          selectContents(input);
+          document.execCommand('delete', false, null);
+        } catch (e) { /* left as it is */ }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, delay);
+    });
+  }
+
+  // Put text (and files) in the composer and press Send once it is ready.
+  function sendFromDesktop(text, files, respond, tries) {
+    var config = state.config.autoSend;
+    var input = findInput();
+    var composer = input && config && input.closest(config.composer);
+    if (!composer) {
+      // A page that just opened may still be building its message box; in a
+      // background tab that can take much longer.
+      if ((tries || 0) < (tabHidden() ? 150 : 25)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1); }, 200); return; }
+      respond({ ok: false, message: 'The ' + ai() + ' message box was not found.' });
+      return;
+    }
+    if (composer.querySelector(config.busy)) { respond({ ok: false, message: ai() + ' is still answering. Wait for it, or press Stop.' }); return; }
+    if (composer.querySelector(config.attachment)) {
+      respond({ ok: false, message: ai() + ' already has a file in its message box. Send or remove it in the browser first.' });
+      return;
+    }
+    text = String(text || '');
+    files = files || [];
+    if (!text.trim() && !files.length) { respond({ ok: false, message: 'The message is empty.' }); return; }
+
+    function typeAndSend(attachments, note) {
+      input.focus();
+      typeMessage(input, text);
+      var attempts = 0;
+      var retypes = 0;
+      var settle = attachments ? SETTLE_POLLS : 0; // see typeAndSubmit
+      (function submit() {
+        // A page that is still starting up can swap its message box, or put
+        // back a saved draft, after we typed. Never send what we did not type.
+        if (!attachments && (!input.isConnected || !inputHolds(input, text))) {
+          var fresh = findInput();
+          if (fresh && config.composer && fresh.closest(config.composer)) { input = fresh; composer = fresh.closest(config.composer); }
+          if (++retypes > 10) {
+            respond({ ok: false, message: ai() + ' kept changing its message box. The message was not sent.' });
+            return;
+          }
+          typeMessage(input, text);
+          later(submit, 300);
+          return;
+        }
+        var button = composer.querySelector(config.sendButton);
+        var uploading = attachments && config.uploading && composer.querySelector(config.uploading);
+        if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
+          if (settle > 0) { settle--; later(submit, 250); return; }
+          pressSend(composer, input, config, function (ok) {
+            if (ok) clearRestoredDraft(text);
+            respond(ok ? { ok: true, message: note || '' } :
+              { ok: false, message: ai() + ' did not take the message after several tries. It is in the ' + ai() + ' tab; press Send there.' });
+            later(updateMirror, 300);
+          });
+        } else if (++attempts < (tabHidden() ? 720 : attachments ? 480 : 40)) {
+          later(submit, attachments ? 250 : 50);
+        } else {
+          respond({ ok: false, message: ai() + '’s Send button stayed disabled. The message is in the browser tab.' });
+        }
+      })();
+    }
+
+    if (!files.length) { typeAndSend(0); return; }
+    var fileObjects = [];
+    for (var i = 0; i < files.length; i++) {
+      try {
+        fileObjects.push(new window.File([base64Bytes(files[i].data)], files[i].name, { type: files[i].type || 'application/octet-stream' }));
+      } catch (e) {
+        respond({ ok: false, message: 'Could not read ' + files[i].name + '.' });
+        return;
+      }
+    }
+    attachFiles(fileObjects, composer, input, config, function (attached, failed, aborted) {
+      if (aborted) { respond({ ok: false, message: 'The ' + ai() + ' message box changed while attaching files.' }); return; }
+      if (!attached.length) { respond({ ok: false, message: ai() + ' did not accept ' + failed.join(', ') + '.' }); return; }
+      typeAndSend(attached.length, failed.length ? ai() + ' did not accept ' + failed.join(', ') + '.' : '');
+    });
+  }
+
+  function setAgenticFromDesktop(on, respond) {
+    if (!on) {
+      if (state.autoRun && state.autoRun.unrestricted) {
+        setAutoRun(false);
+        appendOut('[LLM2Shell] Agentic mode was turned off from the desktop app.\n', 'stdout');
+      }
+      respond({ ok: true });
+      return;
+    }
+    if (state.autoRun && state.autoRun.unrestricted) { respond({ ok: true }); return; }
+    var url = window.location.href;
+    sendRuntime({ type: 'awt:status', waitForBridge: true }, function (reply) {
+      if (!sameChat(url, window.location.href)) { respond({ ok: false, message: 'The tab moved to another chat.' }); return; }
+      if (!reply || !reply.connected) { respond({ ok: false, message: 'The tab is not connected to the bridge.' }); return; }
+      setConnected(true);
+      state.allowAnyCommand = reply.allowAnyCommand === true;
+      if (!state.allowAnyCommand) {
+        respond({ ok: false, message: 'The bridge does not allow Agentic mode. Restart it with `npm run start:agentic`.' });
+        return;
+      }
+      setAutoRun(true, null, true);
+      if (state.config.autoSend && !state.autoSend) setAutoSend(true);
+      appendOut('[LLM2Shell] Agentic mode and Auto-send output were turned on from the desktop app.\n', 'stderr');
+      respond({ ok: true });
+    });
+  }
+
+  // The app's Stop button: stop Gemini's answer and the step in progress.
+  // Agentic mode stays on for the next message.
+  function stopWork() {
+    var stopped = [];
+    var stopButton = busyButton();
+    if (stopButton) { stopButton.click(); stopped.push('answer'); }
+    var autoRun = state.autoRun;
+    if (autoRun) {
+      // A reply cut off mid-command must never run: mark it as handled.
+      var latest = latestGeminiResponse();
+      if (latest) autoRun.seen.add(latest);
+      autoRun.candidate = null;
+      if (autoRun.pending) { autoRun.pending = null; stopped.push('step'); }
+    }
+    // A command still running keeps running on the computer, but its
+    // result is not sent back, so Gemini does not carry on.
+    if (state.autoSend && state.autoSend.pending) {
+      state.autoSend.pending = null;
+      if (stopped.indexOf('step') === -1) stopped.push('step');
+    }
+    if (!stopped.length) return { ok: false, message: ai() + ' is not working on anything right now.' };
+    appendOut('[LLM2Shell] Stopped from the desktop app' + (stopped.indexOf('step') !== -1 ? '; the current step’s result will not be sent' : '') + '.\n', 'stdout');
+    reportTabState(true);
+    return { ok: true, stopped: stopped };
+  }
+
+  function handleTabRequest(message, respond) {
+    var payload = message.payload || {};
+    var done = function (result) {
+      respond(result);
+      reportTabState(true);
+    };
+    switch (message.action) {
+      case 'history':
+        mirror.chatId = undefined;
+        resetMediaScan();
+        updateMirror();
+        done({ ok: true });
+        return;
+      case 'send':
+        sendFromDesktop(payload.text, payload.files, done);
+        return;
+      case 'stop':
+        done(stopWork());
+        return;
+      case 'agentic':
+        setAgenticFromDesktop(payload.on === true, done);
+        return;
+      case 'inspect':
+        inspectStep(payload, done);
+        return;
+      case 'autosend':
+        if (state.config.autoSend) setAutoSend(payload.on === true);
+        done({ ok: true });
+        return;
+      case 'prompt':
+        sendFromDesktop(promptText(), [], done);
+        return;
+      case 'queue': {
+        var text = String(payload.text || '');
+        var files = Array.isArray(payload.files) ? payload.files : [];
+        if (!text.trim() && !files.length) { done({ ok: false, message: 'The message is empty.' }); return; }
+        state.queued = {
+          text: [state.queued.text, text].filter(function (t) { return t && t.trim(); }).join('\n\n'),
+          files: state.queued.files.concat(files)
+        };
+        done({ ok: true });
+        return;
+      }
+      case 'unqueue':
+        state.queued = { text: '', files: [] };
+        done({ ok: true });
+        return;
+      case 'models':
+        listModels(done);
+        return;
+      case 'model':
+        if (geminiBusy()) { done({ ok: false, message: 'Wait for ' + ai() + ' to finish before switching models.' }); return; }
+        selectModel(String(payload.id || ''), done);
+        return;
+      case 'session': {
+        // The desktop app's Open folder creates a session in the bridge and
+        // hands it over here, before this tab's session list has caught up.
+        var given = payload.session && payload.session.id === payload.sessionId ? payload.session : null;
+        var exists = state.sessions.some(function (s) { return s.id === payload.sessionId; });
+        if (!exists && !given) { done({ ok: false, message: 'That terminal session does not exist.' }); return; }
+        if (!exists) setSessions(state.sessions.concat([given]));
+        state.sessionId = payload.sessionId;
+        if (payload.workspace !== undefined) {
+          state.workspace = payload.workspace ? String(payload.workspace) : '';
+          state.workspaceSession = payload.sessionId;
+        }
+        var sel = state.panel && state.panel.querySelector('.awt-session');
+        if (sel) sel.value = payload.sessionId;
+        if (!exists) sendRuntime({ type: 'awt:sessions' });
+        reportTabState(true);
+        done({ ok: true, sessionId: state.sessionId, workspace: currentWorkspace() });
+        return;
+      }
+      default:
+        done({ ok: false, message: 'Unknown request: ' + message.action });
     }
   }
 
@@ -1028,11 +3098,16 @@
     }
     buildPanel();
     loadInsertMode();
+    if (state.config.autoSend) {
+      window.addEventListener('popstate', resetModesForNavigation);
+      if (window.navigation) window.navigation.addEventListener('currententrychange', resetModesForNavigation);
+    }
 
     try {
       chrome.runtime.onMessage.addListener(onMessage);
       sendRuntime({ type: 'awt:status' }, function (r) {
         if (r && typeof r.connected === 'boolean') setConnected(r.connected);
+        if (r && typeof r.desktops === 'number') state.desktops = r.desktops;
       });
       sendRuntime({ type: 'awt:sessions' });
     } catch (e) {
@@ -1102,6 +3177,21 @@
       scan(document);
       if (tries >= 10) clearInterval(timer);
     }, 1000);
+
+    // Desktop app mirror: poll instead of observing, so a long streamed
+    // reply costs one Markdown pass per tick at most.
+    if (state.config.mirror) {
+      reportTabState(true);
+      setInterval(function () {
+        try {
+          resetModesForNavigation();
+          updateMirror();
+          reportTabState();
+          scanMedia();
+          flushQueueIfIdle();
+        } catch (e) { /* a page update mid-read; try again next tick */ }
+      }, 600);
+    }
   }
 
   // `LLM2Shell.debug()` in the page console explains why a block has no buttons:

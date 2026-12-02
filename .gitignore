@@ -34,6 +34,8 @@ desktop.ini
 !*.example.env
 bridge/.token
 .token
+# MCP server list; entries can hold API keys
+bridge/mcp.json
 
 # Local privacy deny-list for `npm run scan:secrets` (never commit the real one)
 .secret-denylist
@@ -47,3 +49,6 @@ commitmsg.txt
 
 # WorkBuddy workspace memory (internal)
 .workbuddy-ai/
+
+# Local tool settings
+.claude/

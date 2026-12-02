@@ -53,7 +53,7 @@ balanced, so it never blocks a command it does not understand. Multi-line quoted
 
 | # | Issue | Severity | Notes |
 |---|---|---|---|
-| 10 | The token must be copied manually into the options page. | 🟡 | Native messaging or a one-click pairing flow would remove this. |
+| 10 | The token is still pasted by hand, though only once: the desktop app's key button copies it and the toolbar popup takes it (pasting connects). | 🟢 | Native messaging would remove the paste entirely. |
 | 11 | Any extension that obtains the token could connect. | 🟠 | Token is the boundary; keep it secret. Origin check blocks ordinary web pages. |
 | 12 | Bridge is only verified on Windows/PowerShell. Linux/macOS `bash` paths exist but are untested. | 🟠 | Add a Linux test pass. |
 | 13 | Output sent back to AI is truncated at 12,000 chars. | 🟡 | Raise the limit in `browser/content/adapter.js` if needed. |

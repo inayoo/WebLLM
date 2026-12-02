@@ -1,4 +1,10 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const WebSocket = require('ws');
+
+// Keep tool files out of the real %TEMP%\LLM2Shell\media folder.
+process.env.AWT_MEDIA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'llm2shell-media-test-'));
 const { createBridgeServer } = require('../bridge/server');
 const SessionStore = require('../src/bridge/sessionStore');
 
@@ -118,13 +124,162 @@ describe('Bridge server (WebSocket integration)', () => {
     ws.close();
   }, 45000);
 
+  it('separates approved auto-run commands from unrestricted manual execution', async () => {
+    const ws = await open('ws://127.0.0.1:' + bridge.port);
+    ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));
+    await nextMessage(ws, (message) => message.type === 'hello.ok');
+
+    async function autoRun(reqId, command) {
+      ws.send(JSON.stringify({ type: 'run.auto', reqId, command }));
+      return nextMessage(ws, (message) => message.type === 'result' && message.reqId === reqId);
+    }
+
+    const approved = await autoRun('auto-allowed', 'pwd');
+    expect(approved.exitCode).toBe(isWin ? -1 : 0);
+    if (!isWin) expect(approved.stdout.trim()).toBeTruthy();
+
+    const listing = await autoRun('auto-listing', 'ls -lh');
+    expect(listing.exitCode).toBe(isWin ? -1 : 0);
+    if (!isWin) expect(listing.stdout).toContain('package.json');
+
+    const outside = await autoRun('auto-listing-path', 'ls -lh /');
+    expect(outside.exitCode).toBe(-1);
+    expect(outside.stdout).toBe('');
+
+    const blocked = await autoRun('auto-blocked', 'pwd; date');
+    expect(blocked.exitCode).toBe(-1);
+    expect(blocked.stdout).toBe('');
+    expect(blocked.stderr).toContain('requires Run');
+    ws.close();
+  });
+
+  it('refuses run.any unless the bridge was started with Agentic mode allowed', async () => {
+    const ws = await open('ws://127.0.0.1:' + bridge.port);
+    ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));
+    const hello = await nextMessage(ws, (message) => message.type === 'hello.ok');
+    expect(hello.allowAnyCommand).toBe(false);
+
+    ws.send(JSON.stringify({ type: 'run.any', reqId: 'any-off', command: 'echo should-not-run' }));
+    const reply = await nextMessage(ws, (message) => message.reqId === 'any-off');
+    expect(reply.type).toBe('error');
+    expect(reply.message).toContain('npm run start:agentic');
+    ws.close();
+  });
+
+  it('handles llm2shell tool commands itself and returns their attachments', async () => {
+    const ws = await open('ws://127.0.0.1:' + bridge.port);
+    ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));
+    await nextMessage(ws, (message) => message.type === 'hello.ok');
+
+    ws.send(JSON.stringify({ type: 'run', reqId: 'tool-attach', command: 'llm2shell attach package.json' }));
+    const result = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'tool-attach');
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('package.json');
+    expect(result.attachments).toHaveLength(1);
+    expect(result.attachments[0]).toMatchObject({ name: 'package.json', type: 'application/json' });
+    const json = JSON.parse(Buffer.from(result.attachments[0].data, 'base64').toString('utf8'));
+    expect(json.name).toBe('llm2shell');
+
+    // The read-only allowlist never reaches the tools.
+    ws.send(JSON.stringify({ type: 'run.auto', reqId: 'tool-auto', command: 'llm2shell help' }));
+    const refused = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'tool-auto');
+    expect(refused.exitCode).toBe(-1);
+    expect(refused.attachments).toBeUndefined();
+    ws.close();
+  });
+
+  it('runs any command through run.any when the bridge allows it', async () => {
+    const permissive = await createBridgeServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'any-token',
+      allowAnyCommand: true,
+      sessions: new SessionStore({ cwd: process.cwd() })
+    });
+    try {
+      const ws = await open('ws://127.0.0.1:' + permissive.port);
+      ws.send(JSON.stringify({ type: 'hello', token: 'any-token' }));
+      const hello = await nextMessage(ws, (message) => message.type === 'hello.ok');
+      expect(hello.allowAnyCommand).toBe(true);
+
+      // A chained command the read-only allowlist refuses.
+      const command = isWin ? 'Write-Output one; Write-Output two' : 'echo one && echo two | tr a-z A-Z';
+      ws.send(JSON.stringify({ type: 'run.any', reqId: 'any-on', command }));
+      const result = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'any-on');
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.replace(/\r/g, '')).toBe(isWin ? 'one\ntwo\n' : 'one\nTWO\n');
+      ws.close();
+    } finally {
+      await permissive.close();
+    }
+  }, 45000);
+
+  it('prints literal text through auto-run and refuses shell expressions', async () => {
+    const ws = await open('ws://127.0.0.1:' + bridge.port);
+    ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));
+    await nextMessage(ws, (message) => message.type === 'hello.ok');
+
+    const examples = [
+      { command: "printf '%s\\n' \"hello\"", output: 'hello\n' },
+      { command: "printf 'hello again\\n'", output: 'hello again\n' },
+      { command: 'echo "Hello from" the terminal', output: 'Hello from the terminal\n' },
+      { command: 'echo -n "literal output"', output: 'literal output' },
+      { command: 'printf "%s\\n" "$HOME"' },
+      { command: "printf '%s\\n' hello; date" },
+      { command: 'echo hello > output.txt' },
+      { command: "printf '%b\\n' 'hello'" }
+    ];
+    for (const [index, { command, output }] of examples.entries()) {
+      const reqId = 'auto-print-' + index;
+      ws.send(JSON.stringify({ type: 'run.auto', reqId, command }));
+      const result = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === reqId);
+      if (isWin || output === undefined) {
+        expect(result.exitCode).toBe(-1);
+        expect(result.stdout).toBe('');
+      } else {
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toBe(output);
+      }
+    }
+    ws.close();
+  });
+
+  it('creates a local session in an existing folder and refuses a missing one', async () => {
+    const ws = await open(`ws://127.0.0.1:${bridge.port}`);
+    ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));
+    await nextMessage(ws, (x) => x.type === 'hello.ok');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'llm2shell-ws-'));
+    try {
+      ws.send(JSON.stringify({ type: 'session.create', reqId: 'ws-1', name: 'shop', cwd: folder }));
+      const created = await nextMessage(ws, (x) => x.reqId === 'ws-1');
+      expect(created).toMatchObject({ type: 'session.created', session: { name: 'shop', type: 'local', cwd: path.resolve(folder) } });
+
+      ws.send(JSON.stringify({ type: 'run', reqId: 'ws-run', sessionId: created.session.id,
+        command: isWin ? '(Get-Location).Path' : 'pwd' }));
+      const result = await nextMessage(ws, (x) => x.type === 'result' && x.reqId === 'ws-run');
+      expect(fs.realpathSync(result.stdout.trim())).toBe(fs.realpathSync(folder));
+
+      const missing = path.join(folder, 'nope');
+      ws.send(JSON.stringify({ type: 'session.create', reqId: 'ws-2', name: 'nope', cwd: missing }));
+      const refused = await nextMessage(ws, (x) => x.reqId === 'ws-2');
+      expect(refused).toMatchObject({ type: 'error', message: expect.stringContaining('does not exist') });
+    } finally {
+      ws.close();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('creates an SSH session and runs over the persistent connection', async () => {
     const fakeSsh = {
       connect: async () => {},
       exec: async () => ({ exitCode: 0, stdout: 'ssh-ok', stderr: '' }),
       close: () => {}
     };
-    const store = new SessionStore({ cwd: process.cwd(), sshFactory: () => fakeSsh });
+    const store = new SessionStore({
+      cwd: process.cwd(),
+      sshFactory: () => fakeSsh,
+      sshConfigResolver: () => null
+    });
     const sshBridge = await createBridgeServer({
       host: '127.0.0.1',
       port: 0,
@@ -161,6 +316,10 @@ describe('Bridge server (WebSocket integration)', () => {
     const result = await nextMessage(ws, (x) => x.type === 'result' && x.reqId === runReq);
     expect(result.stdout).toBe('ssh-ok');
     expect(result.exitCode).toBe(0);
+
+    ws.send(JSON.stringify({ type: 'run.auto', reqId: 'ssh-auto', sessionId: created.session.id, command: 'pwd' }));
+    const blocked = await nextMessage(ws, (message) => message.type === 'error' && message.reqId === 'ssh-auto');
+    expect(blocked.message).toContain('requires a local session');
 
     ws.close();
     await sshBridge.close();

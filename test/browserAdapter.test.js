@@ -8,10 +8,20 @@ describe('Browser extension files', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.background.service_worker).toBe('background.js');
-    expect(manifest.content_scripts.length).toBe(2);
+    expect(manifest.content_scripts.length).toBe(4);
+    // The page-world helper keeps hidden Gemini, ChatGPT and Claude tabs moving.
+    const main = manifest.content_scripts.filter((c) => c.world === 'MAIN');
+    expect(main).toEqual([{ matches: ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'],
+      js: ['content/pageMain.js'], world: 'MAIN', run_at: 'document_idle' }]);
     const matches = manifest.content_scripts.flatMap((c) => c.matches);
     expect(matches.some((m) => m.includes('chatgpt.com'))).toBe(true);
     expect(matches.some((m) => m.includes('gemini.google.com'))).toBe(true);
+    expect(matches.some((m) => m.includes('claude.ai'))).toBe(true);
+    // Every site gets the same feature set: Markdown mirror and Agentic commands.
+    const chatgpt = manifest.content_scripts.find((c) => c.js.includes('content/chatgpt.js'));
+    expect(chatgpt.js).toEqual(['content/prompt.js', 'content/autoCommands.js', 'content/markdown.js', 'content/adapter.js', 'content/chatgpt.js']);
+    const claude = manifest.content_scripts.find((c) => c.js.includes('content/claude.js'));
+    expect(claude).toMatchObject({ matches: ['https://claude.ai/*'], js: ['content/prompt.js', 'content/autoCommands.js', 'content/markdown.js', 'content/adapter.js', 'content/claude.js'] });
   });
 
   it('adapter.js is valid JS and exposes the expected surface', () => {
@@ -27,7 +37,7 @@ describe('Browser extension files', () => {
   });
 
   it('site profiles call install with input selectors', () => {
-    for (const f of ['chatgpt.js', 'gemini.js']) {
+    for (const f of ['chatgpt.js', 'gemini.js', 'claude.js']) {
       const src = fs.readFileSync(path.join(dir, 'content', f), 'utf8');
       expect(() => new Function(src)).not.toThrow();
       expect(src).toContain('LLM2Shell.install');

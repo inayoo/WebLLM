@@ -1,0 +1,250 @@
+const fs = require('fs');
+const path = require('path');
+
+const source = fs.readFileSync(path.join(__dirname, '../browser/background.js'), 'utf8');
+
+function coldWorker(stored = { bridgeToken: 'fixture' }) {
+  const messages = [];
+  const timers = new Set();
+  const sockets = [];
+  const handlers = [];
+
+  class Socket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+
+    constructor() {
+      this.readyState = Socket.CONNECTING;
+      sockets.push(this);
+    }
+
+    send(data) {
+      messages.push(JSON.parse(data));
+    }
+
+    open() {
+      this.readyState = Socket.OPEN;
+      this.onopen();
+    }
+
+    receive(message) {
+      this.onmessage({ data: JSON.stringify(message) });
+    }
+  }
+
+  const tabMessages = [];
+  const removed = [];
+  const updates = [];
+  const created = [];
+  const chrome = {
+    runtime: {
+      lastError: null,
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener: (listener) => handlers.push(listener) }
+    },
+    storage: { local: {
+      get: (_, callback) => callback({ ...stored }),
+      set: (values, callback) => { Object.assign(stored, values); if (callback) callback(); }
+    } },
+    tabs: {
+      query: (_, callback) => callback([]),
+      onRemoved: { addListener: (listener) => removed.push(listener) },
+      sendMessage: (tabId, message, callback) => {
+        tabMessages.push({ tabId, message });
+        if (callback) callback({ ok: true, echo: message.action });
+        return { catch() {} };
+      },
+      create: (options, callback) => { created.push(options.url); callback({ id: 99, ...options }); },
+      update: (tabId, options, callback) => { updates.push({ tabId, options }); callback({ id: tabId, windowId: 3 }); },
+      remove: (tabId, callback) => callback()
+    },
+    windows: { update: (windowId, options, callback) => callback() }
+  };
+  new Function('chrome', 'WebSocket', 'setTimeout', 'clearTimeout', source)(
+    chrome, Socket,
+    (callback) => { timers.add(callback); return callback; },
+    (callback) => timers.delete(callback)
+  );
+
+  const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
+  return { messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), flush };
+}
+
+async function connectedWorker() {
+  const worker = coldWorker();
+  worker.request({ type: 'awt:status', waitForBridge: true }, {}, () => {});
+  await Promise.resolve();
+  const [socket] = worker.sockets;
+  socket.open();
+  socket.receive({ type: 'hello.ok', allowAnyCommand: true });
+  return { ...worker, socket };
+}
+
+describe('bridge token from the toolbar popup', () => {
+  const status = (worker) => new Promise((resolve) => worker.request({ type: 'awt:status' }, {}, resolve));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('says why it is not connected: no token, token rejected, or bridge not running', async () => {
+    const worker = coldWorker({});
+    expect(await status(worker)).toMatchObject({ connected: false, reason: 'no-token' });
+    expect(worker.sockets).toHaveLength(0);
+
+    // Saving only the token keeps the bridge URL and connects with it.
+    const saved = await new Promise((resolve) => worker.request({ type: 'awt:setConfig', token: '  fake-token-abc123  ' }, {}, resolve));
+    expect(saved).toEqual({ ok: true });
+    expect(worker.stored).toEqual({ bridgeToken: 'fake-token-abc123' });
+    await settle();
+    const [socket] = worker.sockets;
+    expect(await status(worker)).toMatchObject({ connected: false, reason: 'offline' });
+    socket.open();
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'hello', token: 'fake-token-abc123' });
+    socket.receive({ type: 'auth.error', message: 'invalid token' });
+    expect(await status(worker)).toMatchObject({ connected: false, reason: 'auth' });
+
+    await new Promise((resolve) => worker.request({ type: 'awt:setConfig', token: 'good-token' }, {}, resolve));
+    await settle();
+    const next = worker.sockets.at(-1);
+    expect(next).not.toBe(socket);
+    next.open();
+    next.receive({ type: 'hello.ok', allowAnyCommand: true, desktops: 1 });
+    expect(await status(worker)).toEqual({ connected: true, allowAnyCommand: true, desktops: 1, reason: 'connected' });
+  });
+
+  it('refuses an empty token', async () => {
+    const worker = coldWorker({ bridgeToken: 'kept' });
+    const reply = await new Promise((resolve) => worker.request({ type: 'awt:setConfig', token: '   ' }, {}, resolve));
+    expect(reply).toEqual({ ok: false, message: 'Paste the bridge token first.' });
+    expect(worker.stored).toEqual({ bridgeToken: 'kept' });
+  });
+});
+
+describe('auto-run bridge preparation', () => {
+  it('wakes a cold worker socket and reports readiness only after authentication', async () => {
+    const worker = coldWorker();
+    const replies = [];
+    const wait = worker.request({ type: 'awt:status', waitForBridge: true }, {}, (reply) => replies.push(reply));
+    expect(wait).toBe(true);
+    await Promise.resolve();
+    const [socket] = worker.sockets;
+    socket.open();
+    expect(worker.messages.map(({ type }) => type)).toEqual(['hello']);
+    expect(replies).toEqual([]);
+
+    worker.request({ type: 'awt:run.auto', command: 'uname' }, {}, (reply) => replies.push(reply));
+    expect(replies).toEqual([{ ok: false }]);
+    socket.receive({ type: 'hello.ok' });
+    expect(replies).toEqual([{ ok: false }, { connected: true, allowAnyCommand: false, desktops: 0 }]);
+    expect(worker.messages.map(({ type }) => type)).toEqual(['hello']);
+  });
+
+  it('times out once and leaves no automatic command to replay on reconnect', async () => {
+    const worker = coldWorker();
+    const replies = [];
+    worker.request({ type: 'awt:status', waitForBridge: true }, {}, (reply) => replies.push(reply));
+    await Promise.resolve();
+    const [timeout] = worker.timers;
+    timeout();
+    const [socket] = worker.sockets;
+    socket.open();
+    socket.receive({ type: 'hello.ok' });
+    expect(replies).toEqual([{ connected: false, allowAnyCommand: false, desktops: 0 }]);
+    expect(worker.messages.map(({ type }) => type)).toEqual(['hello']);
+  });
+
+  it('reports the bridge Auto-run any capability and forwards run.any without queueing', async () => {
+    const worker = coldWorker();
+    const replies = [];
+    worker.request({ type: 'awt:status', waitForBridge: true }, {}, (reply) => replies.push(reply));
+    await Promise.resolve();
+    const [socket] = worker.sockets;
+    socket.open();
+    socket.receive({ type: 'hello.ok', allowAnyCommand: true });
+    expect(replies).toEqual([{ connected: true, allowAnyCommand: true, desktops: 0 }]);
+
+    worker.request({ type: 'awt:run.any', command: 'rm -rf build' }, { tab: { id: 7 } }, (reply) => replies.push(reply));
+    expect(replies[1].ok).toBe(true);
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'run.any', command: 'rm -rf build' });
+
+    socket.readyState = 3;
+    worker.request({ type: 'awt:run.any', command: 'date' }, { tab: { id: 7 } }, (reply) => replies.push(reply));
+    expect(replies[2]).toMatchObject({ ok: false, queued: false });
+    socket.readyState = 1;
+    socket.receive({ type: 'hello.ok', allowAnyCommand: false });
+    expect(worker.messages.filter(({ type }) => type === 'run.any')).toHaveLength(1);
+  });
+});
+
+describe('ticks for hidden tabs', () => {
+  const ticks = (worker, tabId) => worker.tabMessages.filter((m) => m.tabId === tabId && m.message.type === 'awt:tick').length;
+  const sleep = (ms) => new Promise((r) => globalThis.setTimeout(r, ms));
+
+  it('ticks a hidden tab that asks, keeps it from being discarded, and stops when told', async () => {
+    const worker = await connectedWorker();
+    worker.request({ type: 'awt:ticks', on: true }, { tab: { id: 6 } }, () => {});
+    expect(worker.updates.at(-1)).toEqual({ tabId: 6, options: { autoDiscardable: false } });
+    await sleep(700);
+    expect(ticks(worker, 6)).toBeGreaterThanOrEqual(2);
+
+    worker.request({ type: 'awt:ticks', on: false }, { tab: { id: 6 } }, () => {});
+    expect(worker.updates.at(-1)).toEqual({ tabId: 6, options: { autoDiscardable: true } });
+    const stopped = ticks(worker, 6);
+    await sleep(400);
+    expect(ticks(worker, 6)).toBe(stopped);
+  });
+
+  it('stops ticking a tab that was closed', async () => {
+    const worker = await connectedWorker();
+    worker.request({ type: 'awt:ticks', on: true }, { tab: { id: 8 } }, () => {});
+    worker.removeTab(8);
+    const before = ticks(worker, 8);
+    await sleep(400);
+    expect(ticks(worker, 8)).toBe(before);
+  });
+});
+
+describe('desktop app relay', () => {
+  it('introduces itself as the extension and tags runs with their tab', async () => {
+    const worker = await connectedWorker();
+    expect(worker.messages[0]).toMatchObject({ type: 'hello', client: 'extension', browser: expect.any(String) });
+    worker.request({ type: 'awt:run', command: 'dir' }, { tab: { id: 12 } }, () => {});
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'run', command: 'dir', tabId: 12 });
+  });
+
+  it('reports Gemini tabs to the bridge and drops closed ones', async () => {
+    const worker = await connectedWorker();
+    worker.request({ type: 'awt:tab.state', state: { title: 'Plan', busy: false } }, { tab: { id: 4 } }, () => {});
+    worker.request({ type: 'awt:tab.state', state: { title: 'Debug', busy: true } }, { tab: { id: 5 } }, () => {});
+    worker.flush();
+    expect(worker.messages.at(-1)).toEqual({ type: 'tabs.state', tabs: [
+      { title: 'Plan', busy: false, tabId: 4 },
+      { title: 'Debug', busy: true, tabId: 5 }
+    ] });
+    worker.removeTab(4);
+    worker.flush();
+    expect(worker.messages.at(-1).tabs.map((tab) => tab.tabId)).toEqual([5]);
+
+    worker.request({ type: 'awt:chat.update', chatId: 'c1', reset: true, messages: [{ id: 'u0' }] }, { tab: { id: 5 } }, () => {});
+    expect(worker.messages.at(-1)).toEqual({ type: 'chat.update', tabId: 5, chatId: 'c1', reset: true, busy: false, messages: [{ id: 'u0' }] });
+  });
+
+  it('forwards desktop requests to the tab and relays the answer', async () => {
+    const worker = await connectedWorker();
+    worker.request({ type: 'awt:tab.state', state: { title: 'Plan' } }, { tab: { id: 4 } }, () => {});
+    worker.socket.receive({ type: 'tab.request', relayId: 'r1', tabId: 4, action: 'send', payload: { text: 'hi' } });
+    expect(worker.tabMessages).toEqual([{ tabId: 4, message: { type: 'awt:tab.request', action: 'send', payload: { text: 'hi' } } }]);
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'r1', ok: true, echo: 'send' });
+
+    worker.socket.receive({ type: 'tab.request', relayId: 'r2', tabId: 4, action: 'focus' });
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'r2', ok: true });
+
+    worker.socket.receive({ type: 'tab.request', relayId: 'r3', tabId: 8, action: 'send' });
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'r3', ok: false, message: 'That chat’s tab is no longer open.' });
+
+    worker.socket.receive({ type: 'browser.request', relayId: 'r4', action: 'newTab' });
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'r4', ok: true, tabId: 99 });
+    worker.socket.receive({ type: 'browser.request', relayId: 'r5', action: 'newTab', payload: { site: 'chatgpt' } });
+    worker.socket.receive({ type: 'browser.request', relayId: 'r6', action: 'newTab', payload: { site: 'elsewhere' } });
+    expect(worker.created).toEqual(['https://gemini.google.com/app', 'https://chatgpt.com/', 'https://gemini.google.com/app']);
+  });
+});

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 const fs = require('fs');
 const path = require('path');
+const { JSDOM } = require('jsdom');
 
 const adapterSrc = fs.readFileSync(
   path.join(__dirname, '..', 'browser', 'content', 'adapter.js'),
@@ -11,7 +12,7 @@ const promptSrc = fs.readFileSync(
   'utf8'
 );
 
-function installAdapter(win) {
+function installAdapter(win, options = {}) {
   const calls = [];
   const listeners = [];
   const stored = {};
@@ -22,8 +23,11 @@ function installAdapter(win) {
       sendMessage: (msg, cb) => {
         calls.push(msg);
         if (typeof cb === 'function') {
-          if (msg.type === 'awt:status') cb({ connected: true });
-          else cb({ ok: true });
+          if (msg.waitForBridge && options.onBridgeReadiness) options.onBridgeReadiness(cb, msg);
+          else if (msg.type === 'awt:status') cb({ connected: true });
+          else if (msg.type === 'awt:folder.status') cb({ scope: 'folder-scope' });
+          else if (msg.type === 'awt:folder.write') cb({ ok: true });
+          else cb({ ok: true, reqId: 'request-' + calls.length });
         }
       },
       lastError: undefined
@@ -51,7 +55,8 @@ function installAdapter(win) {
     'setInterval', 'clearInterval', 'Event',
     adapterSrc
   );
-  fn(win, win.document, chromeMock, win.MutationObserver, win.navigator, () => 0, () => {}, win.Event);
+  fn(win, win.document, chromeMock, win.MutationObserver, win.navigator,
+    options.setInterval || (() => 0), options.clearInterval || (() => {}), win.Event);
   return { chromeMock, calls, listeners, stored };
 }
 
@@ -184,7 +189,7 @@ describe('browser adapter DOM behaviour', () => {
     document.querySelector('#awt-panel button[data-awt="prompt"]').click();
 
     expect(ta.value).toContain('LLM2Shell');
-    expect(ta.value).toMatch(/fenced code block/i);
+    expect(ta.value).toContain('exactly one fenced code block and no text outside it');
     expect(ta.value).toMatch(/powershell/i);
   });
 
@@ -199,7 +204,7 @@ describe('browser adapter DOM behaviour', () => {
     btn.click();
     btn.click();
 
-    const occurrences = ta.value.split('You are helping me operate a real terminal').length - 1;
+    const occurrences = ta.value.split('LLM2Shell manual command mode is active.').length - 1;
     expect(occurrences).toBe(1);
   });
 
@@ -423,5 +428,616 @@ describe('browser adapter DOM behaviour', () => {
     });
     document.querySelector('#awt-panel button[data-awt="disconnect"]').click();
     expect(calls.some((c) => c.type === 'awt:killSession')).toBe(false);
+  });
+});
+
+describe('Gemini command automation', () => {
+  let win, doc, app, composer, input, send, toggle, runToggle, anyToggle, pressed, sent, polling, retries, bridgeReadiness, confirms;
+
+  beforeEach(() => {
+    win = new JSDOM(
+      '<model-response><pre><code class="language-bash">ls</code></pre></model-response>' +
+      '<input-area-v2><textarea></textarea><button aria-label="Send message">Send</button></input-area-v2>',
+      // A visible tab (jsdom pages count as hidden unless they pretend to be visual).
+      { url: 'https://gemini.google.com/app/example', pretendToBeVisual: true }
+    ).window;
+    doc = win.document;
+    composer = doc.querySelector('input-area-v2');
+    input = composer.querySelector('textarea');
+    send = composer.querySelector('button');
+    for (const element of [input, send]) Object.defineProperty(element, 'offsetParent', { value: composer });
+    sent = [];
+    send.addEventListener('click', () => { sent.push(input.value); input.value = ''; });
+
+    // jsdom cannot generate browser-trusted input. Capture the registered
+    // handlers so tests can exercise both a real-button path and synthetic DOM clicks.
+    const listeners = new Map();
+    const addListener = win.EventTarget.prototype.addEventListener;
+    win.EventTarget.prototype.addEventListener = function (type, fn, options) {
+      if (type === 'click') listeners.set(this, fn);
+      return addListener.call(this, type, fn, options);
+    };
+    pressed = (target) => {
+      const listener = listeners.get(target) || listeners.get(doc.querySelector('#awt-panel'));
+      listener({ target, isTrusted: true, preventDefault() {}, stopPropagation() {} });
+    };
+
+    polling = new Map();
+    let timerId = 0;
+    retries = [];
+    win.setTimeout = (fn) => { retries.push(fn); };
+    bridgeReadiness = (callback) => callback({ connected: true });
+    app = installAdapter(win, {
+      onBridgeReadiness(callback) { bridgeReadiness(callback); },
+      setInterval(fn, delay) {
+        if (delay === 350) polling.set(++timerId, fn);
+        return timerId;
+      },
+      clearInterval(id) { polling.delete(id); }
+    });
+    for (const name of ['autoCommands', 'gemini']) {
+      const source = fs.readFileSync(path.join(__dirname, '..', 'browser', 'content', name + '.js'), 'utf8');
+      new Function('window', source)(win);
+    }
+    toggle = doc.querySelector('[data-awt="autosend"]');
+    runToggle = doc.querySelector('[data-awt="autorun"]');
+    anyToggle = doc.querySelector('[data-awt="autorunany"]');
+    confirms = [];
+    win.confirm = (message) => { confirms.push(message); return true; };
+  });
+
+  afterEach(() => win.close());
+
+  function runRequests(type = 'awt:run') {
+    return app.calls.flatMap((msg, index) =>
+      msg.type === type ? [{ reqId: 'request-' + (index + 1), command: msg.command }] : []
+    );
+  }
+
+  function result(reqId, values = {}) {
+    app.listeners[0]({
+      type: 'awt:result',
+      payload: {
+        reqId, command: 'private command argument', sessionId: 'private-session',
+        cwd: '/private/path', stdout: 'target output\n', stderr: '', exitCode: 0,
+        status: 'success', ...values
+      }
+    });
+  }
+
+  // The **Output** section of an Auto-send Markdown report.
+  const outputOf = (message) => message.match(/\*\*Output\*\*\n```text\n([\s\S]*?)\n```/)?.[1];
+
+  function clickRun() {
+    pressed(doc.querySelector('.awt-run-btn'));
+    return runRequests().at(-1).reqId;
+  }
+
+  function addResponse(blocks) {
+    const response = doc.createElement('model-response');
+    for (const [command, lang = 'bash'] of blocks.map((block) => Array.isArray(block) ? block : [block])) {
+      const pre = doc.createElement('pre');
+      const code = doc.createElement('code');
+      code.className = 'language-' + lang;
+      code.textContent = command;
+      pre.appendChild(code);
+      response.appendChild(pre);
+    }
+    composer.before(response);
+  }
+
+  function advanceAutoRun() {
+    for (const tick of polling.values()) { tick(); tick(); }
+  }
+
+  it('sends only the matching command result as Markdown with no session metadata', () => {
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    toggle.click();
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    pressed(toggle);
+    const reqId = clickRun();
+    result('unrelated', { stdout: 'prior output' });
+    expect(sent).toEqual([]);
+    result(reqId);
+    result(reqId);
+    expect(sent).toEqual([[
+      '### LLM2Shell result',
+      '',
+      '**Status:** success · **Exit code:** 0',
+      '',
+      '**Command**',
+      '```',
+      'private command argument',
+      '```',
+      '',
+      '**Output**',
+      '```text',
+      'target output',
+      '```'
+    ].join('\n')]);
+    expect(sent[0]).not.toContain('/private/path');
+    expect(sent[0]).not.toContain('private-session');
+  });
+
+  it('keeps a Markdown fence intact when the output contains backticks', () => {
+    pressed(toggle);
+    result(clickRun(), { stdout: 'before\n```\nnot the end\n````\nafter\n' });
+    expect(sent[0]).toContain('**Output**\n`````text\nbefore\n```\nnot the end\n````\nafter\n`````');
+  });
+
+  it('keeps commands typed directly into the terminal panel local', () => {
+    pressed(toggle);
+    const manual = doc.querySelector('.awt-cmd');
+    manual.value = 'ls';
+    manual.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    result(runRequests().at(-1).reqId);
+    expect(sent).toEqual([]);
+    expect(doc.querySelector('.awt-out').textContent).toContain('[exit 0');
+  });
+
+  it('preserves a draft including attachment-only drafts and pauses during a reply', () => {
+    pressed(toggle);
+    input.value = 'draft';
+    result(clickRun());
+    expect(input.value).toBe('draft');
+    input.value = '';
+    const attachment = composer.appendChild(doc.createElement('uploader-file-preview'));
+    result(clickRun());
+    expect(input.value).toBe('');
+    attachment.remove();
+    send.className = 'send-button stop';
+    result(clickRun());
+    expect(input.value).toBe('');
+    expect(sent).toEqual([]);
+  });
+
+  it('handles secret patterns, truncation, errors, and commands with no output', () => {
+    pressed(toggle);
+    result(clickRun(), { stdout: '', stderr: 'file missing', exitCode: 2 });
+    result(clickRun(), { stdout: '' });
+    result(clickRun(), { stdout: '{"token":"test-only-value"}\n' + 'x'.repeat(13000), timedOut: true, exitCode: 124 });
+    expect(sent[0]).toContain('**Status:** failed · **Exit code:** 2');
+    expect(sent[0]).toContain('**Errors (stderr)**\n```text\nfile missing\n```');
+    expect(sent[0]).not.toContain('**Output**');
+    expect(sent[1]).toContain('_The command printed no output._');
+    expect(sent[2]).toContain('**Status:** timed out · **Exit code:** 124');
+    expect(sent[2]).toContain('{"token":"***"}');
+    expect(sent[2]).not.toContain('test-only-value');
+    expect(sent[2]).toContain('Output was truncated by LLM2Shell.');
+    expect(sent[2]).toContain('stopped after the time limit');
+  });
+
+  it('waits for the send button and skips a draft changed during that wait', () => {
+    pressed(toggle);
+    send.disabled = true;
+    result(clickRun());
+    expect(sent).toEqual([]);
+    send.disabled = false;
+    retries.shift()();
+    expect(sent.map(outputOf)).toEqual(['target output']);
+
+    send.disabled = true;
+    result(clickRun());
+    input.value = 'edited draft';
+    send.disabled = false;
+    retries.shift()();
+    expect(sent).toHaveLength(1);
+    expect(input.value).toBe('edited draft');
+  });
+
+  it('auto-runs the first eligible shell block when Gemini offers alternatives', () => {
+    expect(runToggle.getAttribute('aria-pressed')).toBe('false');
+    pressed(toggle);
+    pressed(runToggle);
+    advanceAutoRun();
+    expect(runRequests('awt:run.auto')).toEqual([]);
+
+    addResponse(['ls; date', 'ls']);
+    advanceAutoRun();
+    expect(runRequests('awt:run.auto')).toEqual([]);
+    expect(doc.querySelector('.awt-out').textContent).toContain('requires manual Run');
+
+    addResponse([['Example listing', 'text'], 'ls -la', 'ls -lh']);
+    advanceAutoRun();
+    const [run] = runRequests('awt:run.auto');
+    expect(run.command).toBe('ls -la');
+    result(run.reqId, { stdout: 'fixture.txt\n' });
+    advanceAutoRun();
+    expect(runRequests('awt:run.auto')).toHaveLength(1);
+    expect(sent.map(outputOf)).toEqual(['fixture.txt']);
+  });
+
+  it('clears both modes on navigation and leaves late results local', () => {
+    pressed(toggle);
+    pressed(runToggle);
+    const reqId = clickRun();
+    win.history.pushState({}, '', '/app/next-chat');
+    win.dispatchEvent(new win.PopStateEvent('popstate'));
+    result(reqId);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(runToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(polling.size).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('waits for bridge authentication and drops the command if the chat changes meanwhile', () => {
+    let respond;
+    bridgeReadiness = (callback) => { respond = callback; };
+    pressed(runToggle);
+    addResponse(['uname']);
+    advanceAutoRun();
+    expect(respond).toBeTypeOf('function');
+    expect(runRequests('awt:run.auto')).toEqual([]);
+    respond({ connected: true });
+    const [run] = runRequests('awt:run.auto');
+    expect(run.command).toBe('uname');
+    result(run.reqId);
+
+    addResponse(['date']);
+    advanceAutoRun();
+    win.history.pushState({}, '', '/app/next-chat');
+    win.dispatchEvent(new win.PopStateEvent('popstate'));
+    respond({ connected: true });
+    expect(runRequests('awt:run.auto')).toHaveLength(1);
+  });
+
+  it('routes only structured writes while Folder writes is active', () => {
+    const folder = doc.querySelector('[data-awt="folderwrites"]');
+    pressed(runToggle);
+    pressed(folder);
+    expect(folder.getAttribute('aria-pressed')).toBe('true');
+    expect(runToggle.getAttribute('aria-pressed')).toBe('false');
+    doc.querySelector('[data-awt="prompt"]').click();
+    expect(input.value).toContain('exactly one fenced code block tagged `json` and no text outside it');
+    const [, json] = input.value.match(/```json\n([^\n]+)\n```/);
+    expect(JSON.parse(json)).toEqual({ action: 'write_file', path: 'notes.txt', content: 'Hello\n' });
+    input.value = '';
+
+    addResponse(['pwd']);
+    advanceAutoRun();
+    pressed(doc.querySelector('.awt-run-btn'));
+    expect(runRequests()).toEqual([]);
+    expect(runRequests('awt:run.auto')).toEqual([]);
+
+    const request = { action: 'write_file', path: 'notes.txt', content: 'hello' };
+    addResponse([[JSON.stringify(request), 'json']]);
+    advanceAutoRun();
+    expect(app.calls.filter(({ type }) => type === 'awt:folder.write')).toEqual([
+      { type: 'awt:folder.write', scope: 'folder-scope', request }
+    ]);
+    expect(doc.querySelector('.awt-out').textContent).toContain('Wrote notes.txt.');
+  });
+
+  it('inserts the strict Bash prompt and an accepted example in read-only Auto-run', () => {
+    pressed(runToggle);
+    doc.querySelector('[data-awt="prompt"]').click();
+    expect(input.value).toContain('exactly one fenced code block tagged `bash` and no text outside it');
+    expect(input.value).toContain('needs manual Run');
+    const [, command] = input.value.match(/```bash\n([^\n]+)\n```/);
+    expect(win.LLM2ShellAutoCommand(command)).toEqual(['/usr/bin/printf', ['%s\\n', 'hello']]);
+  });
+
+  describe('result file attachments', () => {
+    let attached;
+
+    // Stand-in for Gemini's uploader: a drop or paste carrying files adds a
+    // preview chip to the composer, and Send clears it.
+    function acceptFiles(eventType) {
+      composer.addEventListener(eventType, (event) => {
+        const data = event.dataTransfer || event.clipboardData;
+        if (!data?.files.length) return;
+        event.preventDefault();
+        attached.push(...data.files);
+        composer.appendChild(doc.createElement('uploader-file-preview'));
+      });
+    }
+
+    function drain() {
+      for (let guard = 0; retries.length && guard < 500; guard++) retries.shift()();
+    }
+
+    beforeEach(() => {
+      attached = [];
+      win.DataTransfer = class {
+        constructor() {
+          this.files = [];
+          this.items = { add: (file) => this.files.push(file) };
+        }
+      };
+      send.addEventListener('click', () => composer.querySelector('uploader-file-preview')?.remove());
+    });
+
+    it('pastes the report into Gemini as a .md file and sends it with a short note', async () => {
+      acceptFiles('paste');
+      pressed(toggle);
+      result(clickRun(), { command: 'ls -la', stdout: 'fixture.txt\n' });
+      drain();
+      expect(attached).toHaveLength(1);
+      expect(attached[0].name).toBe('llm2shell-result-1.md');
+      expect(attached[0].type).toBe('text/markdown');
+      const report = await attached[0].text();
+      expect(report).toContain('### LLM2Shell result');
+      expect(report).toContain('**Output**\n```text\nfixture.txt\n```');
+      expect(sent).toEqual([
+        'LLM2Shell result attached as llm2shell-result-1.md (success, exit code 0). Read the file and continue.'
+      ]);
+      expect(doc.querySelector('.awt-out').textContent).toContain('Sent llm2shell-result-1.md to Gemini.');
+    });
+
+    it('tries a drop when the paste is ignored', () => {
+      acceptFiles('drop');
+      pressed(toggle);
+      result(clickRun(), { exitCode: 3, status: 'failed' });
+      drain();
+      expect(attached.map((file) => file.name)).toEqual(['llm2shell-result-1.md']);
+      expect(sent).toEqual([
+        'LLM2Shell result attached as llm2shell-result-1.md (failed, exit code 3). Read the file and continue.'
+      ]);
+    });
+
+    it('waits for the upload to finish before sending', () => {
+      acceptFiles('paste');
+      pressed(toggle);
+      const progress = composer.appendChild(doc.createElement('mat-progress-bar'));
+      result(clickRun());
+      for (let index = 0; index < 5; index++) retries.shift()();
+      expect(sent).toEqual([]);
+      progress.remove();
+      drain();
+      expect(sent).toHaveLength(1);
+    });
+
+    it('attaches files a tool returned after the report, one at a time', async () => {
+      acceptFiles('paste');
+      pressed(toggle);
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      result(clickRun(), {
+        command: 'llm2shell screenshot notepad',
+        stdout: 'Captured the window "Untitled - Notepad" as screenshot-notepad-1.png.\n',
+        attachments: [{ name: 'screenshot-notepad-1.png', type: 'image/png', size: png.length, data: png.toString('base64') }]
+      });
+      drain();
+      expect(attached.map((file) => [file.name, file.type])).toEqual([
+        ['llm2shell-result-1.md', 'text/markdown'],
+        ['screenshot-notepad-1.png', 'image/png']
+      ]);
+      expect(Buffer.from(await attached[1].arrayBuffer())).toEqual(png);
+      expect(await attached[0].text()).toContain('**Attached files:** screenshot-notepad-1.png');
+      expect(sent).toEqual([
+        'LLM2Shell result attached as llm2shell-result-1.md (success, exit code 0), with screenshot-notepad-1.png. ' +
+          'Read the files and continue.'
+      ]);
+      expect(doc.querySelector('.awt-out').textContent).toContain('Sent llm2shell-result-1.md, screenshot-notepad-1.png to Gemini.');
+    });
+
+    it('still sends the report when Gemini refuses one of the extra files', () => {
+      composer.addEventListener('paste', (event) => {
+        const files = [...event.clipboardData.files].filter((file) => file.type !== 'application/zip');
+        if (!files.length) return;
+        attached.push(...files);
+        composer.appendChild(doc.createElement('uploader-file-preview'));
+      });
+      pressed(toggle);
+      result(clickRun(), {
+        stdout: 'Attached\n',
+        attachments: [
+          { name: 'build.zip', type: 'application/zip', size: 1, data: 'AA==' },
+          { name: 'notes.txt', type: 'text/plain', size: 2, data: 'aGk=' }
+        ]
+      });
+      drain();
+      expect(attached.map((file) => file.name)).toEqual(['llm2shell-result-1.md', 'notes.txt']);
+      expect(sent).toEqual([
+        'LLM2Shell result attached as llm2shell-result-1.md (success, exit code 0), with notes.txt. ' +
+          'These files could not be attached: build.zip. Read the files and continue.'
+      ]);
+      expect(doc.querySelector('.awt-out').textContent).toContain('Gemini did not accept build.zip.');
+    });
+
+    it('puts a queued message, and its files, in front of the next result', () => {
+      acceptFiles('paste');
+      pressed(toggle);
+      const replies = [];
+      const queue = (payload) => app.listeners[0]({ type: 'awt:tab.request', action: 'queue', payload }, {}, (r) => replies.push(r));
+      queue({ text: 'Also make the roof darker.' });
+      queue({ text: 'And check the lighting.', files: [{ name: 'ref.png', type: 'image/png', data: Buffer.from('png').toString('base64') }] });
+      expect(replies).toEqual([{ ok: true }, { ok: true }]);
+      result(clickRun(), { stdout: 'built\n' });
+      drain();
+      expect(attached.map((f) => f.name)).toEqual(['llm2shell-result-1.md', 'ref.png']);
+      expect(sent).toEqual(['Also make the roof darker.\n\nAnd check the lighting.\n\nLLM2Shell result attached as llm2shell-result-1.md ' +
+        '(success, exit code 0), with ref.png. Read the files and continue.']);
+      // Used once: the next result goes alone.
+      composer.querySelectorAll('uploader-file-preview').forEach((p) => p.remove());
+      result(clickRun(), { stdout: 'again\n' });
+      drain();
+      expect(sent[1]).toBe('LLM2Shell result attached as llm2shell-result-2.md (success, exit code 0). Read the file and continue.');
+    });
+
+    it('clicks Send again when Gemini ignores the first click, and reports when it never takes it', () => {
+      acceptFiles('paste');
+      let ignore = 1;
+      send.addEventListener('click', (event) => {
+        if (ignore-- > 0) { event.stopImmediatePropagation(); }
+      }, { capture: true });
+      pressed(toggle);
+      result(clickRun(), { stdout: 'ok\n' });
+      drain();
+      expect(sent).toEqual(['LLM2Shell result attached as llm2shell-result-1.md (success, exit code 0). Read the file and continue.']);
+      expect(doc.querySelector('.awt-out').textContent).toContain('Sent llm2shell-result-1.md to Gemini.');
+
+      // Gemini never takes it: give up after five clicks and say so.
+      ignore = 100;
+      composer.querySelector('uploader-file-preview')?.remove();
+      result(clickRun(), { stdout: 'again\n' });
+      drain();
+      expect(sent).toHaveLength(1);
+      expect(doc.querySelector('.awt-out').textContent).toContain('Gemini did not take the message after several tries');
+      expect(app.calls.some((c) => c.type === 'awt:notice' && /did not take the message/.test(c.text))).toBe(true);
+    });
+
+    describe('in a background tab', () => {
+      const hide = () => Object.defineProperty(doc, 'visibilityState', { value: 'hidden', configurable: true });
+
+      it('waits for a slow preview instead of giving up, and never tries a second attach', () => {
+        hide();
+        let pasted = 0;
+        let dropped = 0;
+        composer.addEventListener('paste', () => { pasted++; });
+        composer.addEventListener('drop', () => { dropped++; });
+        pressed(toggle);
+        result(clickRun(), { command: 'Get-Date', stdout: 'Monday\n' });
+        // Gemini's throttled upload shows the file only after ~100 checks (20 s).
+        for (let i = 0; i < 100; i++) retries.shift()();
+        expect(sent).toEqual([]);
+        composer.appendChild(doc.createElement('uploader-file-preview'));
+        drain();
+        expect({ pasted, dropped }).toEqual({ pasted: 1, dropped: 0 });
+        expect(sent).toEqual(['LLM2Shell result attached as llm2shell-result-1.md (success, exit code 0). Read the file and continue.']);
+      });
+
+      it('still sends a report whose preview appears near the end of the two-minute wait', () => {
+        hide();
+        pressed(toggle);
+        result(clickRun(), { stdout: 'late\n' });
+        for (let i = 0; i < 590; i++) retries.shift()(); // almost two minutes of checks
+        composer.appendChild(doc.createElement('uploader-file-preview'));
+        drain();
+        expect(sent).toEqual(['LLM2Shell result attached as llm2shell-result-1.md (success, exit code 0). Read the file and continue.']);
+        expect(doc.querySelector('.awt-out').textContent).not.toContain('composer changed');
+      });
+    });
+
+    it('falls back to the text report when Gemini shows no attachment', () => {
+      pressed(toggle);
+      result(clickRun(), { stdout: 'plain fallback\n' });
+      drain();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('### LLM2Shell result');
+      expect(sent[0]).toContain('plain fallback');
+      expect(doc.querySelector('.awt-out').textContent).toContain('did not accept the result file');
+    });
+  });
+
+  describe('Agentic mode', () => {
+    function allowAny(allowed = true) {
+      bridgeReadiness = (callback) => callback({ connected: true, allowAnyCommand: allowed });
+    }
+
+    it('stays off when the bridge does not allow it', () => {
+      allowAny(false);
+      pressed(anyToggle);
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(confirms).toEqual([]);
+      expect(polling.size).toBe(0);
+      expect(doc.querySelector('.awt-out').textContent).toContain('npm run start:agentic');
+    });
+
+    it('stays off when the confirmation is declined, and ignores synthetic clicks', () => {
+      allowAny();
+      anyToggle.click();
+      expect(confirms).toEqual([]);
+      win.confirm = (message) => { confirms.push(message); return false; };
+      pressed(anyToggle);
+      expect(confirms).toHaveLength(1);
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(polling.size).toBe(0);
+    });
+
+    it('runs commands the read-only list refuses, including PowerShell, and turns on Auto-send', () => {
+      allowAny();
+      pressed(anyToggle);
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(runToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(confirms[0]).toContain('without asking');
+
+      addResponse([['$ ls', 'console'], 'rm -rf build && npm run build']);
+      advanceAutoRun();
+      const [run] = runRequests('awt:run.any');
+      expect(run.command).toBe('rm -rf build && npm run build');
+      expect(runRequests('awt:run.auto')).toEqual([]);
+      result(run.reqId, { command: run.command, stdout: 'built\n' });
+      expect(sent.map(outputOf)).toEqual(['built']);
+      expect(sent[0]).toContain('**Command**\n```\nrm -rf build && npm run build\n```');
+
+      addResponse([['Get-ChildItem | Select-Object Name', 'powershell']]);
+      advanceAutoRun();
+      expect(runRequests('awt:run.any').at(-1).command).toBe('Get-ChildItem | Select-Object Name');
+    });
+
+    it('switches cleanly between read-only Auto-run and Agentic mode', () => {
+      allowAny();
+      pressed(runToggle);
+      pressed(anyToggle);
+      expect(runToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(polling.size).toBe(1);
+      pressed(runToggle);
+      expect(runToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('false');
+      pressed(runToggle);
+      expect(polling.size).toBe(0);
+    });
+
+    it('has no request limit and stops when the bridge withdraws permission', () => {
+      allowAny();
+      pressed(anyToggle);
+      for (let index = 0; index < 30; index++) {
+        addResponse(['echo step-' + index]);
+        advanceAutoRun();
+        result(runRequests('awt:run.any').at(-1).reqId);
+      }
+      expect(runRequests('awt:run.any')).toHaveLength(30);
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(doc.querySelector('.awt-out').textContent).not.toContain('stopped after');
+
+      app.listeners[0]({ type: 'awt:status', payload: { connected: true, allowAnyCommand: false } });
+      expect(anyToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(polling.size).toBe(0);
+    });
+
+    it('inserts an agent prompt that describes where and how commands run', () => {
+      allowAny();
+      pressed(anyToggle);
+      doc.querySelector('[data-awt="prompt"]').click();
+      expect(input.value).toContain('act as an autonomous agent that works directly on my computer');
+      expect(input.value).toContain('### LLM2Shell result');
+      expect(input.value).toContain('send `cd <path>` on its own');
+      expect(input.value).toContain('wait for my go-ahead');
+      expect(input.value).toMatch(/tagged `(bash|powershell)`/);
+      expect(input.value).toContain('LLM2Shell Agentic mode is active');
+      expect(input.value).toContain('`llm2shell screenshot <app or window title>`');
+      expect(input.value).toContain('`llm2shell attach <path> [<path> ...]`');
+      expect(input.value).toContain('`llm2shell show <path> [<path> ...]`');
+      expect(input.value).toContain('`llm2shell mcp <server> <tool> {"arg":"value"}`');
+      expect(input.value).not.toContain('not on the SSH host');
+    });
+
+    it('builds the prompt for Windows and for an SSH session', () => {
+      const build = win.LLM2ShellAutoRunAnyPrompt;
+      const windows = build({ os: 'Windows', shell: 'powershell' });
+      expect(windows).toContain('my Windows computer');
+      expect(windows).toContain('Windows PowerShell');
+      expect(windows).toContain('tagged `powershell`');
+      expect(windows).toContain('Windows PowerShell 5.1 does not support `&&`');
+      expect(windows).toContain('`Select-String`');
+      expect(windows).not.toContain('Chain dependent parts with `&&`');
+      expect(windows).not.toContain('head, tail, grep');
+      // The binding project pipeline.
+      expect(windows).toContain('These rules are binding.');
+      expect(windows).toContain('## 4. Project pipeline (mandatory for any build, fix, or file work)');
+      expect(windows).toContain('`$HOME\\LLM2Shell\\projects\\<project-name>`');
+      expect(windows).toContain('README first');
+      expect(windows).toContain('run `git init` in new projects');
+      expect(windows).toContain('Never invent output');
+      const remote = build({ remote: true });
+      expect(remote).toContain('a remote host that I connected over SSH');
+      expect(remote).toContain('tagged `bash`');
+      expect(remote).toContain('Chain dependent parts with `&&`.');
+      expect(remote).toContain('head, tail, grep');
+      expect(remote).toContain('`~/LLM2Shell/projects/<project-name>`');
+      expect(remote).toContain('These tools act on the computer running my browser, not on the SSH host.');
+    });
   });
 });

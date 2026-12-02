@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>LLM2Shell</title>
+  <style>
+    :root {
+      --bg: #131314; --surface: #1e1f20; --surface-2: #282a2c; --border: #34363a;
+      --text: #e3e3e3; --text-2: #c4c7c5; --muted: #8e918f;
+      --blue: #a8c7fa; --green: 129, 201, 149; --amber: 253, 214, 99; --red: 242, 139, 130; --grey: 142, 145, 143;
+    }
+    * { box-sizing: border-box; }
+    body { width: 320px; margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; }
+    main { padding: 14px 14px 12px; display: flex; flex-direction: column; gap: 12px; }
+    header { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; }
+    header svg { width: 20px; height: 20px; fill: none; stroke: url(#g); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    .card { display: flex; align-items: flex-start; gap: 11px; padding: 11px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+    .dot { --c: var(--grey); width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; flex: none; background: rgb(var(--c)); box-shadow: 0 0 0 4px rgba(var(--c), 0.15); }
+    .dot.ok { --c: var(--green); box-shadow: 0 0 0 4px rgba(var(--c), 0.16), 0 0 10px rgba(var(--c), 0.5); }
+    .dot.wait { --c: var(--amber); animation: breathe 1.2s ease-in-out infinite; }
+    .dot.bad { --c: var(--red); }
+    @keyframes breathe { 50% { opacity: 0.4; } }
+    .state { font-weight: 600; }
+    .detail { margin-top: 2px; color: var(--text-2); font-size: 12.5px; }
+    .chips { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+    .chip { height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; color: var(--text-2); background: var(--surface-2); }
+    .chip.amber { color: rgb(var(--amber)); background: rgba(var(--amber), 0.1); border: 1px solid rgba(var(--amber), 0.28); }
+    form { display: flex; flex-direction: column; gap: 8px; }
+    label { font-size: 12px; color: var(--muted); }
+    .field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 11px; height: 38px; border-radius: 10px; background: #0f1011; border: 1px solid var(--border); }
+    .field:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(168, 199, 250, 0.15); }
+    .field input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; color: var(--text); font: 13px 'Cascadia Mono', Consolas, monospace; }
+    .field input::placeholder { color: #6d706e; font-family: 'Segoe UI', system-ui, sans-serif; }
+    button { font: inherit; cursor: pointer; border: 0; }
+    .eye { width: 30px; height: 30px; border-radius: 8px; background: none; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
+    .eye:hover { background: var(--surface-2); color: var(--text); }
+    .eye svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .primary { height: 36px; border-radius: 18px; background: var(--blue); color: #062e6f; font-weight: 600; }
+    .primary:hover:not(:disabled) { background: #c2d7fb; }
+    .primary:disabled { opacity: 0.5; cursor: default; }
+    .link { background: none; color: var(--blue); padding: 0; font-size: 12.5px; align-self: flex-start; }
+    .link:hover { text-decoration: underline; }
+    .hint { margin: 0; color: var(--muted); font-size: 12px; }
+    .hint b { color: var(--text-2); font-weight: 600; }
+    .message { margin: 0; font-size: 12.5px; color: rgb(var(--red)); }
+    .message:empty { display: none; }
+    footer { display: flex; justify-content: space-between; align-items: center; padding-top: 10px; border-top: 1px solid #262729; }
+    footer span { color: var(--muted); font-size: 11.5px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="2" y1="4" x2="22" y2="20"><stop offset="0" stop-color="#4796e3"/><stop offset="0.55" stop-color="#9177c7"/><stop offset="1" stop-color="#ca6673"/></linearGradient></defs>
+  </svg>
+  <main>
+    <header>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l5 5-5 5"/><path d="M12 18h8"/></svg>
+      LLM2Shell
+    </header>
+
+    <div class="card" role="status" aria-live="polite">
+      <span id="dot" class="dot wait"></span>
+      <div>
+        <div id="state" class="state">Checking the bridge…</div>
+        <div id="detail" class="detail"></div>
+        <div id="chips" class="chips" hidden></div>
+      </div>
+    </div>
+
+    <button type="button" id="change" class="link" hidden>Change token</button>
+
+    <form id="form" hidden>
+      <label for="token">Bridge token</label>
+      <div class="field">
+        <input id="token" type="password" placeholder="Paste the token here" autocomplete="off" spellcheck="false" />
+        <button type="button" id="eye" class="eye" title="Show the token" aria-label="Show the token" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <p id="message" class="message"></p>
+      <button type="submit" id="connect" class="primary">Connect</button>
+      <p class="hint">In the LLM2Shell app, press the <b>key</b> button next to the bridge status to copy the token. It is also in <b>bridge\.token</b> in the project folder.</p>
+    </form>
+
+    <footer>
+      <span id="version"></span>
+      <button type="button" id="settings" class="link">Settings</button>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

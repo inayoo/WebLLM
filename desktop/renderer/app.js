@@ -1,0 +1,2012 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * LLM2Shell desktop renderer. Every Gemini or ChatGPT tab with the extension is a chat:
+ * its conversation (mirrored by the extension), files the agent produced, a
+ * live terminal, and a media gallery. "New chat" opens a Gemini or ChatGPT tab, briefs
+ * it for Agentic mode, and then sends your first message. Talks to the
+ * bridge through window.llm2shell (see preload.js).
+ */
+(function () {
+  'use strict';
+
+  var api = window.llm2shell;
+  var md = window.LLM2ShellMarkdown;
+
+  var MAX_RUNS = 200;
+  var MAX_RUN_CHARS = 200000;
+  var MAX_SEND_BYTES = 30 * 1024 * 1024;
+  var CARD_LIMIT = 200;
+  var NEW_TAB_TIMEOUT = 30000;
+  var BRIEFING_TIMEOUT = 90000;
+
+  var AGENT_PROMPT = /^LLM2Shell (Agentic mode|Auto-run any|manual command mode|read-only Auto-run|Folder writes mode) is active/;
+  var RESULT_NOTE = /^LLM2Shell result attached as (\S+)/;
+
+  var store = {
+    get: function (key) { try { return window.localStorage.getItem(key); } catch (e) { return null; } },
+    set: function (key, value) { try { window.localStorage.setItem(key, value); } catch (e) { /* unavailable */ } }
+  };
+
+  var state = {
+    status: { state: 'connecting' },
+    hello: null,
+    bridgeOwned: false,    // the app started the bridge, so it can turn it off
+    bridgeStarting: false,
+    autoStartChecked: false,
+    tabs: new Map(),       // key -> tab state from the extension
+    sessions: new Map(),   // key -> session
+    order: [],
+    active: null,          // null = the "new chat" screen
+    picked: false,         // the user chose a chat or New chat at least once
+    panel: 'terminal',
+    drawer: store.get('llm2shell.drawer') === 'open',
+    newMode: store.get('llm2shell.newMode') || 'agentic',
+    newModel: null,        // { id, label } chosen on the new chat screen
+    newWorkspace: store.get('llm2shell.workspace') || '', // folder new chats open in
+    modelCaches: {},       // site -> last model list read from a tab of that site
+    newSite: /^(chatgpt|claude)$/.test(store.get('llm2shell.newSite') || '') ? store.get('llm2shell.newSite') : 'gemini', // where New chat opens
+    pendingNew: null,      // a new chat being set up
+    pinned: true,
+    composerFiles: [],
+    sending: false
+  };
+
+  // ------------------------------------------------------------- helpers
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function button(label, cls, title) {
+    var b = el('button', cls || 'btn', label);
+    b.type = 'button';
+    if (title) b.title = title;
+    return b;
+  }
+  function fileUrl(file) {
+    return 'file:///' + encodeURI(String(file).replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F');
+  }
+  function formatBytes(n) {
+    if (!n && n !== 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function stripAnsi(text) {
+    return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\u001b\][^\u0007]*\u0007/g, '').replace(/\r(?!\n)/g, '\n');
+  }
+  function randomId(prefix) { return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function isImage(type) { return /^image\/(png|jpe?g|gif|webp|bmp|svg\+xml)$/i.test(type || ''); }
+  function langFor(name) {
+    var ext = (String(name).split('.').pop() || '').toLowerCase();
+    var map = { js: 'javascript', mjs: 'javascript', ts: 'typescript', py: 'python', ps1: 'powershell', sh: 'bash', md: 'markdown', yml: 'yaml', rs: 'rust', rb: 'ruby', cs: 'csharp' };
+    return map[ext] || ext || 'text';
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // ---------------------------------------------------------------- sites
+  // The AI sites a chat can live on, each with its mark: a four-point spark
+  // for Gemini, and the OpenAI and Claude logos (paths from Simple Icons
+  // 13.21.0, CC0; the logos are their owners' trademarks).
+  var CLAUDE_PATH = 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z';
+  var OPENAI_PATH = 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z';
+  var SITES = {
+    gemini: {
+      name: 'Gemini',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c.7 5.1 4.4 8.8 9.5 9.5-5.1.7-8.8 4.4-9.5 9.5-.7-5.1-4.4-8.8-9.5-9.5 5.1-.7 8.8-4.4 9.5-9.5z"/></svg>'
+    },
+    chatgpt: {
+      name: 'ChatGPT',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + OPENAI_PATH + '"/></svg>'
+    },
+    claude: {
+      name: 'Claude',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + CLAUDE_PATH + '"/></svg>'
+    }
+  };
+  function siteOf(tab) { return tab && SITES[tab.site] ? tab.site : (tab ? 'gemini' : state.newSite); }
+  // The name of the AI a chat talks to: the given tab, else the open chat,
+  // else the one a new chat would open in.
+  function ai(tab) {
+    if (tab === undefined) tab = activeTab();
+    return SITES[siteOf(tab)].name;
+  }
+  function siteIcon(site) {
+    var span = el('span', 'site-icon ' + site);
+    span.innerHTML = SITES[site] ? SITES[site].icon : '';
+    span.title = SITES[site] ? SITES[site].name : '';
+    return span;
+  }
+  // A reply's avatar: Gemini's star, or the OpenAI mark in a ChatGPT chat.
+  function avatarFor(s) {
+    var site = siteOf((s && state.tabs.get(s.key)) || {});
+    var node = el('div', 'avatar ' + site);
+    if (site === 'chatgpt' || site === 'claude') node.innerHTML = SITES[site].icon;
+    return node;
+  }
+  function modelCache() { return state.modelCaches[siteOf(activeTab())] || []; }
+
+  function toast(message, bad) {
+    var t = el('div', 'toast' + (bad ? ' bad' : ''), message);
+    $('toasts').appendChild(t);
+    setTimeout(function () { t.remove(); }, bad ? 7000 : 3500);
+  }
+
+  function confirmDialog(title, paragraphs, yes, no) {
+    return new Promise(function (resolve) {
+      var modal = $('modal');
+      modal.innerHTML = '';
+      var dialog = el('div', 'dialog');
+      dialog.appendChild(el('h2', '', title));
+      paragraphs.forEach(function (p) { dialog.appendChild(el('p', '', p)); });
+      var actions = el('div', 'dialog-actions');
+      var noBtn = button(no || 'Cancel', 'btn');
+      var yesBtn = button(yes || 'OK', 'btn');
+      actions.appendChild(noBtn);
+      actions.appendChild(yesBtn);
+      dialog.appendChild(actions);
+      modal.appendChild(dialog);
+      modal.hidden = false;
+      function close(answer) {
+        modal.hidden = true;
+        modal.innerHTML = '';
+        document.removeEventListener('keydown', onKey, true);
+        resolve(answer);
+      }
+      function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(false); } }
+      document.addEventListener('keydown', onKey, true);
+      noBtn.onclick = function () { close(false); };
+      yesBtn.onclick = function () { close(true); };
+      modal.onclick = function (e) { if (e.target === modal) close(false); };
+      yesBtn.focus();
+    });
+  }
+
+  function viewImage(path) {
+    var modal = $('modal');
+    modal.innerHTML = '';
+    var wrap = el('div', 'viewer');
+    var img = el('img');
+    img.src = fileUrl(path);
+    img.dataset.path = path;
+    wrap.appendChild(img);
+    modal.appendChild(wrap);
+    modal.hidden = false;
+    modal.onclick = function () { modal.hidden = true; modal.innerHTML = ''; };
+  }
+
+  // Ask the tab to do something. Resolves with the reply; never rejects.
+  function req(key, action, payload, timeoutMs) {
+    if (!key) return Promise.resolve({ ok: false, message: 'No chat is selected.' });
+    return api.request({ type: 'tab.request', key: key, action: action, payload: payload || {} }, timeoutMs);
+  }
+  function tabRequest(action, payload, timeoutMs) {
+    return req(state.active, action, payload, timeoutMs).then(function (reply) {
+      if (!reply.ok) toast(reply.message || 'The browser did not do that.', true);
+      else if (reply.message) toast(reply.message);
+      return reply;
+    });
+  }
+
+  // Send a message to the bridge itself and wait for the answer with the same
+  // reqId (session.created, or error). Resolves with the message; never rejects.
+  var bridgeWaiters = new Map();
+  function bridgeCall(msg, timeoutMs) {
+    var reqId = randomId('dq_');
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () {
+        bridgeWaiters.delete(reqId);
+        resolve({ type: 'error', message: 'The bridge did not answer.' });
+      }, timeoutMs || 10000);
+      bridgeWaiters.set(reqId, function (reply) { clearTimeout(timer); resolve(reply); });
+      api.send(Object.assign({}, msg, { reqId: reqId })).then(function (ok) {
+        if (ok || !bridgeWaiters.has(reqId)) return;
+        bridgeWaiters.delete(reqId);
+        clearTimeout(timer);
+        resolve({ type: 'error', message: 'The bridge is not connected.' });
+      });
+    });
+  }
+
+  // ----------------------------------------------------------- workspace
+  // Open folder gives a chat its own terminal session that starts in the
+  // chosen folder, and tells Gemini to work there.
+  function folderName(dir) {
+    var parts = String(dir || '').replace(/[\\/]+$/, '').split(/[\\/]/);
+    return parts[parts.length - 1] || String(dir || '');
+  }
+  function sessionCwd(tab) {
+    if (!tab || !tab.sessions) return '';
+    var current = tab.sessions.filter(function (x) { return x.id === tab.sessionId; })[0];
+    return (current && current.type !== 'ssh' && current.cwd) || '';
+  }
+  // The folder shown on the chip: the chat's workspace, else where its shell starts.
+  function workspaceOf(tab) {
+    if (!tab) return state.newWorkspace;
+    return tab.workspace || sessionCwd(tab);
+  }
+
+  function workspaceNote(dir) {
+    return 'LLM2Shell: I opened the workspace folder `' + dir + '`. From now on commands start there. Work inside this folder and treat it as the project root.';
+  }
+
+  function pickWorkspace() {
+    if (!online()) { toast('The bridge is not connected.', true); return Promise.resolve(false); }
+    if (!api.pickFolder) return Promise.resolve(false);
+    var key = state.active;
+    var tab = activeTab();
+    return api.pickFolder(workspaceOf(tab) || undefined).then(function (dir) {
+      if (!dir) return false;
+      if (!key) {
+        state.newWorkspace = dir;
+        store.set('llm2shell.workspace', dir);
+        renderAll();
+        toast('New chats open in ' + dir);
+        return true;
+      }
+      return useWorkspace(key, dir).then(function (ok) {
+        if (ok) toast('Terminal now starts in ' + dir);
+        return ok;
+      });
+    });
+  }
+
+  function useWorkspace(key, dir) {
+    return bridgeCall({ type: 'session.create', name: folderName(dir), cwd: dir }).then(function (reply) {
+      if (reply.type !== 'session.created' || !reply.session) throw new Error(reply.message || 'Could not open that folder.');
+      var sess = reply.session;
+      return req(key, 'session', { sessionId: sess.id, session: sess, workspace: sess.cwd }).then(function (r) {
+        if (!r.ok) {
+          api.send({ type: 'session.kill', reqId: randomId('dk_'), sessionId: sess.id });
+          throw new Error(r.message || 'The chat did not take the folder.');
+        }
+        return sess;
+      });
+    }).then(function (sess) {
+      var s = session(key);
+      var tab = state.tabs.get(key);
+      if (tab) {
+        tab.workspace = sess.cwd;
+        tab.sessionId = sess.id;
+        tab.sessions = (tab.sessions || []).filter(function (x) { return x.id !== sess.id; })
+          .concat([{ id: sess.id, name: sess.name, type: sess.type, cwd: sess.cwd }]);
+      }
+      s.lastCwd = sess.cwd;
+      // A chat that already has the LLM2Shell briefing learns about the
+      // change with your next message; a new chat gets it in the briefing.
+      s.workspaceNote = hasBriefing(s) ? workspaceNote(sess.cwd) : '';
+      var empty = s.termEl.querySelector('.term-empty');
+      if (empty) empty.remove();
+      var line = el('div', 'run');
+      line.appendChild(el('div', 'run-foot ok', 'Workspace: ' + sess.cwd));
+      s.termEl.appendChild(line);
+      renderAll();
+      return true;
+    }).catch(function (error) {
+      toast(error.message, true);
+      return false;
+    });
+  }
+
+  function renderWorkspace() {
+    var tab = activeTab();
+    var dir = workspaceOf(tab);
+    var box = $('workspace');
+    box.hidden = !dir;
+    $('workspace-name').textContent = dir ? folderName(dir) : '';
+    var btn = $('btn-workspace');
+    btn.title = dir ? (tab ? 'Workspace: ' : 'New chats open in ') + dir + '\nClick to open another folder' : '';
+    btn.disabled = !online() || Boolean(state.pendingNew);
+    // Forgetting the folder applies to new chats only.
+    $('btn-workspace-clear').hidden = Boolean(tab) || !state.newWorkspace;
+    $('btn-folder').disabled = !online() || Boolean(state.pendingNew);
+  }
+
+  // ------------------------------------------------------------ sessions
+  function session(key) {
+    var s = state.sessions.get(key);
+    if (s) return s;
+    s = {
+      key: key, chatId: null, messages: new Map(), cards: [], messageMedia: new Map(), unread: 0, busy: false, historyAsked: false,
+      runs: new Map(), termHistory: [], termIndex: 0, lastCwd: '',
+      chatEl: el('div', 'chat-view'), termEl: el('div', 'term-view'), mediaEl: el('div', 'media-view')
+    };
+    s.chatEl.hidden = s.termEl.hidden = s.mediaEl.hidden = true;
+    s.termEl.appendChild(el('div', 'term-empty', 'Commands this chat runs appear here as they happen: Agentic steps, Run buttons, and your own commands below.'));
+    s.mediaEl.appendChild(el('div', 'term-empty', 'Screenshots and files from this chat appear here.'));
+    $('chat-views').appendChild(s.chatEl);
+    $('term-views').appendChild(s.termEl);
+    $('media-views').appendChild(s.mediaEl);
+    state.sessions.set(key, s);
+    return s;
+  }
+  function activeSession() { return state.active ? state.sessions.get(state.active) : null; }
+  function activeTab() { return state.active ? state.tabs.get(state.active) : null; }
+  function hasBriefing(s) {
+    var found = false;
+    s.messages.forEach(function (m) { if (m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')) found = true; });
+    return found;
+  }
+
+  function selectSession(key) {
+    if (key && !state.tabs.has(key)) return;
+    state.active = key || null;
+    state.picked = true;
+    state.sessions.forEach(function (s, k) {
+      var on = k === state.active;
+      s.chatEl.hidden = s.termEl.hidden = s.mediaEl.hidden = !on;
+    });
+    var s = activeSession();
+    if (s) {
+      s.unread = 0;
+      if (!s.historyAsked) requestHistory(s);
+    }
+    renderAll();
+    state.pinned = true;
+    scrollToBottom(true);
+    $('input').focus();
+  }
+
+  function requestHistory(s) {
+    s.historyAsked = true;
+    req(s.key, 'history').then(function (reply) { if (!reply.ok) s.historyAsked = false; });
+  }
+
+  function setTabs(list) {
+    var seen = new Set();
+    (list || []).forEach(function (tab) {
+      seen.add(tab.key);
+      state.tabs.set(tab.key, tab);
+      if (state.order.indexOf(tab.key) === -1) state.order.push(tab.key);
+      session(tab.key).busy = tab.busy;
+    });
+    state.order = state.order.filter(function (key) {
+      if (seen.has(key)) return true;
+      state.tabs.delete(key);
+      var s = state.sessions.get(key);
+      if (s) { s.chatEl.remove(); s.termEl.remove(); s.mediaEl.remove(); state.sessions.delete(key); }
+      return false;
+    });
+    if (state.active && !state.tabs.has(state.active)) state.active = null;
+    if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(state.order[0]); return; }
+    advanceNewChat();
+    renderAll();
+  }
+
+  // ---------------------------------------------------------------- render
+  function renderAll() {
+    renderSidebar();
+    renderStatus();
+    renderTop();
+    renderWelcome();
+    renderComposer();
+    renderDrawer();
+  }
+
+  // Rows are kept and updated, not rebuilt, so a chat's spinner keeps
+  // turning smoothly while Gemini works.
+  var sidebarRows = new Map(); // key -> { item, title, spin, unread, agentic }
+
+  function renderSidebar() {
+    var list = $('tab-list');
+    sidebarRows.forEach(function (row, key) {
+      if (!state.tabs.has(key)) { row.item.remove(); sidebarRows.delete(key); }
+    });
+    state.order.forEach(function (key, index) {
+      var tab = state.tabs.get(key);
+      var s = state.sessions.get(key);
+      var row = sidebarRows.get(key);
+      if (!row) {
+        row = { item: el('button', 'tab-item'), title: el('span', 'tab-title'), spin: el('span', 'tab-spin'),
+          unread: el('span', 'tab-dot unread'), agentic: el('span', 'tab-dot agentic'), site: siteOf(tab) };
+        row.item.type = 'button';
+        row.item.setAttribute('role', 'option');
+        row.agentic.title = 'Agentic mode is on';
+        row.icon = siteIcon(row.site);
+        row.item.appendChild(row.icon);
+        row.item.appendChild(row.title);
+        row.item.appendChild(row.spin);
+        row.item.appendChild(row.unread);
+        row.item.appendChild(row.agentic);
+        row.item.onclick = function () { selectSession(key); };
+        sidebarRows.set(key, row);
+      }
+      var active = key === state.active;
+      row.item.classList.toggle('active', active);
+      row.item.setAttribute('aria-selected', String(active));
+      var title = tab.title || 'New chat';
+      if (row.title.textContent !== title) row.title.textContent = title;
+      if (row.site !== siteOf(tab)) {
+        row.site = siteOf(tab);
+        var icon = siteIcon(row.site);
+        row.item.replaceChild(icon, row.icon);
+        row.icon = icon;
+      }
+      row.item.title = title + ' · ' + ai(tab) + ' in ' + (tab.browser || 'browser') + (index < 9 ? ' (Ctrl+' + (index + 1) + ')' : '');
+      row.spin.hidden = !tab.busy;
+      row.unread.hidden = Boolean(tab.busy || !(s && s.unread));
+      row.agentic.hidden = !tab.agentic;
+      if (list.children[index] !== row.item) list.insertBefore(row.item, list.children[index] || null);
+    });
+    $('btn-new').classList.toggle('on', !state.active);
+    $('btn-terminal').classList.toggle('on', state.drawer && state.panel === 'terminal');
+    $('btn-media').classList.toggle('on', state.drawer && state.panel === 'media');
+  }
+
+  function renderStatus() {
+    var box = $('status');
+    box.innerHTML = '';
+    var st = state.status.state;
+    var starting = st !== 'online' && state.bridgeStarting;
+    // The switch turns the bridge on and off; its light is the status.
+    var on = st === 'online' || starting;
+    var sw = button('', 'bridge-switch' + (st === 'online' ? ' ok' : starting || st === 'connecting' ? ' wait' : st === 'auth' ? ' bad' : ''),
+      st === 'online' ? (state.bridgeOwned ? 'Turn the bridge off' : 'The bridge is running outside the app (npm start)') :
+        starting ? 'The bridge is starting' : 'Turn the bridge on');
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-checked', String(on));
+    sw.setAttribute('aria-label', 'Bridge');
+    sw.appendChild(el('span', 'knob'));
+    sw.onclick = toggleBridge;
+    box.appendChild(sw);
+    var text = st === 'online' ? 'Bridge connected' : starting ? 'Starting the bridge…' : st === 'connecting' ? 'Connecting…' :
+      st === 'auth' ? 'Bridge token rejected' : st === 'no-token' ? 'Bridge is off' : 'Bridge is off';
+    var lines = el('span', 'status-text');
+    var label = el('span', 'status-label', text);
+    label.title = state.status.message || '';
+    lines.appendChild(label);
+    if (st === 'online' && state.hello && state.hello.allowAnyCommand) {
+      var note = el('span', 'agentic-note');
+      note.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5 13.5h6L10 21l8-10.5h-6L13 3z"/></svg>';
+      note.appendChild(document.createTextNode('Agentic allowed'));
+      note.title = 'The bridge accepts Agentic mode. You still turn it on per chat.';
+      lines.appendChild(note);
+    }
+    box.appendChild(lines);
+    var tools = el('span', 'status-tools');
+    if (st !== 'no-token') {
+      var key = button('', 'icon-btn small-icon key-btn', 'Copy the bridge token, to paste in the LLM2Shell button of your browser’s toolbar');
+      key.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M17 6l3 3"/><path d="M15 8l2 2"/></svg>';
+      key.onclick = copyToken;
+      tools.appendChild(key);
+    }
+    if (st === 'online') {
+      var reload = button('', 'icon-btn small-icon reload-btn', 'Reload the browser extension and its Gemini, ChatGPT and Claude tabs (after updating LLM2Shell)');
+      reload.innerHTML = '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>';
+      reload.onclick = reloadExtension;
+      tools.appendChild(reload);
+    }
+    if (tools.firstChild) box.appendChild(tools);
+  }
+
+  function renderTop() {
+    var tab = activeTab();
+    var title = $('top-title');
+    title.innerHTML = '';
+    if (tab) {
+      title.appendChild(siteIcon(siteOf(tab)));
+      title.appendChild(document.createTextNode(tab.title || 'New chat'));
+      title.appendChild(el('span', 'sub', ai(tab) + (tab.browser ? ' · ' + tab.browser : '')));
+      title.title = tab.url || '';
+    }
+    $('btn-open-tab').hidden = !tab;
+    $('btn-toggle-terminal').classList.toggle('on', state.drawer);
+  }
+
+  function online() { return state.status.state === 'online'; }
+
+  function renderWelcome() {
+    var main = $('main');
+    var s = activeSession();
+    var empty = !s || !s.messages.size;
+    main.classList.toggle('empty', empty);
+    var title = $('welcome-title');
+    var note = $('welcome-note');
+    var actions = $('welcome-actions');
+    note.innerHTML = '';
+    actions.innerHTML = '';
+    renderSitePicker(!s && online());
+    if (!online()) {
+      title.textContent = state.status.state === 'connecting' ? 'Connecting…' : 'LLM2Shell is offline';
+      note.innerHTML = 'Turn the bridge on here or with the switch at the bottom left, or run <code>npm.cmd run start:agentic</code> in the project folder. A bridge turned on here stops when you close the app and starts again when you open it.';
+      var normal = button('Start bridge', 'btn primary', 'The AI’s commands run only when you press Run');
+      normal.onclick = function () { startBridge(false); };
+      var agentic = button('Start with Agentic', 'btn warn', 'Also allow Agentic mode, where the AI’s commands run without asking');
+      agentic.onclick = function () {
+        confirmDialog('Allow Agentic mode?', [
+          'The bridge will accept Agentic mode, which you still turn on per chat. In Agentic mode every shell block the AI writes runs on this computer without asking.'
+        ], 'Start', 'Cancel').then(function (yes) { if (yes) startBridge(true); });
+      };
+      actions.appendChild(normal);
+      actions.appendChild(agentic);
+      return;
+    }
+    if (state.pendingNew) {
+      title.textContent = state.pendingNew.stageText || 'Opening ' + ai() + '…';
+      return;
+    }
+    if (s) {
+      title.textContent = s.historyAsked && !s.messages.size ? 'Where should we start?' : 'Loading chat…';
+      if (s.messages.size === 0) title.textContent = 'Where should we start?';
+      return;
+    }
+    title.textContent = 'Where should we start?';
+    if (!state.order.length) note.textContent = 'Your message opens a new ' + ai() + ' chat in the browser with the LLM2Shell extension.';
+  }
+
+  // New chat screen: open the chat in Gemini or ChatGPT.
+  function renderSitePicker(show) {
+    var picker = $('site-picker');
+    picker.hidden = !show;
+    if (!show) return;
+    picker.querySelectorAll('.site-opt').forEach(function (b) {
+      var site = b.dataset.site;
+      if (!b.firstChild) {
+        b.appendChild(siteIcon(site));
+        b.appendChild(el('span', '', SITES[site].name));
+      }
+      var on = site === state.newSite;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+      b.disabled = Boolean(state.pendingNew);
+      b.title = 'New chats open in ' + SITES[site].name;
+    });
+  }
+
+  function setNewSite(site) {
+    if (!SITES[site] || state.pendingNew || site === state.newSite) return;
+    state.newSite = site;
+    state.newModel = null; // models differ per site
+    store.set('llm2shell.newSite', site);
+    renderAll();
+  }
+
+  function currentMode() {
+    var tab = activeTab();
+    if (tab) return tab.agentic ? 'agentic' : 'chat';
+    return state.newMode;
+  }
+
+  function renderComposer() {
+    var tab = activeTab();
+    var input = $('input');
+    var canType = online() && !state.sending && !state.pendingNew;
+    input.disabled = !canType;
+    $('btn-attach').disabled = !canType;
+    var hasContent = input.value.trim() || state.composerFiles.length;
+    var send = $('btn-send');
+    // While Gemini works the button stops it, or, once you type, queues the
+    // message for its next step. Otherwise it sends.
+    var queueing = shouldQueue(tab);
+    var mode = queueing ? (hasContent ? 'queue' : 'stop') : 'send';
+    state.buttonMode = mode;
+    send.disabled = mode === 'stop' ? !online() : (!canType || !hasContent);
+    send.classList.toggle('ready', mode === 'send' && !send.disabled);
+    send.classList.toggle('queue', mode === 'queue' && !send.disabled);
+    send.classList.toggle('stop', mode === 'stop');
+    send.title = mode === 'stop' ? 'Stop ' + ai() : mode === 'queue' ? 'Queue: sent with ' + ai() + '’s next step (Enter)' : 'Send (Enter)';
+    send.setAttribute('aria-label', mode === 'stop' ? 'Stop' : mode === 'queue' ? 'Queue' : 'Send');
+    if (send.dataset.icon !== mode) {
+      send.dataset.icon = mode;
+      send.innerHTML = mode === 'stop'
+        ? '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>'
+        : mode === 'queue'
+          ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11"/><path d="M4 12h11"/><path d="M4 17h7"/><path d="M17 14l3 3-3 3"/></svg>'
+          : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>';
+    }
+    input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step' : 'Ask ' + ai();
+    renderQueued(tab);
+    renderWorkspace();
+
+    // Model picker
+    var modelBtn = $('btn-model');
+    var readOnly = modelReadOnly(tab);
+    modelBtn.classList.toggle('readonly', readOnly);
+    if (readOnly) {
+      // On its default model ChatGPT's button shows only the effort ("High").
+      var shown = (tab ? tab.model : latestModel(siteOf(tab))) || '';
+      var named = siteOf(tab) !== 'chatgpt' || /gpt/i.test(shown);
+      $('model-name').textContent = !shown ? ai() : named ? shown : ai() + ' · ' + shown;
+      modelBtn.disabled = false;
+      modelBtn.classList.remove('locked');
+      modelBtn.title = modelHint(tab);
+      modelBtn.setAttribute('aria-label', 'Model: ' + $('model-name').textContent + '. ' + modelBtn.title);
+      return renderModes();
+    }
+    modelBtn.removeAttribute('aria-label');
+    var model = tab ? tab.model : (state.newModel ? state.newModel.label
+      : pickLabel(modelCache().filter(function (m) { return m.selected; })));
+    $('model-name').textContent = model || 'Auto';
+    var unlocked = modelCache().filter(function (m) { return !m.locked; });
+    modelBtn.disabled = !online() || (tab && tab.busy) || (!tab && !modelCache().length);
+    modelBtn.classList.toggle('locked', modelCache().length > 0 && unlocked.length <= 1);
+    modelBtn.title = modelCache().length && unlocked.length <= 1
+      ? 'Only Auto is available on this ' + ai() + ' plan' : 'Choose a model';
+    renderModes();
+  }
+
+  function renderModes() {
+    // Mode chips
+    var mode = currentMode();
+    var allow = state.hello && state.hello.allowAnyCommand;
+    document.querySelectorAll('.mode').forEach(function (chip) {
+      var on = chip.dataset.mode === mode;
+      chip.classList.toggle('on', on);
+      chip.setAttribute('aria-checked', String(on));
+      chip.disabled = !online() || Boolean(state.pendingNew);
+      if (chip.dataset.mode === 'agentic') {
+        chip.classList.toggle('na', online() && !allow);
+        chip.title = allow ? ai() + '’s shell commands run on this computer without asking' :
+          'The bridge was started without Agentic mode';
+      } else {
+        chip.title = 'Normal chat: commands run only when you press Run';
+      }
+    });
+  }
+
+  // ------------------------------------------------------------- timeline
+  function messageIndex(id) { return Number(String(id).slice(1)) || 0; }
+  function nextMessageEl(s, index) {
+    var next = null;
+    var best = Infinity;
+    s.messages.forEach(function (m) {
+      var i = messageIndex(m.id);
+      if (i > index && i < best && m.el) { best = i; next = m.el; }
+    });
+    return next;
+  }
+
+  function renderMessage(s, m) {
+    var node;
+    if (m.role === 'user') {
+      var note = (m.markdown || '').match(RESULT_NOTE);
+      if (AGENT_PROMPT.test(m.markdown || '')) {
+        node = el('div', 'sys');
+        node.appendChild(el('span', 'tag', 'Agent briefing sent'));
+        var more = button('Show', '');
+        more.onclick = function () {
+          var detail = node.nextElementSibling;
+          if (detail && detail.classList.contains('sys-detail')) { detail.remove(); more.textContent = 'Show'; return; }
+          node.after(el('div', 'sys-detail', m.markdown));
+          more.textContent = 'Hide';
+        };
+        node.appendChild(more);
+      } else if (note) {
+        node = el('div', 'sys');
+        node.appendChild(el('span', 'tag', 'Result sent to ' + ai(state.tabs.get(s.key))));
+        node.appendChild(el('span', '', (m.files && m.files.length ? m.files.join(', ') : note[1])));
+      } else {
+        node = el('div', 'msg-user');
+        if (m.files && m.files.length) {
+          var chips = el('div', 'chips');
+          m.files.forEach(function (f) { chips.appendChild(el('span', 'chip', f === 'image' ? 'Image' : f)); });
+          node.appendChild(chips);
+        }
+        if (m.markdown) {
+          var bubble = el('div', 'bubble md');
+          bubble.innerHTML = md.render(m.markdown);
+          node.appendChild(bubble);
+        }
+      }
+    } else {
+      // A reply that is still being written is updated in place, so its
+      // icon and typing dots keep animating instead of restarting.
+      if (m.el && m.el.classList.contains('msg-model')) {
+        updateModelMessage(s, m);
+        return;
+      }
+      node = el('div', 'msg-model' + (m.done ? '' : ' streaming'));
+      node.appendChild(avatarFor(s));
+      var body = el('div', 'msg-body');
+      body.appendChild(el('div', 'md'));
+      node.appendChild(body);
+      m.el = node;
+      m.shown = { markdown: null, typing: null, media: -1 };
+      updateModelMessage(s, m);
+      node.dataset.id = m.id;
+      s.chatEl.insertBefore(node, nextMessageEl(s, messageIndex(m.id)));
+      return;
+    }
+    node.dataset.id = m.id;
+    if (m.el) m.el.replaceWith(node);
+    else s.chatEl.insertBefore(node, nextMessageEl(s, messageIndex(m.id)));
+    m.el = node;
+  }
+
+  // Touch only what changed: the streaming flag, the text, the files.
+  function updateModelMessage(s, m) {
+    var node = m.el;
+    var shown = m.shown || (m.shown = { markdown: null, typing: null, media: -1 });
+    node.classList.toggle('streaming', !m.done);
+    var body = node.querySelector('.msg-body');
+    var text = body.querySelector(':scope > .md');
+    var typing = !m.done && !m.markdown;
+    if (shown.markdown !== m.markdown || shown.typing !== typing) {
+      // Keep code blocks scrolled where the reader left them.
+      var scrolls = Array.prototype.map.call(text.querySelectorAll('pre'), function (pre) { return pre.scrollLeft; });
+      text.innerHTML = typing ? '<span class="typing"><i></i><i></i><i></i></span>' : (m.markdown ? md.render(m.markdown) : '');
+      Array.prototype.forEach.call(text.querySelectorAll('pre'), function (pre, i) { if (scrolls[i]) pre.scrollLeft = scrolls[i]; });
+      shown.markdown = m.markdown;
+      shown.typing = typing;
+    }
+    var files = s.messageMedia.get(m.id) || [];
+    if (shown.media !== files.length) {
+      Array.prototype.slice.call(body.children).forEach(function (child) { if (child !== text) child.remove(); });
+      appendMessageMedia(body, files);
+      shown.media = files.length;
+    }
+  }
+
+  function applyChatUpdate(msg) {
+    var s = session(msg.key);
+    var tab = state.tabs.get(msg.key);
+    var stick = s.key === state.active && isNearBottom();
+    if (msg.reset) {
+      var changedChat = s.chatId !== msg.chatId;
+      s.messages.forEach(function (m) { if (m.el) m.el.remove(); });
+      s.chatEl.querySelectorAll('.sys-detail').forEach(function (d) { d.remove(); });
+      s.messages = new Map();
+      if (changedChat) {
+        s.cards.forEach(function (c) { if (c.el) c.el.remove(); });
+        s.chatId = msg.chatId;
+        s.cards = loadCards(msg.chatId);
+        s.messageMedia = loadMessageMedia(msg.chatId);
+        rebuildMediaPanel(s);
+      }
+    }
+    (msg.messages || []).forEach(function (incoming) {
+      var m = s.messages.get(incoming.id);
+      var wasStreaming = m && !m.done;
+      if (!m) { m = { id: incoming.id, role: incoming.role }; s.messages.set(incoming.id, m); }
+      m.markdown = incoming.markdown || '';
+      m.files = incoming.files || [];
+      m.done = incoming.done !== false;
+      renderMessage(s, m);
+      // Only replies seen being written count as new. Gemini also re-draws
+      // old replies one by one after a page reload; those stay quiet.
+      if (m.role === 'model' && m.done && !msg.reset && wasStreaming && !m.seenDone) {
+        if (s.key !== state.active || document.hidden) {
+          s.unread++;
+          var preview = (m.markdown || '').replace(/[`*#>_\-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+          api.notify((tab && tab.title) || ai(tab), preview || ai(tab) + ' replied.');
+          api.flash();
+        }
+      }
+      if (m.role === 'model' && m.done) m.seenDone = true;
+    });
+    s.busy = msg.busy;
+    placeCards(s);
+    advanceNewChat();
+    if (s.key === state.active) {
+      renderWelcome();
+      renderComposer();
+      newContent(stick);
+    }
+    renderSidebar();
+  }
+
+  // ------------------------------------- Gemini's own images and live pages
+  function mediaStoreKey(chatId) { return 'llm2shell.media.' + chatId; }
+
+  function loadMessageMedia(chatId) {
+    var map = new Map();
+    if (!chatId || chatId === 'new') return map;
+    try {
+      var saved = JSON.parse(store.get(mediaStoreKey(chatId)) || '{}');
+      Object.keys(saved).forEach(function (id) { if (Array.isArray(saved[id])) map.set(id, saved[id]); });
+    } catch (e) { /* ignore */ }
+    return map;
+  }
+
+  function saveMessageMedia(chatId, map) {
+    if (!chatId || chatId === 'new') return;
+    var out = {};
+    map.forEach(function (files, id) {
+      out[id] = files.map(function (f) {
+        return { name: f.name, type: f.type, size: f.size, path: f.path, kind: f.kind, title: f.title, text: f.text ? f.text.slice(0, 120000) : undefined };
+      });
+    });
+    store.set(mediaStoreKey(chatId), JSON.stringify(out));
+  }
+
+  function applyChatMedia(msg) {
+    var s = session(msg.key);
+    var files = (msg.files || []).filter(function (f) { return f && f.path; });
+    if (!files.length || !msg.messageId) return;
+    // A message from a chat this session is not showing: keep it for later.
+    if (s.chatId && msg.chatId && s.chatId !== msg.chatId) {
+      var other = loadMessageMedia(msg.chatId);
+      other.set(msg.messageId, mergeFiles(other.get(msg.messageId), files));
+      saveMessageMedia(msg.chatId, other);
+      return;
+    }
+    var before = s.messageMedia.get(msg.messageId) || [];
+    var merged = mergeFiles(before, files);
+    if (merged.length === before.length) return;
+    s.messageMedia.set(msg.messageId, merged);
+    saveMessageMedia(s.chatId || msg.chatId, s.messageMedia);
+    addToMediaPanel(s, merged.slice(before.length));
+    var m = s.messages.get(msg.messageId);
+    var stick = s.key === state.active && isNearBottom();
+    if (m) renderMessage(s, m);
+    if (s.key === state.active) newContent(stick);
+  }
+
+  function mergeFiles(existing, incoming) {
+    var list = (existing || []).slice();
+    incoming.forEach(function (f) {
+      if (!list.some(function (x) { return x.path === f.path; })) list.push(f);
+    });
+    return list;
+  }
+
+  function appendMessageMedia(body, files) {
+    if (!files || !files.length) return;
+    var images = files.filter(function (f) { return f.kind === 'image' || isImage(f.type); });
+    var pages = files.filter(function (f) { return f.kind === 'html'; });
+    if (images.length) {
+      var grid = el('div', 'media-grid gen-images');
+      images.forEach(function (f) { grid.appendChild(renderFile(f)); });
+      body.appendChild(grid);
+    }
+    pages.forEach(function (f) { body.appendChild(renderPage(f)); });
+  }
+
+  // A live HTML page: a sandboxed preview of the saved file, and its source.
+  // The frame gets scripts but not the app's origin, so it cannot reach
+  // LLM2Shell's API, files, or other pages.
+  function renderPage(f) {
+    var card = el('div', 'page-card');
+    var head = el('div', 'page-head');
+    head.appendChild(el('span', 'page-title', f.title || f.name));
+    var seg = el('div', 'seg');
+    var previewBtn = button('Preview', 'seg-btn on');
+    var codeBtn = button('Code', 'seg-btn');
+    seg.appendChild(previewBtn);
+    seg.appendChild(codeBtn);
+    head.appendChild(seg);
+    var actions = el('div', 'page-actions');
+    var open = button('', 'icon-btn', 'Open in your browser');
+    open.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+    open.onclick = function () { api.openMedia(f.path).then(function (err) { if (err) toast(err, true); }); };
+    var folder = button('', 'icon-btn', 'Show in folder');
+    folder.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+    folder.onclick = function () { api.showMedia(f.path); };
+    var expand = button('', 'icon-btn', 'Full size');
+    expand.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/></svg>';
+    expand.onclick = function () { viewPage(f); };
+    actions.appendChild(open);
+    actions.appendChild(folder);
+    actions.appendChild(expand);
+    head.appendChild(actions);
+    card.appendChild(head);
+
+    var body = el('div', 'page-body');
+    body.appendChild(pageFrame(f));
+    card.appendChild(body);
+
+    previewBtn.onclick = function () {
+      previewBtn.classList.add('on');
+      codeBtn.classList.remove('on');
+      body.innerHTML = '';
+      body.classList.remove('code-view');
+      body.appendChild(pageFrame(f));
+    };
+    codeBtn.onclick = function () {
+      codeBtn.classList.add('on');
+      previewBtn.classList.remove('on');
+      body.innerHTML = '';
+      body.classList.add('code-view');
+      var code = el('div', 'md');
+      code.innerHTML = f.text != null ? md.render('```html\n' + f.text + '\n```') :
+        '<p class="missing">Open the file to see its source.</p>';
+      body.appendChild(code);
+    };
+    return card;
+  }
+
+  function pageFrame(f) {
+    var frame = el('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.title = f.title || f.name;
+    frame.src = fileUrl(f.path);
+    return frame;
+  }
+
+  function viewPage(f) {
+    var modal = $('modal');
+    modal.innerHTML = '';
+    var wrap = el('div', 'page-viewer');
+    var bar = el('div', 'page-head');
+    bar.appendChild(el('span', 'page-title', f.title || f.name));
+    var close = button('', 'icon-btn', 'Close (Esc)');
+    close.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
+    bar.appendChild(close);
+    wrap.appendChild(bar);
+    wrap.appendChild(pageFrame(f));
+    modal.appendChild(wrap);
+    modal.hidden = false;
+    function shut() { modal.hidden = true; modal.innerHTML = ''; document.removeEventListener('keydown', onKey, true); }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); shut(); } }
+    document.addEventListener('keydown', onKey, true);
+    close.onclick = shut;
+    modal.onclick = function (e) { if (e.target === modal) shut(); };
+  }
+
+  function newContent(stick) {
+    if (stick) scrollToBottom(true);
+    else $('jump').hidden = false;
+  }
+
+  // --------------------------------------------------- tool / media cards
+  function cardStoreKey(chatId) { return 'llm2shell.cards.' + chatId; }
+  function loadCards(chatId) {
+    if (!chatId || chatId === 'new') return [];
+    try {
+      var list = JSON.parse(store.get(cardStoreKey(chatId)) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+  function saveCards(s) {
+    if (!s.chatId || s.chatId === 'new') return;
+    var list = s.cards.slice(-CARD_LIMIT).map(function (c) {
+      return { id: c.id, after: c.after, kind: c.kind, command: c.command, source: c.source, ts: c.ts,
+        files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, path: f.path, preview: f.preview ? f.preview.slice(0, 20000) : undefined }; }) };
+    });
+    store.set(cardStoreKey(s.chatId), JSON.stringify(list));
+  }
+  function lastMessageId(s) {
+    var last = null;
+    var best = -1;
+    s.messages.forEach(function (m) { var i = messageIndex(m.id); if (i > best) { best = i; last = m.id; } });
+    return last;
+  }
+  function addCard(s, kind, files, command, source) {
+    var card = { id: randomId('c'), after: lastMessageId(s), kind: kind, files: files, command: command, source: source, ts: Date.now() };
+    var stick = s.key === state.active && isNearBottom();
+    s.cards.push(card);
+    saveCards(s);
+    placeCards(s);
+    addToMediaPanel(s, files);
+    if (s.key === state.active) newContent(stick);
+  }
+  // A card sits right after the message that was last when it arrived, so a
+  // screenshot appears under the Gemini reply that asked for it.
+  function placeCards(s) {
+    s.cards.forEach(function (card) {
+      if (card.el && card.el.isConnected) return;
+      if (card.after && !s.messages.has(card.after)) return;
+      card.el = renderCard(card, s);
+      s.chatEl.insertBefore(card.el, nextMessageEl(s, card.after ? messageIndex(card.after) : -1));
+    });
+  }
+  function renderCard(card, s) {
+    var images = card.files.filter(function (f) { return isImage(f.type); });
+    var isShot = /^llm2shell\s+screenshot/i.test(card.command || '');
+    var node = el('div', 'artifact card-' + card.kind);
+    node.appendChild(avatarFor(s));
+    var body = el('div', 'msg-body');
+    var label = el('div', 'artifact-label');
+    label.appendChild(el('span', '', card.kind === 'shown' ? ai() + ' shared' : isShot ? 'Screenshot' : images.length === card.files.length ? 'Images' : 'Files'));
+    if (card.command) label.appendChild(el('code', '', card.command));
+    body.appendChild(label);
+    var grid = el('div', 'media-grid');
+    card.files.forEach(function (f) { grid.appendChild(renderFile(f)); });
+    body.appendChild(grid);
+    node.appendChild(body);
+    return node;
+  }
+  function fileActions(f) {
+    var row = el('div', 'caption');
+    row.appendChild(el('span', '', f.name + (f.size ? ' · ' + formatBytes(f.size) : '')));
+    var open = button('Open', 'linkish');
+    open.onclick = function () { api.openMedia(f.path).then(function (err) { if (err) toast(err, true); }); };
+    var folder = button('Show in folder', 'linkish');
+    folder.onclick = function () { api.showMedia(f.path); };
+    row.appendChild(open);
+    row.appendChild(folder);
+    return row;
+  }
+  function renderFile(f) {
+    if (isImage(f.type)) {
+      var shot = el('div', 'shot');
+      var img = el('img');
+      img.alt = f.name;
+      img.src = fileUrl(f.path);
+      img.dataset.path = f.path;
+      img.onclick = function () { viewImage(f.path); };
+      img.onload = function () { if (state.pinned) scrollToBottom(true); };
+      img.onerror = function () { shot.replaceChild(el('div', 'missing', 'This file was cleaned up from the media folder.'), img); };
+      shot.appendChild(img);
+      shot.appendChild(fileActions(f));
+      return shot;
+    }
+    if (/^text\/html$/i.test(f.type || '') || f.kind === 'html') {
+      return renderPage({ name: f.name, path: f.path, title: f.title || f.name, text: f.text != null ? f.text : f.preview });
+    }
+    if (f.preview != null) {
+      var wrap = el('div', 'preview md');
+      wrap.innerHTML = md.render('```' + langFor(f.name) + '\n' + f.preview + '\n```');
+      wrap.appendChild(fileActions(f));
+      return wrap;
+    }
+    var tile = el('div', 'file-tile');
+    tile.appendChild(el('div', 'name', f.name));
+    tile.appendChild(fileActions(f));
+    return tile;
+  }
+  function addToMediaPanel(s, files) {
+    var empty = s.mediaEl.querySelector('.term-empty');
+    if (empty) empty.remove();
+    files.forEach(function (f) {
+      var thumb = el('button', 'thumb');
+      thumb.type = 'button';
+      thumb.title = f.name + ' — ' + f.path;
+      if (isImage(f.type)) {
+        var img = el('img');
+        img.src = fileUrl(f.path);
+      img.dataset.path = f.path;
+        img.alt = f.name;
+        img.onerror = function () { img.replaceWith(el('div', 't-icon', '—')); };
+        thumb.appendChild(img);
+      } else {
+        thumb.appendChild(el('div', 't-icon', (f.name.split('.').pop() || 'file').slice(0, 5)));
+      }
+      thumb.appendChild(el('span', 't-name', f.name));
+      thumb.onclick = function () { if (isImage(f.type)) viewImage(f.path); else api.openMedia(f.path); };
+      s.mediaEl.insertBefore(thumb, s.mediaEl.firstChild);
+    });
+  }
+  function rebuildMediaPanel(s) {
+    s.mediaEl.innerHTML = '';
+    s.mediaEl.appendChild(el('div', 'term-empty', 'Screenshots and files from this chat appear here.'));
+    s.cards.forEach(function (c) { addToMediaPanel(s, c.files); });
+  }
+
+  // ------------------------------------------------------------- terminal
+  var SOURCE_LABEL = { agentic: 'agentic', manual: 'run', auto: 'auto', desktop: 'you' };
+
+  function applyTerm(msg) {
+    if (!msg.key) return;
+    var s = session(msg.key);
+    var ev = msg.event || {};
+    var run = s.runs.get(ev.reqId);
+    var view = $('term-views');
+    var stick = view.scrollTop + view.clientHeight >= view.scrollHeight - 30;
+
+    if (ev.type === 'run.started') {
+      var empty = s.termEl.querySelector('.term-empty');
+      if (empty) empty.remove();
+      var node = el('div', 'run');
+      var head = el('div', 'run-head');
+      head.appendChild(el('span', 'cmd', ev.command));
+      head.appendChild(el('span', 'src ' + (msg.source || ''), SOURCE_LABEL[msg.source] || 'run'));
+      if (ev.cwd) { head.title = ev.cwd; s.lastCwd = ev.cwd; }
+      node.appendChild(head);
+      var out = el('pre', 'run-out');
+      node.appendChild(out);
+      var foot = el('div', 'run-foot live', 'running…');
+      node.appendChild(foot);
+      s.termEl.appendChild(node);
+      run = { el: node, out: out, foot: foot, chars: 0 };
+      s.runs.set(ev.reqId, run);
+      while (s.termEl.children.length > MAX_RUNS) s.termEl.firstChild.remove();
+      if (s.key === state.active) renderDrawer();
+    } else if (ev.type === 'output' && run) {
+      var text = stripAnsi(ev.data || '');
+      run.chars += text.length;
+      if (run.chars > MAX_RUN_CHARS) {
+        if (!run.capped) { run.capped = true; run.out.appendChild(el('span', 'note', '\n[more output not shown]\n')); }
+      } else if (ev.stream === 'stderr') {
+        run.out.appendChild(el('span', 'err', text));
+      } else if (/^\[(attachment|shown in app)\]/.test(text)) {
+        run.out.appendChild(el('span', 'note', text));
+      } else {
+        run.out.appendChild(document.createTextNode(text));
+      }
+    } else if (ev.type === 'result') {
+      if (run) {
+        var ok = ev.exitCode === 0;
+        run.foot.className = 'run-foot ' + (ok ? 'ok' : 'fail');
+        run.foot.textContent = (ev.timedOut ? 'timed out · ' : '') + (ev.invalid ? 'not run · ' : '') + 'exit ' + ev.exitCode;
+        s.runs.delete(ev.reqId);
+      }
+      if (ev.shown && ev.shown.length) addCard(s, 'shown', ev.shown, ev.command, msg.source);
+      if (ev.media && ev.media.length) addCard(s, 'media', ev.media, ev.command, msg.source);
+    }
+    if (s.key === state.active && stick) view.scrollTop = view.scrollHeight;
+  }
+
+  // A problem the tab reported, such as a result that did not go back to
+  // Gemini: a toast, and a line in that chat's terminal.
+  function applyNotice(msg) {
+    if (!msg.key || !msg.text) return;
+    var s = session(msg.key);
+    var tab = state.tabs.get(msg.key);
+    var empty = s.termEl.querySelector('.term-empty');
+    if (empty) empty.remove();
+    var line = el('div', 'run');
+    var foot = el('div', 'run-foot fail', msg.text);
+    line.appendChild(foot);
+    s.termEl.appendChild(line);
+    toast((msg.key === state.active ? '' : ((tab && tab.title) || ai(tab)) + ': ') + msg.text, msg.level === 'warn');
+  }
+
+  function setDrawer(open, panel) {
+    if (panel) state.panel = panel;
+    state.drawer = open;
+    store.set('llm2shell.drawer', open ? 'open' : 'closed');
+    renderAll();
+  }
+
+  function renderDrawer() {
+    $('app').classList.toggle('drawer-open', state.drawer);
+    document.querySelectorAll('.seg-btn').forEach(function (b) { b.classList.toggle('on', b.dataset.panel === state.panel); });
+    $('term-views').hidden = state.panel !== 'terminal';
+    $('media-views').hidden = state.panel !== 'media';
+    $('term-form').style.display = state.panel === 'terminal' ? '' : 'none';
+    var tools = $('drawer-tools');
+    tools.innerHTML = '';
+    var tab = activeTab();
+    var s = activeSession();
+    var input = $('term-input');
+    input.disabled = !tab || !online();
+    var cwd = (s && s.lastCwd) || sessionCwd(tab);
+    input.placeholder = !tab ? 'Open a chat to use its terminal' : (cwd ? 'Run in ' + cwd : 'Run a command in this chat’s shell');
+    if (!tab) return;
+    if (state.panel === 'terminal') {
+      if (tab.sessions && tab.sessions.length > 1) {
+        var select = el('select');
+        select.title = 'Shell session for this chat';
+        tab.sessions.forEach(function (sess) {
+          var opt = el('option', '', sess.name + (sess.type === 'ssh' ? ' (ssh)' : ''));
+          opt.value = sess.id;
+          select.appendChild(opt);
+        });
+        select.value = tab.sessionId || '';
+        select.onchange = function () {
+          if (s) s.lastCwd = '';
+          tabRequest('session', { sessionId: select.value });
+        };
+        tools.appendChild(select);
+      }
+      var clear = button('Clear', 'small');
+      clear.onclick = function () {
+        if (!s) return;
+        s.termEl.innerHTML = '';
+        s.runs.clear();
+        s.termEl.appendChild(el('div', 'term-empty', 'Cleared. New commands appear here.'));
+      };
+      tools.appendChild(clear);
+    } else {
+      var folder = button('Open folder', 'small');
+      folder.onclick = openMediaFolder;
+      tools.appendChild(folder);
+    }
+  }
+
+  function runInTerminal(command) {
+    var tab = activeTab();
+    if (!tab || !command.trim()) return;
+    api.send({ type: 'run', reqId: randomId('dt_'), command: command, key: state.active, sessionId: tab.sessionId }).then(function (ok) {
+      if (!ok) toast('The bridge is not connected.', true);
+    });
+    var s = activeSession();
+    if (s) { s.termHistory.push(command); s.termIndex = s.termHistory.length; }
+    if (!state.drawer || state.panel !== 'terminal') setDrawer(true, 'terminal');
+  }
+
+  // ---------------------------------------------------------- Agentic mode
+  function agenticConsent() {
+    if (store.get('llm2shell.agenticConsent') === 'yes') return Promise.resolve(true);
+    return confirmDialog('Turn on Agentic mode?', [
+      'In Agentic mode, every shell block ' + ai() + ' writes runs on this computer without asking, until you switch back to Chat. That includes commands that change or delete files, install software, or send data online.',
+      'Text ' + ai() + ' reads from web pages or files can steer what it writes, so keep an eye on the terminal. LLM2Shell sends ' + ai() + ' its instructions, which tell it to ask before risky steps.'
+    ], 'Turn on', 'Cancel').then(function (yes) {
+      if (yes) store.set('llm2shell.agenticConsent', 'yes');
+      return yes;
+    });
+  }
+
+  // When the bridge was not started with Agentic allowed: restart it if this
+  // app started it, otherwise explain.
+  function ensureAgenticBridge() {
+    if (state.hello && state.hello.allowAnyCommand) return Promise.resolve(true);
+    return api.bridgeInfo().then(function (info) {
+      if (!info || !info.owned) {
+        toast('The bridge was started without Agentic mode. Restart it with npm.cmd run start:agentic, or close it and press Start with Agentic here.', true);
+        return false;
+      }
+      return confirmDialog('Restart the bridge with Agentic allowed?', [
+        'The bridge this app started does not allow Agentic mode. Restarting takes a second; running commands stop.'
+      ], 'Restart', 'Cancel').then(function (yes) {
+        if (!yes) return false;
+        return api.restartBridge(true).then(function (reply) {
+          if (!reply.ok) { toast(reply.message, true); return false; }
+          store.set('llm2shell.bridgeAuto', 'agentic');
+          return waitFor(function () { return online() && state.hello && state.hello.allowAnyCommand; }, 15000);
+        });
+      });
+    });
+  }
+
+  // The key of a browser tab after the bridge may have restarted: the same
+  // tab id in the same browser comes back under a new extension client.
+  function sameTabAgain(key, tab) {
+    function find() {
+      if (state.tabs.has(key)) return key;
+      var match = null;
+      state.tabs.forEach(function (t, k) { if (t.tabId === tab.tabId && t.browser === tab.browser) match = k; });
+      return match;
+    }
+    if (find()) return Promise.resolve(find());
+    return waitFor(function () { return Boolean(find()); }, 15000).then(function (ok) {
+      if (!ok) { toast('The chat’s browser tab did not come back after the bridge restarted.', true); return null; }
+      return find();
+    });
+  }
+
+  function waitFor(test, timeoutMs) {
+    var start = Date.now();
+    return new Promise(function (resolve) {
+      (function check() {
+        if (test()) { resolve(true); return; }
+        if (Date.now() - start > timeoutMs) { resolve(false); return; }
+        setTimeout(check, 150);
+      })();
+    });
+  }
+
+  function setMode(mode) {
+    var tab = activeTab();
+    if (!tab) {
+      if (mode === 'agentic') {
+        agenticConsent().then(function (yes) {
+          if (!yes) return;
+          ensureAgenticBridge().then(function (ok) {
+            if (!ok) return;
+            state.newMode = 'agentic';
+            store.set('llm2shell.newMode', 'agentic');
+            renderComposer();
+          });
+        });
+        return;
+      }
+      state.newMode = mode;
+      store.set('llm2shell.newMode', mode);
+      renderComposer();
+      return;
+    }
+    if (mode === 'chat') {
+      if (tab.agentic) tabRequest('agentic', { on: false });
+      return;
+    }
+    if (tab.agentic) return;
+    var key = state.active;
+    agenticConsent().then(function (yes) {
+      if (!yes) return null;
+      return ensureAgenticBridge();
+    }).then(function (ok) {
+      if (!ok) return null;
+      return sameTabAgain(key, tab);
+    }).then(function (found) {
+      if (!found) return;
+      if (found !== key) {
+        // A restarted bridge gives every tab a new key: follow this chat there.
+        key = found;
+        if (!state.active || !state.tabs.has(state.active)) selectSession(key);
+      }
+      return req(key, 'agentic', { on: true }).then(function (reply) {
+        if (!reply.ok) { toast(reply.message || 'Could not turn on Agentic mode.', true); return; }
+        var s = state.sessions.get(key);
+        var t = state.tabs.get(key);
+        // Brief Gemini unless this chat already has the instructions.
+        if (s && !hasBriefing(s) && t && !t.busy) {
+          req(key, 'prompt', {}, 30000).then(function (r) {
+            if (!r.ok) toast(r.message || 'Could not send the agent briefing.', true);
+            else toast('Agentic mode is on. ' + ai() + ' has its instructions.');
+          });
+        } else {
+          toast('Agentic mode is on.');
+        }
+      });
+    });
+  }
+
+  // --------------------------------------------------------------- models
+  // ChatGPT's model menu does not work reliably from here, so the app only
+  // shows ChatGPT's current model; you change it in ChatGPT itself.
+  // Claude's likewise.
+  function modelReadOnly(tab, site) { return /^(chatgpt|claude)$/.test(site || siteOf(tab)); }
+
+  function modelHint(tab) {
+    var name = ai(tab || null);
+    return tab
+      ? 'To change the model or thinking effort, use the model menu in this chat’s ' + name + ' tab in your browser.'
+      : 'New ' + name + ' chats use the model last picked in ' + name + '. To change it, use the model menu in ' + name + ' in your browser.';
+  }
+
+  // The model of the ChatGPT tab that reported last: what a new chat gets.
+  function latestModel(site) {
+    var model = '';
+    state.tabs.forEach(function (t) { if (siteOf(t) === site && t.model) model = t.model; });
+    return model;
+  }
+
+  function openModelMenu() {
+    var menu = $('model-menu');
+    if (!menu.hidden) { menu.hidden = true; return; }
+    var tab = activeTab();
+    if (modelReadOnly(tab)) { toast(modelHint(tab)); return; }
+    menu.innerHTML = '';
+    menu.appendChild(el('div', 'menu-note', 'Reading ' + ai() + '’s models…'));
+    menu.hidden = false;
+    // A long list (ChatGPT's paid plans) scrolls instead of running off the window.
+    var room = $('btn-model').getBoundingClientRect().top - 24;
+    menu.style.maxHeight = room > 120 ? room + 'px' : '';
+    var load = tab ? req(state.active, 'models', {}, 15000) : Promise.resolve({ ok: true, models: modelCache() });
+    load.then(function (reply) {
+      if (menu.hidden) return;
+      if (!reply.ok) { menu.hidden = true; toast(reply.message || 'Could not read ' + ai() + '’s models.', true); return; }
+      if (tab) state.modelCaches[siteOf(tab)] = reply.models || [];
+      if (tab && reply.current) tab.model = reply.current;
+      fillModelMenu(menu, reply.models || [], tab ? reply.current : (state.newModel && state.newModel.label));
+      renderComposer();
+    });
+  }
+
+  // "GPT-6.2 Sol" and "GPT-6.2 Sol · Light" read as "GPT-6.2 Sol · Light":
+  // a ChatGPT Power stop already names its model.
+  function pickLabel(picks) {
+    var labels = picks.map(function (m) { return m.label; });
+    return labels.filter(function (label) {
+      return !labels.some(function (other) { return other !== label && other.indexOf(label + ' · ') === 0; });
+    }).join(' · ');
+  }
+
+  function fillModelMenu(menu, models, current) {
+    menu.innerHTML = '';
+    var available = models.filter(function (m) { return !m.locked; });
+    var locked = models.length - available.length;
+    // ChatGPT's paid plans send two groups: Model and Thinking effort. Each
+    // has its own pick, so only the flags mark the selection there.
+    var grouped = models.some(function (m) { return m.group; });
+    var group = null;
+    available.forEach(function (m) {
+      if (grouped && m.group !== group) {
+        group = m.group;
+        menu.appendChild(el('div', 'menu-group', group || ''));
+      }
+      var on = grouped ? m.selected : (m.selected || m.label === current);
+      var item = el('button', 'menu-item' + (on ? ' selected' : ''));
+      item.type = 'button';
+      item.setAttribute('role', 'menuitemradio');
+      var text = el('span', 'm-text');
+      text.appendChild(el('span', 'm-label', m.label));
+      if (m.detail) text.appendChild(el('span', 'm-detail', m.detail));
+      item.appendChild(text);
+      var check = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      check.setAttribute('viewBox', '0 0 24 24');
+      check.setAttribute('class', 'check');
+      check.innerHTML = '<path d="M5 12l5 5 9-10"/>';
+      item.appendChild(check);
+      item.onclick = function () { chooseModel(m); };
+      menu.appendChild(item);
+    });
+    if (!available.length) menu.appendChild(el('div', 'menu-note', ai() + ' shows no models on this page.'));
+    if (locked) menu.appendChild(el('div', 'menu-note', locked === 1 ? '1 more model needs a paid ' + ai() + ' plan.' : locked + ' more models need a paid ' + ai() + ' plan.'));
+  }
+
+  function chooseModel(m) {
+    $('model-menu').hidden = true;
+    var tab = activeTab();
+    var cache = modelCache();
+    var mark = function () {
+      cache.forEach(function (x) { if ((x.group || '') === (m.group || '')) x.selected = x.id === m.id; });
+    };
+    if (!tab) {
+      mark();
+      if (!m.group) {
+        state.newModel = { id: m.id, label: m.label };
+      } else {
+        // One pick per group, all applied to the new tab in order.
+        var picks = cache.filter(function (x) { return x.selected && x.group; });
+        state.newModel = { picks: picks.map(function (x) { return { id: x.id, label: x.label }; }), label: pickLabel(picks) };
+      }
+      renderComposer();
+      return;
+    }
+    tabRequest('model', { id: m.id }, 15000).then(function (reply) {
+      if (reply.ok) { mark(); tab.model = reply.current || m.label; renderComposer(); }
+    });
+  }
+
+  // ------------------------------------------------------------- new chat
+  // The first message on the New chat screen opens a Gemini tab, picks the
+  // model, turns on Agentic mode with the briefing if that mode is chosen,
+  // waits for Gemini's "Ready.", then sends the message.
+  function startNewChat(text, files) {
+    var agentic = state.newMode === 'agentic';
+    var pending = { text: text, files: files, agentic: agentic, model: state.newModel, workspace: state.newWorkspace, site: state.newSite, stage: 'opening', stageText: 'Opening ' + ai() + '…', tabId: null, key: null, started: Date.now() };
+    state.pendingNew = pending;
+    renderAll();
+    var ready = agentic
+      ? agenticConsent().then(function (yes) {
+        if (!yes) throw new Error('New chat cancelled. Switch to Chat to start without Agentic mode.');
+        return ensureAgenticBridge();
+      })
+      : Promise.resolve(true);
+    return ready.then(function (ok) {
+      if (!ok) throw new Error('Agentic mode is not allowed by the bridge.');
+      return api.request({ type: 'browser.request', action: 'newTab', payload: { site: pending.site } });
+    }).then(function (reply) {
+      if (!reply.ok) throw new Error(reply.message || 'Could not open a ' + ai() + ' tab.');
+      pending.tabId = reply.tabId;
+      advanceNewChat();
+      return waitFor(function () { return pending.key || state.pendingNew !== pending; }, NEW_TAB_TIMEOUT);
+    }).then(function (found) {
+      if (state.pendingNew !== pending) return;
+      if (!found) throw new Error('The new ' + ai() + ' tab did not connect. Check that the extension is loaded.');
+      return setUpNewChat(pending);
+    }).catch(function (error) {
+      if (state.pendingNew === pending) state.pendingNew = null;
+      toast(error.message, true);
+      restoreDraft(text, files);
+      renderAll();
+    });
+  }
+
+  function advanceNewChat() {
+    var p = state.pendingNew;
+    if (!p || p.key || p.tabId == null) return;
+    state.tabs.forEach(function (tab, key) {
+      if (!p.key && tab.tabId === p.tabId && tab.connected !== false) p.key = key;
+    });
+    if (p.key) selectSession(p.key);
+  }
+
+  // Retry while the new tab's page is still loading its composer.
+  function reqRetry(key, action, payload, timeoutMs) {
+    var tries = 0;
+    function attempt() {
+      return req(key, action, payload, timeoutMs).then(function (reply) {
+        if (reply.ok || ++tries >= 15 || !/not found|no model picker|did not answer/i.test(reply.message || '')) return reply;
+        return wait(700).then(attempt);
+      });
+    }
+    return attempt();
+  }
+
+  function stage(p, text) {
+    p.stageText = text;
+    renderWelcome();
+  }
+
+  function setUpNewChat(p) {
+    var key = p.key;
+    var chain = Promise.resolve({ ok: true });
+    // The folder comes first so the Agentic briefing names it.
+    if (p.workspace) {
+      chain = chain.then(function () {
+        stage(p, 'Opening ' + folderName(p.workspace) + '…');
+        return useWorkspace(key, p.workspace);
+      });
+    }
+    (p.model && !modelReadOnly(null, p.site) ? p.model.picks || [p.model] : []).forEach(function (pick) {
+      chain = chain.then(function () {
+        stage(p, 'Switching to ' + pick.label + '…');
+        return reqRetry(key, 'model', { id: pick.id }, 15000).then(function (r) {
+          if (!r.ok) toast(r.message || 'Could not switch the model; using ' + ai() + '’s default.', true);
+        });
+      });
+    });
+    if (p.agentic) {
+      chain = chain.then(function () {
+        stage(p, 'Turning on Agentic mode…');
+        return reqRetry(key, 'agentic', { on: true });
+      }).then(function (r) {
+        if (!r.ok) throw new Error(r.message || 'Could not turn on Agentic mode.');
+        stage(p, 'Briefing ' + ai() + '…');
+        return reqRetry(key, 'prompt', {}, 30000);
+      }).then(function (r) {
+        if (!r.ok) throw new Error(r.message || 'Could not send the agent briefing.');
+        stage(p, 'Waiting for ' + ai() + '…');
+        return waitFor(function () { return briefed(key); }, BRIEFING_TIMEOUT);
+      }).then(function (done) {
+        if (!done) throw new Error(ai() + ' did not answer the briefing in time. Your message is back in the box.');
+      });
+    }
+    return chain.then(function () {
+      state.pendingNew = null;
+      renderAll();
+      if (!p.text.trim() && !p.files.length) return;
+      return sendMessage(key, p.text, p.files);
+    }).catch(function (error) {
+      state.pendingNew = null;
+      toast(error.message, true);
+      restoreDraft(p.text, p.files);
+      renderAll();
+    });
+  }
+
+  // The briefing was answered: a finished Gemini reply after it.
+  function briefed(key) {
+    var s = state.sessions.get(key);
+    var tab = state.tabs.get(key);
+    if (!s || !tab || tab.busy) return false;
+    var briefingIndex = -1;
+    var answered = false;
+    s.messages.forEach(function (m) {
+      if (m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')) briefingIndex = Math.max(briefingIndex, messageIndex(m.id));
+    });
+    s.messages.forEach(function (m) {
+      if (m.role === 'model' && m.done && messageIndex(m.id) > briefingIndex && briefingIndex >= 0) answered = true;
+    });
+    return answered;
+  }
+
+  // ------------------------------------------------------------- composer
+  function restoreDraft(text, files) {
+    var input = $('input');
+    if (!input.value) input.value = text;
+    if (!state.composerFiles.length && files.length) {
+      state.composerFiles = files.map(function (f) { return f.file; }).filter(Boolean);
+      renderComposerFiles();
+    }
+    autosize();
+  }
+
+  function autosize() {
+    var input = $('input');
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 240) + 'px';
+    renderComposer();
+  }
+
+  function renderComposerFiles() {
+    var box = $('composer-files');
+    box.querySelectorAll('img').forEach(function (img) { try { URL.revokeObjectURL(img.src); } catch (e) {} });
+    box.innerHTML = '';
+    state.composerFiles.forEach(function (file, i) {
+      var image = isImage(file.type);
+      var att = el('div', 'att' + (image ? ' image' : ''));
+      att.title = file.name + ' · ' + formatBytes(file.size);
+      if (image) {
+        var img = el('img');
+        img.alt = file.name;
+        try { img.src = URL.createObjectURL(file); } catch (e) { /* tests */ }
+        att.appendChild(img);
+      } else {
+        att.appendChild(el('span', 'a-icon', (file.name.split('.').pop() || 'file').slice(0, 4)));
+        att.appendChild(el('span', 'a-name', file.name));
+      }
+      var remove = button('×', 'remove', 'Remove');
+      remove.onclick = function () { state.composerFiles.splice(i, 1); renderComposerFiles(); renderComposer(); };
+      att.appendChild(remove);
+      box.appendChild(att);
+    });
+  }
+
+  function addFiles(list) {
+    var total = state.composerFiles.reduce(function (n, f) { return n + f.size; }, 0);
+    Array.prototype.forEach.call(list || [], function (file) {
+      if (state.composerFiles.length >= 10) { toast('Add at most 10 files.', true); return; }
+      if (total + file.size > MAX_SEND_BYTES) { toast(file.name + ' would go over the 30 MB limit.', true); return; }
+      total += file.size;
+      // Pasted screenshots arrive as "image.png"; give them a unique name.
+      if (/^image\.(png|jpe?g|gif|webp)$/i.test(file.name) && window.File) {
+        var ext = file.name.split('.').pop();
+        try { file = new window.File([file], 'pasted-' + Date.now().toString(36) + '.' + ext, { type: file.type }); } catch (e) {}
+      }
+      state.composerFiles.push(file);
+    });
+    renderComposerFiles();
+    renderComposer();
+  }
+
+  function readBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result).replace(/^data:[^,]*,/, '')); };
+      reader.onerror = function () { reject(reader.error); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // A folder opened in a briefed chat goes to Gemini as the first line of
+  // your next message (sent or queued).
+  function withNote(key, text) {
+    var s = state.sessions.get(key);
+    var note = s && s.workspaceNote;
+    return { text: note ? note + '\n\n' + text : text, note: note || '' };
+  }
+  function noteDelivered(key, note) {
+    var s = state.sessions.get(key);
+    if (s && note && s.workspaceNote === note) s.workspaceNote = '';
+  }
+
+  function sendMessage(key, text, files) {
+    state.sending = true;
+    renderComposer();
+    var out = withNote(key, text);
+    return Promise.all(files.map(function (f) {
+      return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
+    })).then(function (payloadFiles) {
+      return req(key, 'send', { text: out.text, files: payloadFiles }, files.length ? 150000 : 30000);
+    }).then(function (reply) {
+      if (!reply.ok) {
+        toast(reply.message || ai() + ' did not take the message.', true);
+        restoreDraft(text, files);
+      } else {
+        noteDelivered(key, out.note);
+        if (reply.message) toast(reply.message);
+      }
+      state.pinned = true;
+    }).catch(function (error) {
+      toast('Could not read a file: ' + error.message, true);
+      restoreDraft(text, files);
+    }).then(function () {
+      state.sending = false;
+      renderComposer();
+      $('input').focus();
+    });
+  }
+
+  function stopGemini() {
+    var key = state.active;
+    if (!key) return;
+    req(key, 'stop').then(function (reply) {
+      if (!reply.ok) { toast(reply.message || 'Could not stop ' + ai() + '.', true); return; }
+      var stepped = reply.stopped && reply.stopped.indexOf('step') !== -1;
+      var tab = state.tabs.get(key);
+      toast('Stopped.' + (stepped ? ' A command that was already running finishes, but its result is not sent to ' + ai() + '.' : '') +
+        (tab && tab.agentic ? ' Agentic mode stays on for your next message.' : ''));
+    });
+  }
+
+  // Queue instead of send while Gemini answers or a command is on its way.
+  function shouldQueue(tab) {
+    return Boolean(tab && (tab.busy || tab.working));
+  }
+
+  function renderQueued(tab) {
+    var box = $('queued');
+    var q = tab && tab.queued;
+    box.hidden = !q;
+    box.innerHTML = '';
+    if (!q) return;
+    box.appendChild(el('span', 'q-label', 'Queued'));
+    var text = el('div', 'q-text', q.text || '');
+    if (q.files && q.files.length) text.appendChild(el('div', 'q-files', q.files.join(', ')));
+    box.appendChild(text);
+    var cancel = button('×', '', 'Remove the queued message');
+    cancel.onclick = function () { tabRequest('unqueue'); };
+    box.appendChild(cancel);
+    box.title = 'Sent together with ' + ai() + '’s next step, or on its own when ' + ai() + ' is idle';
+  }
+
+  function queueMessage(key, text, files) {
+    state.sending = true;
+    renderComposer();
+    var out = withNote(key, text);
+    return Promise.all(files.map(function (f) {
+      return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
+    })).then(function (payloadFiles) {
+      return req(key, 'queue', { text: out.text, files: payloadFiles });
+    }).then(function (reply) {
+      if (!reply.ok) { toast(reply.message || 'Could not queue the message.', true); restoreDraft(text, files); }
+      else noteDelivered(key, out.note);
+    }).catch(function (error) {
+      toast('Could not read a file: ' + error.message, true);
+      restoreDraft(text, files);
+    }).then(function () {
+      state.sending = false;
+      renderComposer();
+    });
+  }
+
+  function send() {
+    var input = $('input');
+    var text = input.value;
+    if (state.sending || state.pendingNew || !online() || (!text.trim() && !state.composerFiles.length)) return;
+    var tab = activeTab();
+    var files = state.composerFiles.map(function (f) { return { file: f }; });
+    if (tab && shouldQueue(tab)) {
+      input.value = '';
+      state.composerFiles = [];
+      renderComposerFiles();
+      autosize();
+      queueMessage(state.active, text, files);
+      return;
+    }
+    input.value = '';
+    state.composerFiles = [];
+    renderComposerFiles();
+    autosize();
+    if (!tab) { startNewChat(text, files); return; }
+    sendMessage(state.active, text, files);
+  }
+
+  // -------------------------------------------------------------- scroll
+  function isNearBottom() {
+    var box = $('chat-scroll');
+    return box.scrollTop + box.clientHeight >= box.scrollHeight - 80;
+  }
+  function scrollToBottom(force) {
+    var box = $('chat-scroll');
+    if (force || state.pinned) box.scrollTop = box.scrollHeight;
+    $('jump').hidden = true;
+  }
+
+  function openMediaFolder() { api.openMedia().then(function (err) { if (err) toast(err, true); }); }
+
+  function reloadExtension() {
+    confirmDialog('Reload the extension?', [
+      'The LLM2Shell extension reloads in your browser and refreshes its Gemini, ChatGPT and Claude tabs, so they run the latest version. A message you were typing in one of those tabs is lost, and Agentic mode turns off in those tabs.'
+    ], 'Reload', 'Cancel').then(function (yes) {
+      if (!yes) return;
+      api.send({ type: 'extension.reload', reqId: randomId('xr_') }).then(function (ok) {
+        toast(ok ? 'Reloading the extension…' : 'The bridge is not connected.', !ok);
+      });
+    });
+  }
+
+  // A bridge turned on here starts again with the app next time, in the same
+  // mode, until it is turned off here.
+  function startBridge(agentic, quiet) {
+    store.set('llm2shell.bridgeAuto', agentic ? 'agentic' : 'on');
+    state.bridgeStarting = true;
+    renderStatus();
+    api.startBridge(agentic).then(function (reply) {
+      if (!reply.ok) {
+        state.bridgeStarting = false;
+        renderStatus();
+        if (!quiet) toast(reply.message, true);
+        return;
+      }
+      state.bridgeOwned = true;
+      if (!quiet) toast('Starting the bridge' + (agentic ? ' with Agentic mode allowed' : '') + '…');
+      setTimeout(function () {
+        if (!state.bridgeStarting || online()) return;
+        state.bridgeStarting = false;
+        renderStatus();
+      }, 15000);
+    });
+  }
+
+  function toggleBridge() {
+    var st = state.status.state;
+    if (st !== 'online') {
+      if (state.bridgeStarting) return;
+      // Same mode as last time; Agentic only if it was chosen (and confirmed) before.
+      startBridge(store.get('llm2shell.bridgeAuto') === 'agentic');
+      return;
+    }
+    if (!state.bridgeOwned) {
+      toast('This bridge was started outside the app (npm start). Stop it where it runs.', true);
+      return;
+    }
+    confirmDialog('Turn the bridge off?', [
+      'Commands running now stop, and your browser tabs disconnect from LLM2Shell until you turn it on again. It will not start with the app until you turn it back on.'
+    ], 'Turn off', 'Cancel').then(function (yes) {
+      if (!yes) return;
+      store.set('llm2shell.bridgeAuto', 'off');
+      api.stopBridge().then(function (reply) {
+        if (!reply.ok) { toast(reply.message, true); return; }
+        state.bridgeOwned = false;
+        toast('The bridge is off.');
+        renderStatus();
+      });
+    });
+  }
+
+  function copyToken() {
+    api.copyToken().then(function (reply) {
+      if (!reply.ok) toast(reply.message, true);
+      else toast('Token copied. Click LLM2Shell in your browser’s toolbar and paste it.');
+    });
+  }
+
+  // Start the bridge with the app if it was on when the app last closed.
+  function autoStartBridge(status) {
+    if (state.autoStartChecked || status.state === 'connecting') return;
+    state.autoStartChecked = true;
+    var auto = store.get('llm2shell.bridgeAuto');
+    if (status.state === 'online' || (auto !== 'on' && auto !== 'agentic')) return;
+    startBridge(auto === 'agentic', true);
+  }
+
+  // --------------------------------------------------------------- wiring
+  function onStatus(status) {
+    var was = state.status.state;
+    state.status = status;
+    if (status.hello) state.hello = status.hello;
+    if (status.state === 'online') state.bridgeStarting = false;
+    if (status.state !== was && api.bridgeInfo) {
+      api.bridgeInfo().then(function (info) {
+        if (Boolean(info && info.owned) !== state.bridgeOwned) { state.bridgeOwned = Boolean(info && info.owned); renderStatus(); }
+      });
+    }
+    autoStartBridge(status);
+    if (status.state === 'online' && status.hello && status.hello.tabs) { setTabs(status.hello.tabs); return; }
+    if (status.state !== 'online') state.tabs.forEach(function (t) { t.busy = false; });
+    renderAll();
+  }
+
+  function onEvent(msg) {
+    var waiter = msg.reqId && bridgeWaiters.get(msg.reqId);
+    if (waiter) { bridgeWaiters.delete(msg.reqId); waiter(msg); return; }
+    switch (msg.type) {
+      case 'tabs': setTabs(msg.tabs); break;
+      case 'chat.update': applyChatUpdate(msg); break;
+      case 'term': applyTerm(msg); break;
+      case 'chat.media': applyChatMedia(msg); break;
+      case 'notice': applyNotice(msg); break;
+      case 'error': if (msg.message) toast(msg.message, true); break;
+      default: break;
+    }
+  }
+
+  function bind() {
+    $('composer').addEventListener('submit', function (e) {
+      e.preventDefault();
+      // Stop only from a click on the button, never from Enter.
+      if (state.buttonMode === 'stop') {
+        if (e.submitter === $('btn-send')) stopGemini();
+        return;
+      }
+      send();
+    });
+    $('input').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    });
+    $('input').addEventListener('input', autosize);
+    // Paste images (screenshots, copied pictures) straight into the message.
+    $('input').addEventListener('paste', function (e) {
+      var files = e.clipboardData && e.clipboardData.files;
+      if (files && files.length) { e.preventDefault(); addFiles(files); }
+    });
+    $('btn-attach').onclick = function () { $('file-picker').click(); };
+    $('file-picker').onchange = function () { addFiles(this.files); this.value = ''; };
+    $('btn-model').onclick = function (e) { e.stopPropagation(); openModelMenu(); };
+    document.addEventListener('click', function (e) {
+      var menu = $('model-menu');
+      if (!menu.hidden && !e.target.closest('#model')) menu.hidden = true;
+    });
+    document.querySelectorAll('.mode').forEach(function (chip) { chip.onclick = function () { setMode(chip.dataset.mode); }; });
+
+    $('btn-new').onclick = function () { selectSession(null); };
+    $('btn-folder').onclick = pickWorkspace;
+    document.querySelectorAll('.site-opt').forEach(function (b) { b.onclick = function () { setNewSite(b.dataset.site); }; });
+    $('btn-workspace').onclick = pickWorkspace;
+    $('btn-workspace-clear').onclick = function () {
+      state.newWorkspace = '';
+      store.set('llm2shell.workspace', '');
+      renderAll();
+    };
+    $('btn-terminal').onclick = function () { setDrawer(!(state.drawer && state.panel === 'terminal'), 'terminal'); };
+    $('btn-media').onclick = function () { setDrawer(!(state.drawer && state.panel === 'media'), 'media'); };
+    $('btn-toggle-terminal').onclick = function () { setDrawer(!state.drawer); };
+    $('btn-close-drawer').onclick = function () { setDrawer(false); };
+    $('btn-open-tab').onclick = function () { tabRequest('focus'); };
+    document.querySelectorAll('.seg-btn').forEach(function (b) { b.onclick = function () { setDrawer(true, b.dataset.panel); }; });
+
+    var main = $('main');
+    var depth = 0;
+    main.addEventListener('dragenter', function (e) {
+      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') !== -1) { depth++; main.classList.add('dragging'); }
+    });
+    main.addEventListener('dragleave', function () { depth = Math.max(0, depth - 1); if (!depth) main.classList.remove('dragging'); });
+    main.addEventListener('dragover', function (e) { e.preventDefault(); });
+    main.addEventListener('drop', function (e) {
+      e.preventDefault();
+      depth = 0;
+      main.classList.remove('dragging');
+      addFiles(e.dataTransfer.files);
+    });
+
+    document.addEventListener('click', function (e) {
+      var link = e.target.closest('a[data-external]');
+      if (link) { e.preventDefault(); api.openExternal(link.getAttribute('href')); return; }
+      var action = e.target.closest('.code-actions button');
+      if (!action) return;
+      var code = action.closest('.code').querySelector('pre code').textContent;
+      if (action.dataset.action === 'copy') {
+        navigator.clipboard.writeText(code).then(function () { action.textContent = 'Copied'; setTimeout(function () { action.textContent = 'Copy'; }, 1200); });
+      } else if (action.dataset.action === 'run') {
+        runInTerminal(code);
+      }
+    });
+
+    // Right-click an image from Gemini or a tool: copy, save, open, show in folder.
+    document.addEventListener('contextmenu', function (e) {
+      var img = e.target.closest && e.target.closest('img[data-path]');
+      if (!img || !api.imageMenu) return;
+      e.preventDefault();
+      api.imageMenu(img.dataset.path);
+    });
+
+    $('chat-scroll').addEventListener('scroll', function () {
+      state.pinned = isNearBottom();
+      $('jump').hidden = state.pinned;
+    });
+    $('jump').onclick = function () { state.pinned = true; scrollToBottom(true); };
+
+    $('term-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var input = $('term-input');
+      var command = input.value;
+      input.value = '';
+      runInTerminal(command);
+    });
+    $('term-input').addEventListener('keydown', function (e) {
+      var s = activeSession();
+      if (!s || !s.termHistory.length) return;
+      if (e.key === 'ArrowUp') { s.termIndex = Math.max(0, s.termIndex - 1); this.value = s.termHistory[s.termIndex] || ''; e.preventDefault(); }
+      if (e.key === 'ArrowDown') { s.termIndex = Math.min(s.termHistory.length, s.termIndex + 1); this.value = s.termHistory[s.termIndex] || ''; e.preventDefault(); }
+    });
+
+    var grip = $('drawer-resize');
+    var saved = Number(store.get('llm2shell.drawerWidth'));
+    if (saved) document.documentElement.style.setProperty('--drawer-w', saved + 'px');
+    grip.addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      grip.classList.add('dragging');
+      function move(ev) {
+        var width = Math.max(320, Math.min(window.innerWidth - 640, window.innerWidth - ev.clientX));
+        document.documentElement.style.setProperty('--drawer-w', width + 'px');
+        store.set('llm2shell.drawerWidth', String(Math.round(width)));
+      }
+      function up() { grip.classList.remove('dragging'); document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); }
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (!e.ctrlKey || e.altKey) return;
+      if (/^[1-9]$/.test(e.key)) {
+        var key = state.order[Number(e.key) - 1];
+        if (key) { e.preventDefault(); selectSession(key); }
+      } else if (e.key === '`') {
+        e.preventDefault();
+        setDrawer(!(state.drawer && state.panel === 'terminal'), 'terminal');
+        if (state.drawer) $('term-input').focus();
+      } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault(); selectSession(null);
+      } else if (e.key.toLowerCase() === 'o') {
+        e.preventDefault(); pickWorkspace();
+      } else if (e.key.toLowerCase() === 'l') {
+        e.preventDefault(); $('input').focus();
+      }
+    });
+    document.addEventListener('visibilitychange', function () {
+      var s = activeSession();
+      if (!document.hidden && s) { s.unread = 0; renderSidebar(); }
+    });
+  }
+
+  function start() {
+    bind();
+    renderAll();
+    // A live status event wins over the answer to the startup query, which
+    // can arrive later and be older.
+    var live = false;
+    api.onStatus(function (status) { live = true; onStatus(status); });
+    api.onEvent(onEvent);
+    if (api.onBridgeExit) {
+      api.onBridgeExit(function (info) {
+        state.bridgeOwned = false;
+        state.bridgeStarting = false;
+        renderStatus();
+        if (!info.stopped && info.code !== 0 && info.code != null) toast('The bridge this app started stopped (exit ' + info.code + '). Log: ' + info.log, true);
+      });
+    }
+    api.status().then(function (status) { if (!live) onStatus(status); });
+  }
+
+  start();
+})();

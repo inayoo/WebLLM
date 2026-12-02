@@ -157,6 +157,20 @@
   background: #333a45;
 }
 
+#awt-panel [data-awt="autosend"][aria-pressed="true"],
+#awt-panel [data-awt="autorun"][aria-pressed="true"],
+#awt-panel [data-awt="folderwrites"][aria-pressed="true"] {
+  background: #294238;
+  color: #bdedd2;
+  border-color: #5eaa80;
+}
+
+#awt-panel [data-awt="autorunany"][aria-pressed="true"] {
+  background: #4a2323;
+  color: #ffd2d2;
+  border-color: #d96060;
+}
+
 #awt-panel .awt-icon {
   padding: 3px 7px;
 }

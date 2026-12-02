@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { findUnterminatedQuote, formatQuoteWarning } = require('./quoteGuard');
+const getAutoCommand = require('../../browser/content/autoCommands');
 
 /**
  * commandExecutor
@@ -38,9 +39,16 @@ class CommandExecutor extends EventEmitter {
    * @param {(data:string, stream:'stdout'|'stderr')=>void} [opts.onData]
    * @returns {Promise<{exitCode:number,stdout:string,stderr:string,timedOut:boolean}>}
    */
-  run({ command, cwd, timeout = 60000, onData } = {}) {
+  run({ command, cwd, timeout = 60000, onData, automatic = false } = {}) {
     return new Promise((resolve) => {
       const isWin = process.platform === 'win32';
+      const approved = automatic && !isWin && getAutoCommand(command);
+      if (automatic && !approved) {
+        const msg = 'This command requires Run. Auto-run accepts only approved read-only commands on macOS or Linux.';
+        if (onData) onData(msg + '\n', 'stderr');
+        resolve({ exitCode: -1, stdout: '', stderr: msg, timedOut: false });
+        return;
+      }
 
       // Refuse a command whose quotes never close. This is what a code block
       // looks like when it was captured mid-stream: running it only produces
@@ -63,7 +71,12 @@ class CommandExecutor extends EventEmitter {
       let tmpFile = null;
 
       try {
-        if (isWin) {
+        if (approved) {
+          child = cp.spawn(approved[0], approved[1], {
+            ...spawnOpts,
+            env: { LANG: process.env.LANG || 'C', TZ: process.env.TZ }
+          });
+        } else if (isWin) {
           // PowerShell: use a temp .ps1 for reliable multi-line execution.
           // The BOM matters: without it PowerShell 5.1 decodes the file with the
           // ANSI code page, so non-ASCII characters (Chinese paths, comments)

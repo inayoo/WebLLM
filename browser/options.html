@@ -35,7 +35,7 @@
       cursor: pointer;
     }
     button:hover { background: #2f6fe0; }
-    #status { margin-top: 12px; font-size: 13px; color: #9aa3b2; }
+    #status, #folder-status { margin-top: 12px; font-size: 13px; color: #9aa3b2; }
     code { background: #2c313a; padding: 1px 5px; border-radius: 4px; }
     .hint { color: #9aa3b2; font-size: 12px; line-height: 1.5; margin-top: 22px; }
   </style>
@@ -57,6 +57,17 @@
     paste it above. The bridge only listens on <code>127.0.0.1</code> and only accepts
     extension origins.
   </p>
+
+  <section aria-labelledby="folder-heading">
+    <h2 id="folder-heading">Folder writes</h2>
+    <label for="folder-path">Absolute path to an existing local folder</label>
+    <input id="folder-path" autocomplete="off" spellcheck="false" />
+    <button type="button" id="folder-use">Use folder</button>
+    <button type="button" id="folder-clear">Clear folder</button>
+    <p id="folder-status" role="status"></p>
+    <p class="hint">Enable Folder writes in a Gemini chat to apply text file requests.
+      The folder selection lasts until the local bridge stops.</p>
+  </section>
 
   <script src="options.js"></script>
 </body>

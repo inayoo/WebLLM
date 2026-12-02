@@ -1,46 +1,171 @@
-# LLM2Shell — AI Web Terminal Bridge (Browser Edition)
+# WebLLM
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.2-green.svg)](VERSION)
-[![Tests](https://img.shields.io/badge/tests-128%20passing-brightgreen.svg)](docs/TEST_REPORT.md)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%20PowerShell-lightgrey.svg)](#quick-start-windows-11)
+[![Tests](https://img.shields.io/badge/tests-282%20passing-brightgreen.svg)](#tests)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20%7C%20PowerShell-lightgrey.svg)](#how-to-use)
 
-> **Human-in-the-Loop AI Terminal Workspace.**
-> Chat with ChatGPT / Gemini in your normal browser, click **Run** on a shell command, watch it execute locally, then send the output straight back into the chat.
+> **Let ChatGPT, Gemini or Claude run commands on your computer, from the chat
+> you already use in your browser.**
 
-This is the **browser-based** implementation of task **AWT-001**, per the revised direction:
-**no standalone desktop app — a browser extension plus a local Bridge service.**
+WebLLM adds **Run** buttons to the shell commands an AI writes, runs them in a
+local terminal, and sends the output back into the chat. In **Agentic** mode the
+AI works on its own: every command it writes runs, and its result goes back
+automatically, until you switch back to Chat. A desktop app puts all your AI chats,
+their terminals and their files in one window.
 
-Target: **Windows 11 + PowerShell**, **ChatGPT** and **Gemini**.
+WebLLM is a fork of [LLM2Shell](https://github.com/lose-yourcode/llm2shell). It
+adds Claude (claude.ai) and ChatGPT support next to Gemini, the desktop app, a
+bridge switch and token popup, and fixes for background tabs.
+
+It uses **your own browser session**: you stay signed in to the AI sites as
+usual, and nothing is sent anywhere except the chat you are in.
+
+---
+
+## How to use
+
+### What you need
+
+- **Windows 11** with PowerShell (macOS and Linux work for the bridge, with
+  fewer tools).
+- **Node.js 18 or newer** ([nodejs.org](https://nodejs.org)).
+- A Chromium browser: **Chrome, Edge, Opera / Opera GX or Brave**.
+- An account on at least one of **ChatGPT**, **Gemini** or **Claude**.
+
+### 1. Install
+
+```powershell
+git clone https://github.com/inayoo/WebLLM.git
+cd WebLLM
+npm.cmd install
+```
+
+(`npm.cmd` because Windows PowerShell may block `npm.ps1`; `npm` works in other shells.)
+
+### 2. Turn the bridge on
+
+The **bridge** is a small local program that runs the commands. It listens on
+`127.0.0.1` only and accepts only clients that know its token.
+
+**Option A: the desktop app (easiest).**
+
+```powershell
+npm.cmd run desktop
+```
+
+Click the switch next to **Bridge is off** at the bottom left. The light turns
+green when it is running. From then on the bridge starts with the app, until
+you switch it off. To allow Agentic mode, use **Start with Agentic** on the
+empty screen, or turn on Agentic in a chat and accept the restart.
+
+**Option B: a terminal.**
+
+```powershell
+npm.cmd start
+```
+
+Or `npm.cmd run start:agentic` to allow Agentic mode. Keep the window open. It
+prints the token.
+
+### 3. Load the browser extension
+
+1. Open `chrome://extensions` (Edge: `edge://extensions`, Opera: `opera://extensions`).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and choose the **`browser`** folder of this repository.
+4. Pin **LLM2Shell** to the toolbar (from the extensions menu) and click it.
+5. Paste the bridge token into the field. Pasting connects at once.
+   - **Desktop app:** click the **key** button next to the bridge status to
+     copy the token.
+   - **Terminal:** copy the token the bridge printed. It is also in
+     `bridge\.token`.
+
+The popup shows **Connected to the bridge**. You only do this once; the
+extension remembers the token. If the popup says **Token rejected** or **Bridge
+not running**, it tells you what to do.
+
+### 4. Chat and run commands
+
+1. Open [chatgpt.com](https://chatgpt.com), [gemini.google.com](https://gemini.google.com)
+   or [claude.ai](https://claude.ai) and sign in as usual. A floating
+   **LLM2Shell** panel appears at the bottom right.
+2. Click **Prompt** in the panel and send it. It tells the AI how to format
+   commands so WebLLM can find them.
+3. Ask for something, for example: *"Give me a PowerShell command that lists the
+   5 largest files in my Downloads folder."*
+4. Each shell code block in the reply gets **Run**, **Run All** and **Copy**.
+   Click **Run**: the output streams into the panel.
+5. Click **Send Output** to put the result in the message box, then send it.
+   **Send All** sends every result in the panel.
+
+You can also type a command in the panel's `$` box and press Enter.
+
+### 5. Agentic mode (the AI works on its own)
+
+In Agentic mode, every shell block the AI writes **runs without asking**, and its
+result goes back to the AI as an attached file, so it keeps going until the
+task is done.
+
+- **In the desktop app:** pick **Agentic** under the message box (it asks once
+  to confirm), then type the task. For a new chat, choose the site (Gemini,
+  ChatGPT or Claude) above the greeting; WebLLM opens the tab, briefs the AI,
+  waits for "Ready." and sends your message.
+- **In the browser panel:** turn on **Agentic**, click **Prompt**, send it, then
+  give the task.
+
+It needs a bridge started with Agentic allowed (see step 2). It stays on until
+you switch back to **Chat**, change chats or reload, and it keeps working while
+the AI tab is in the background.
+
+> **Be careful.** Commands run with your permissions and can change or delete
+> files, install software or send data online. Text the AI reads on web pages
+> or in files can steer what it writes. Use Agentic mode in a chat you are
+> watching, ideally in a workspace folder (**Open folder** in the desktop app).
+
+### 6. The desktop app
+
+`npm.cmd run desktop` opens one window for all your AI tabs:
+
+- **Chats** in the sidebar, one per AI tab, with the site's logo. `Ctrl+1`…`Ctrl+9` switch.
+- **Send messages and files** to any chat, and watch replies stream in.
+- **Stop** an answer, or **Queue** a message that goes in with the next step.
+- **Open folder** gives a chat its own workspace folder; its terminal and
+  Agentic commands run there.
+- **Terminal** and **Media** side panels show each chat's commands and the
+  screenshots and files it produced.
+- **Models**: Gemini's model is picked in the app; for ChatGPT and Claude the
+  app shows the current model, which you change in the browser tab.
+
+All features are described in [Desktop app](#desktop-app) below.
+
+### Updating
+
+```powershell
+git pull
+npm.cmd install
+```
+
+Then click the **reload** button next to the bridge status in the desktop app
+(or reload the extension on the extensions page) so your AI tabs run the new
+version.
+
+---
+
+## Reference
 
 | Document | Purpose |
 |---|---|
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history, newest first |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, tests, commit conventions |
 | [`SECURITY.md`](SECURITY.md) | Threat model and how to report a vulnerability |
-| [`VERSION`](VERSION) | Authoritative version string |
 | [`LICENSE`](LICENSE) | GNU GPL v3.0 |
 | [`docs/`](docs/) | Architecture, SSH notes, test report, known issues, LLM prompt |
-
----
-
-## Why browser instead of an Electron app
-
-| | Electron app | This browser edition |
-|---|---|---|
-| Login | Must log in *inside* an embedded webview; Google often blocks that. | Uses **your normal browser session** — already logged in. |
-| Install | Build/sign an installer. | Load an unpacked extension once. |
-| Weight | 0.5–1 GB RAM. | Extension + a small Node process. |
-| AI sites | Embedded Chromium. | Native Chrome/Edge tab. |
-
-The trade-off is documented in [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md).
 
 ---
 
 ## Architecture
 
 ```
-ChatGPT / Gemini tab  (your normal Chrome/Edge session)
+ChatGPT / Gemini / Claude tab  (your normal Chrome/Edge session)
   └─ content script (browser/content/adapter.js)
         • detects shell code blocks → Run / Run All / Copy / Select Terminal
         • floating panel: live output, manual command input, Send Output
@@ -58,48 +183,123 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
-## Quick start (Windows 11)
+## Browser panel in detail
 
-### 1. Start the Bridge
+The floating panel in each AI tab works without the desktop app.
 
-```powershell
-npm install
-npm start
+- Drag the **top-left grip** to resize the panel; click **– / +** (or
+  double-click the title) to collapse and restore it.
+- **New Chat** opens a fresh conversation with the AI in a new tab, for when
+  the thread has grown long. **Clear** empties the panel and its history.
+- Each code block gets **Run / Run All / Copy / Select Terminal**.
+- If you switch modes, click **Prompt** again and send the prompt for the new mode.
+
+**Auto-send output** is off by default. Turn it on to send the
+result of a code block you run from Gemini. The result is attached as a
+Markdown file (`llm2shell-result-1.md`, `-2.md`, …) with a one-line note, and
+sent once Gemini finishes the upload. The file holds a `### LLM2Shell result`
+heading, the status and exit code, the command, and its output and stderr in
+fenced blocks, redacted for common secret patterns and capped at 100,000
+characters (20,000 for stderr). It never includes the session id or working
+directory. If Gemini does not show the attachment within a few seconds, the
+same report is pasted as text instead (capped at 10,000 and 4,000 characters).
+If Gemini already has a draft or attachment, the result stays in the panel.
+
+**Auto-run read-only** is a separate option for local macOS and Linux sessions.
+It checks the first Bash or shell block in each new Gemini reply, up to five
+commands per activation. Eligible commands are pwd, date, uname, ls with
+optional short flags from a, A, h, and l, and literal-text echo and printf
+forms. Use **Run** for other commands.
+Both toggles reset when you switch chats or reload the page.
+
+**Agentic** mode turns Gemini into a local agent. It runs the first `bash`,
+`sh`, `zsh`, `shell`, `powershell`, `pwsh` or `cmd` block in each new Gemini
+reply with no click, no allowlist and no command limit. It works with local and
+SSH sessions, follows `cd` like a manual Run, and turns on **Auto-send output**
+as well, so each result goes back to Gemini and the loop runs hands-off.
+Click **Prompt** and send it first: it tells Gemini it is acting as an agent
+on your computer, which OS and shell it has, which tools it has, how results
+come back, and what it must ask you about before doing. It is off unless you
+start the bridge with:
+
+```bash
+npm run start:agentic
 ```
 
-It prints:
+(or `node bridge/server.js --agentic`, or `AWT_AGENTIC=1`; the older
+`start:any`, `--allow-any-command` and `AWT_ALLOW_ANY_COMMAND=1` still work).
+A normal `npm start` bridge refuses these requests, even if the extension asks.
+Turning it on in a chat asks for confirmation, and it stays on until you turn
+it off, switch chats, reload, or the bridge disconnects. Anything Gemini writes runs
+with your user's permissions, and text Gemini reads from web pages or files
+can steer what it writes, so use it only in a chat you are watching.
 
-```
-  Listening : ws://127.0.0.1:8765
-  Token     : 3f9c...   (copy this)
-```
+**Gemini in the background.** Agentic mode, Auto-send and the desktop app
+keep working while the Gemini tab is in the background or the browser is
+minimized or covered. Browsers slow down a hidden tab's timers (to once a
+minute after a few minutes), which slows both LLM2Shell and Gemini's own
+upload. So a hidden Gemini tab with work to do asks the extension's service
+worker to wake it about four times a second; each wake-up runs LLM2Shell's
+waits and Gemini's own timers that are due (`content/pageMain.js`), and
+the tab is kept from being discarded until it is idle. Attaching a result
+waits up to two minutes for Gemini's preview in a hidden tab. If your
+browser has its own tab sleeping feature (Opera's tab snoozing, Edge's
+sleeping tabs), exclude `gemini.google.com` from it, because a sleeping tab
+runs no code at all.
 
-Keep this window open.
+A new chat keeps Agentic mode and Auto-send when Gemini moves it from `/app`
+to its own address after the first message; switching to another chat turns
+them off.
 
-### 2. Load the extension
+### Agent tools
 
-1. Open `chrome://extensions` (or `edge://extensions`).
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select the **`browser/`** folder.
-4. Open the extension's **Options** page, paste the **Token**, click **Save & Connect**.
-5. The dot in the floating panel turns green when connected.
+A command whose first word is `llm2shell` is handled by the bridge itself
+instead of the shell. Gemini writes it in the same code block as any command,
+and any file it produces is attached to the chat next to the `.md` report
+(pasted one at a time; a file Gemini refuses is named in the note). The tools
+run on the computer with the browser, also in an SSH session. They work with a
+manual **Run** too, but files reach Gemini only through **Auto-send output**.
 
-### 3. Use it
+| Command | What it does |
+|---|---|
+| `llm2shell windows` | Lists open application windows (process, pid, title). |
+| `llm2shell screenshot` | Captures the whole screen as a PNG. |
+| `llm2shell screenshot <app or title>` | Captures one window, matched by process name, then title, e.g. `llm2shell screenshot notepad`. |
+| `llm2shell attach <path> [<path> …]` | Attaches files (images, PDFs, Office files, code). Up to 10 files, 20 MB each, 30 MB in total. |
+| `llm2shell show <path> [<path> …]` | Shows files to you in the [desktop app](#desktop-app) as a message from Gemini (images, code with a preview, other files with Open). Gemini only gets a confirmation. |
+| `llm2shell mcp` | Lists the configured MCP servers and their tools. |
+| `llm2shell mcp <server>` | Shows each tool's description and input schema. |
+| `llm2shell mcp <server> <tool> {"arg":"value"}` | Calls a tool with a JSON object (bare or in single quotes). Images and files it returns are attached. |
 
-1. Open <https://chatgpt.com> or <https://gemini.google.com> and log in normally.
-2. Click **Prompt** once per conversation — the formatting prompt is placed in the input box;
-   send it so the model tags every command block correctly. (Skip it and detection falls back to
-   heuristics; see [`docs/LLM_PROMPT.md`](docs/LLM_PROMPT.md).)
-3. Ask: *"Give me a PowerShell command to list the 5 largest files in my Downloads folder."*
-4. The code block now has **Run / Run All / Copy / Select Terminal**.
-5. Click **Run** → output streams into the floating panel (bottom-right).
-6. Click **Send Output** → the last result is placed in the AI input box. **Send All** sends every
-   result currently in the panel. Review and send.
-7. You can also type a command directly in the panel's `$` input and press Enter.
-8. Drag the **top-left grip** to resize the panel; click **– / +** (or double-click the title)
-   to collapse and restore it.
-9. **New Chat** opens a fresh conversation with the AI in a new tab, for when the thread has grown
-   long. **Clear** empties the panel and its history.
+**Screenshots.** On Windows a window is captured with `PrintWindow`, so it can
+be behind other windows. A minimized window is shown without focus, captured
+and minimized again. Apps that draw only to the screen (some games, protected
+video) fall back to their area of the screen. macOS uses `screencapture` and
+needs the Screen Recording permission for the app running the bridge (not yet
+tested on macOS). Linux is not supported yet.
+
+**MCP servers.** List them in `bridge/mcp.json` (git-ignored, because entries
+can hold API keys) in the same `mcpServers` format as Claude Desktop. Copy
+[`bridge/mcp.example.json`](bridge/mcp.example.json) to start. stdio servers
+(`command`, `args`, `env`, `cwd`) start on first use and stop with the bridge;
+remote servers use `url` and optional `headers` (Streamable HTTP, no OAuth).
+Add `"disabled": true` to skip one. The file is read on each use, so edits
+apply without a restart. Set `AWT_MCP_CONFIG` to use another file.
+
+**Media folder.** Every file a tool produces (screenshots, attached files, MCP
+images, files shown with `show`) is also saved to `%TEMP%\LLM2Shell\media\<date>\`
+(`$TMPDIR/LLM2Shell/media` on macOS and Linux) for the desktop app. Day folders
+older than a week are deleted when the bridge starts. Set `AWT_MEDIA_DIR` to
+use another folder.
+
+**Folder writes** applies Gemini text-file requests to a local directory.
+In the LLM2Shell extension options, enter an existing absolute path and choose
+**Use folder**. Turn on **Folder writes** in Gemini, click **Prompt**, and send
+the format to Gemini before asking it to create a file. Use a relative path.
+Parent folders must exist, and replacing an existing text file requires an
+explicit replace request. Each activation handles up to five requests.
+Use **Clear folder** in options to revoke the selection. A local bridge restart
+clears it too. The bridge requires /usr/bin/python3 on macOS or Linux.
 
 **The panel is a transcript.** Each command keeps its own header line (`$ <command>`, blue, with a
 left bar) and its output stays underneath, so a session of ten commands never loses track of which
@@ -117,16 +317,130 @@ box. The choice is remembered across reloads.
 
 ---
 
+## Desktop app
+
+`desktop/` is a Windows app (Electron) that puts all your Gemini, ChatGPT and
+Claude tabs in one window. The browser panel keeps working as before; the app is a
+second view of the same tabs. Everything below works the same on both sites
+unless it says otherwise; the app names the right AI in each chat.
+
+```powershell
+npm.cmd run desktop
+```
+
+(`npm.cmd` because Windows PowerShell may block `npm.ps1`.) The app reads
+`bridge/.token` itself, so there is nothing to paste, and connects to the bridge
+as soon as it runs.
+
+- **Bridge switch.** The switch in the bridge status card at the bottom left
+  turns the bridge on and off; its light is green when connected and amber
+  while starting. While the bridge is off, the empty screen also offers
+  **Start bridge** and **Start with Agentic** (the second asks first). A bridge
+  turned on here logs to `%APPDATA%\LLM2Shell\bridge.log`, stops when the app
+  closes, and starts again, in the same mode, the next time the app opens,
+  until you turn it off with the switch (which asks first, since running
+  commands stop). The app cannot turn off a bridge you started yourself with
+  `npm start`; it says so. Turning on Agentic in a chat while the app's bridge
+  does not allow it offers to restart that bridge with Agentic allowed.
+- **Token for the extension.** The key button in the status card copies the
+  bridge token to the clipboard (the window never shows it). Paste it into
+  the popup of the LLM2Shell button in your browser's toolbar.
+
+- **Chats.** Each Gemini, ChatGPT or Claude tab (claude.ai) with the extension (in any browser you
+  loaded it in) is a chat in the sidebar, marked with its site's icon, with a
+  spinner while the AI answers, an amber
+  dot in Agentic mode, and a blue dot for an unread reply. `Ctrl+1`…`Ctrl+9`
+  switch chats. A Windows notification appears when a reply finishes in a chat
+  you are not looking at.
+- **New chat.** **New chat** (`Ctrl+N`) shows an empty screen with a
+  **Gemini / ChatGPT / Claude** switch above the greeting (your last choice is
+  remembered). Your first message opens a tab on that site, switches it to the
+  model you picked, and, in **Agentic** mode, turns Agentic on, sends the agent
+  briefing, waits for the AI's "Ready.", and then sends your message. In **Chat** mode it
+  just sends the message.
+- **Messages.** Press Enter to send; Gemini's reply streams in as it is
+  written. Add files with **+**, by dropping them on the window, or by pasting
+  an image, which shows as a thumbnail (up to 10 files, 30 MB). The briefing
+  and LLM2Shell's result notes are folded into short lines.
+- **Stop.** While Gemini is answering, or a command is running or on its way
+  back, the send button becomes **Stop** (■) as long as the box is empty.
+  Clicking it stops Gemini's answer; a command Gemini was cut off while
+  writing is never run, and a command already running finishes but its result
+  is not sent back. Agentic mode stays on. Enter never stops.
+- **Queue while Gemini works.** Once you type, **Stop** becomes **Queue** (amber). The queued
+  message (and any files) is shown above the box with an × to cancel it, and
+  goes in front of the next result LLM2Shell sends back, so Gemini reads it
+  with that step. If Gemini finishes without running anything else, the queued
+  message is sent on its own once Gemini is idle.
+- **Open folder (workspace).** **Open folder** (`Ctrl+O`) in the sidebar, or the
+  folder chip next to the mode chips, picks a folder as the chat's workspace.
+  The chat gets its own terminal session that starts in that folder, so the
+  terminal, Run buttons, and Agentic commands all run there, and other chats
+  keep their own folder. The Agentic briefing names the folder and tells Gemini
+  to work inside it instead of `~/LLM2Shell/projects`. In a chat that already
+  has the briefing, your next message (sent or queued) starts with a one-line
+  note about the new folder. On the New chat screen the chosen folder is
+  remembered for new chats (× forgets it) and is opened before the briefing.
+- **Models.** The model button lists only the models your Gemini plan can use,
+  read from Gemini's own menu when you open it (a free plan shows Auto only;
+  paid plans also list models such as Hydrogen and Neon). Picking one switches
+  the tab. For **ChatGPT** the app only shows the chat's current model and
+  thinking effort ("GPT-6 · Medium"; on ChatGPT's default model its button
+  names only the effort, shown as "ChatGPT · High"). To change either, use the
+  model menu in the ChatGPT tab in your browser: the app's label follows. A new
+  ChatGPT chat uses the model last picked in ChatGPT. **Claude** works the same
+  way: the label shows the model and effort from Claude's model button ("Opus
+  5.5 · Medium"), and you change them in the Claude tab. Hover or click the
+  label for this hint.
+- **Chat / Agentic.** The two chips under the message box switch the chat's
+  mode. Turning on **Agentic** asks for confirmation the first time, turns it
+  on in the tab, and sends the agent briefing if the chat does not have it yet.
+  If the bridge was started without Agentic mode and the app started it, the
+  app offers to restart it with Agentic allowed.
+- **Gemini's images and live pages.** Images Gemini generates appear inside
+  its reply. Interactive pages (Gemini's live HTML previews) appear as a card
+  with **Preview** (the page running in the app) and **Code**, plus open in
+  browser, show in folder, and full size. The extension copies each image's
+  pixels and reads each page's source from Gemini's code view, switching that
+  preview to Code for a moment, and only while the desktop app is connected.
+  Both are saved to the media folder. Previews run sandboxed: scripts work, but
+  the page cannot reach the app, its files, or LLM2Shell. HTML files shown
+  with `llm2shell show` get the same live preview. ChatGPT's generated images
+  and canvases are not captured yet; its text and code are.
+- **Gemini's files.** Screenshots and files from `llm2shell screenshot`,
+  `attach`, `show` and MCP tools appear under the reply that asked for them,
+  and in **Media**. Click an image to enlarge it; right-click it for **Copy
+  image**, **Save image as…**, **Open**, **Show in folder** and **Copy file
+  path**. These are remembered per chat.
+- **Reload extension.** The button next to the bridge status reloads the
+  extension in every connected browser and refreshes its Gemini, ChatGPT and Claude tabs, for
+  after you update LLM2Shell. Agentic mode turns off in those tabs.
+- **Terminal.** The terminal is a side panel you can hide (`Ctrl+``, the
+  sidebar's **Terminal**, or the panel button at the top right). Each chat has
+  its own, with every command its tab runs as it streams, labelled by who
+  started it. Type a command to run it in that chat's shell, or press **Run**
+  on a shell code block in a reply.
+
+The extension mirrors each Gemini conversation as Markdown through the bridge;
+the app renders it with its own styles and escapes everything, and links open
+in your default browser.
+
+---
+
 ## Prompt button
 
-The panel's **Prompt** button injects a ready-to-send prompt that tells the model to put each
-runnable batch in a fenced block tagged `powershell` / `bash` / `sh`, one batch per block, no `$`
-prompts inside, and never to run anything itself. That makes block detection exact instead of
-heuristic.
+The panel's **Prompt** button inserts rules for the active mode. Manual mode
+asks for one shell-tagged block per step. Read-only Auto-run asks for one
+allowlisted command in one Bash block. Agentic mode briefs Gemini as an
+autonomous local agent: it names your OS and shell (or the SSH host), explains
+that the first block in each reply runs at once and the Markdown result comes
+back automatically, lists the `llm2shell` tools, and sets the working rules and
+the steps that need your go-ahead. Folder writes asks for one JSON object
+in one JSON block. Each prompt uses plain text for clarification and final results.
 
 - Source of the text: [`browser/content/prompt.js`](browser/content/prompt.js) — edit it to
   customise (e.g. a Chinese version), then reload the extension.
-- Same text, with the reasoning and an example exchange:
+- Format reference and an example exchange:
   [`docs/LLM_PROMPT.md`](docs/LLM_PROMPT.md).
 
 
@@ -175,7 +489,7 @@ For reliable detection, tell the AI how to format commands. Ready-to-paste promp
 | No **Run** buttons on a block | The block is not tagged as a shell language and the heuristic skipped it | Click **Prompt** once, or tag the block `powershell` / `bash` / `sh` |
 | No **Run** buttons on **Gemini** specifically | Fixed: Gemini puts the language in a header span, and its `<pre class="code-block-internal">` used to be read as a language tag | Reload the extension, then reload the Gemini tab |
 | A block still has no buttons | The site changed its DOM | Run `LLM2Shell.debug()` in the console (DevTools → Console → context dropdown → the LLM2Shell content script). It lists every `<pre>` with the detected language, whether it passed the shell check, and its text length |
-| The status dot stays red | Bridge not running, or the token does not match | `npm start`, then paste the printed token in **Options → Save & Connect** |
+| The status dot stays red | Bridge not running, or the token does not match | Turn the bridge on (desktop app switch, or `npm start`), then click **LLM2Shell** in the browser toolbar: it says what is wrong, and takes the token (the app's key button copies it) |
 | `Extension context invalidated` when you click Connect / Run | You reloaded the extension (or it auto-reloaded) but the AI tab was left open, so its injected script still points at the dead service worker | **Refresh the ChatGPT / Gemini tab itself** (F5 / Ctrl+R) — this re-injects the current content script. The panel now also prints a Chinese reminder to refresh instead of the raw Chrome error |
 | Edge memory / CPU spikes (e.g. 1 GB+, 30% CPU) after a few SSH commands | The panel's own output `<pre>` lived inside `document.body`, so the page-wide MutationObserver re-scanned it on every streamed chunk and forced a full panel reflow → O(n²) over the session | Fixed: the panel is excluded from the observer/scanner, the observer is debounced to one pass per animation frame, and scroll updates are coalesced. No change to behaviour |
 
@@ -185,7 +499,7 @@ For reliable detection, tell the AI how to format commands. Ready-to-paste promp
 
 | Area | Status |
 |---|---|
-| ChatGPT / Gemini content-script injection | Implemented |
+| ChatGPT / Gemini / Claude content-script injection | Implemented |
 | Shell code-block detection + Run buttons | Implemented (heuristic + language tag) |
 | Local PowerShell execution | Implemented, real-execution tested |
 | stdout / stderr / exit code capture | Implemented, tested |
@@ -212,6 +526,10 @@ For reliable detection, tell the AI how to format commands. Ready-to-paste promp
 - Connections with a normal web-page `Origin` are **rejected**; only extension origins and
   no-origin local clients are allowed.
 - Content scripts never execute anything themselves — they send a request; the Bridge runs it.
+- The desktop app connects with the same token as a `desktop` client. Only
+  desktop clients can send messages to a tab or change its modes, and only the
+  extension can report tabs. Its window is sandboxed and can open only files in
+  the media folder and http(s) links.
 - The model never gets execution power: **you** click Run.
 - Output sent back to AI is redacted for common secret patterns and truncated.
 
@@ -223,15 +541,27 @@ For reliable detection, tell the AI how to format commands. Ready-to-paste promp
 browser/                 Chrome/Edge extension (MV3)
   manifest.json
   background.js          service worker: WebSocket client + routing
-  content/adapter.js     detection, panel, insert (append/replace), messaging
+  content/adapter.js     detection, panel, insert (append/replace), messaging, desktop mirror
+  content/markdown.js    Gemini/ChatGPT/Claude reply HTML -> Markdown for the desktop app
+  content/pageMain.js    page-world helper: keeps hidden tabs working, reads Gemini's live preview source
   content/prompt.js      text injected by the Prompt button (editable)
-  content/chatgpt.js     ChatGPT profile (input selectors)
+  content/chatgpt.js     ChatGPT profile (composer, send/stop, Think switch, mirror)
   content/gemini.js      Gemini profile
+  content/claude.js      Claude (claude.ai) profile: composer, send/stop, model label, mirror
   panel.css              floating panel + run-button styles
-  options.html/js        Bridge URL + token
+  popup.html/js          toolbar popup: bridge status + token field
+  options.html/js        Bridge URL + token, folder writes
 bridge/
-  server.js              local WebSocket Bridge (CLI + createBridgeServer())
+  server.js              local WebSocket Bridge (CLI + createBridgeServer()), desktop relay
+  mcp.example.json       MCP server list template (copy to mcp.json)
+desktop/                 Windows desktop app (Electron)
+  main.js                window, bridge connection, file and notification access
+  bridgeClient.js        desktop client for the bridge (token, reconnect, requests)
+  preload.js             the API the sandboxed page gets
+  renderer/              index.html, styles.css, app.js, markdown.js
 src/
+  bridge/tools/                llm2shell tools: screenshot, attach, show, mcp
+  bridge/mediaStore.js         media folder for tool files
   bridge/commandDetector.js    language classification + heuristics
   bridge/commandExecutor.js    accurate stdout/stderr/exit capture
   bridge/quoteGuard.js         refuses a command with an unterminated quote
@@ -240,9 +570,9 @@ src/
   bridge/sshSession.js         persistent ssh2 connection (connect once, exec per command)
   bridge/sshConfig.js          ~/.ssh/config alias -> host/user/port/key
 scripts/run-tests.js     test launcher (workspace-local temp dir)
-test/                    Vitest suite (128 tests)
+test/                    Vitest suite
 docs/                    architecture, feasibility, test report, known issues, LLM prompt
-electron/ + renderer/    OPTIONAL legacy desktop shell (not the primary path)
+electron/ + renderer/    legacy desktop shell (superseded by desktop/)
 CHANGELOG.md             release history
 CONTRIBUTING.md          how to build, test and submit changes
 SECURITY.md              threat model + disclosure process
@@ -257,6 +587,8 @@ LICENSE                  GNU General Public License v3.0
 | Command | Purpose |
 |---|---|
 | `npm start` | Start the local Bridge |
+| `npm run start:agentic` | Start the Bridge with Agentic mode allowed |
+| `npm run desktop` | Open the desktop app |
 | `npm test` | Run the Vitest suite |
 | `npm run test:watch` | Watch mode |
 | `npm run scan:secrets` | Scan **every commit, every commit message and the working tree** for private data |
@@ -281,32 +613,38 @@ Never put real values in a tracked file, including this one.
 
 ---
 
-## Verification status
+## Tests
 
-- ✅ **128 automated tests pass** (14 files), including **real PowerShell execution**, a
-  **WebSocket end-to-end Bridge test** (hello → run → output → result with exact exit codes),
-  a **jsdom DOM test** for toolbar injection + input refill + panel resize/collapse, and
-  **persistent SSH** tests.
-- ✅ Bridge HTTP health endpoint returns 200; CLI prints a token.
-- ⚠️ **Live ChatGPT/Gemini DOM behaviour** (Run button placement, input refill) is **UNKNOWN**
-  in the build environment — it requires a real browser session. Manual steps are in
-  [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md).
+```powershell
+npm.cmd test
+```
 
-Per the task rules, nothing untested is marked PASS.
+- **282 automated tests pass**, including real PowerShell execution, a WebSocket
+  end-to-end bridge test, the desktop app, the toolbar popup, and each site's
+  adapter against markup captured from ChatGPT, Gemini and Claude.
+- The site adapters were also checked live in Opera GX on chatgpt.com,
+  gemini.google.com and claude.ai: Run buttons, Agentic round trips with the
+  result sent back as a file, and background tabs. The sites change their
+  pages often, so a site update can break an adapter until its selectors are
+  updated (`browser/content/<site>.js`).
 
 ---
 
 ## Legacy desktop shell
 
-`electron/` and `renderer/` contain an optional Electron shell built earlier. It is **not**
-the primary deliverable and its dependencies (`electron`, `node-pty`, `ssh2`, `@xterm/*`) are
-no longer in `package.json`. Keep it for reference; the browser edition is what you run.
+`electron/` and `renderer/` contain an Electron shell built earlier that embedded the chat
+sites. It is superseded by the [desktop app](#desktop-app) in `desktop/`, which works with
+the extension instead, and its other dependencies (`node-pty`, `@xterm/*`) are not in
+`package.json`. Keep it for reference only.
 
 ---
 
 ## License
 
 Copyright (C) 2026 WorkBuddy AI
+
+WebLLM is a modified version of [LLM2Shell](https://github.com/lose-yourcode/llm2shell),
+changed in December 2026. Both are under the same license.
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the **GNU General Public License** as published by the Free Software

@@ -11,12 +11,71 @@
  */
 
 const DEFAULT_URL = 'ws://127.0.0.1:8765';
+const BRIDGE_READY_TIMEOUT_MS = 2500;
 
 let ws = null;
 let connected = false;
+let allowAnyCommand = false;
+let desktops = 0; // desktop apps connected to the bridge
+let tokenRejected = false; // the bridge refused the saved token
 let reconnectTimer = null;
 let outbox = [];
 const pendingTabs = new Map(); // reqId -> tabId
+const connectionWaiters = new Set();
+const folderRequests = new Map();
+// AI tabs (Gemini, ChatGPT) and their state, reported by the content script and shared
+// with the desktop app through the bridge.
+const tabStates = new Map(); // tabId -> state
+let tabsTimer = null;
+// Where the desktop app's New chat opens each AI site.
+const NEW_CHAT_URLS = { gemini: 'https://gemini.google.com/app', chatgpt: 'https://chatgpt.com/', claude: 'https://claude.ai/new' };
+const SITE_NAMES = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
+const AI_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
+
+function browserName() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const brands = ((typeof navigator !== 'undefined' && navigator.userAgentData && navigator.userAgentData.brands) || [])
+    .map((b) => b.brand).join(' ');
+  if (/Opera GX/i.test(brands)) return 'Opera GX';
+  if (/Opera/i.test(brands) || /OPR\//.test(ua)) return 'Opera';
+  if (/Edge/i.test(brands) || /Edg\//.test(ua)) return 'Edge';
+  if (/Brave/i.test(brands)) return 'Brave';
+  return 'Chrome';
+}
+
+// Hidden tabs have their timers throttled (down to once a minute), which
+// stalls Agentic mode and Auto-send while Gemini is behind another window.
+// A tab that is hidden and has work asks for ticks; this worker's timers are
+// not throttled, and a message wakes the tab's content script at once.
+const TICK_MS = 250;
+const tickTabs = new Set();
+let tickTimer = null;
+
+function setTicking(tabId, on) {
+  if (on) tickTabs.add(tabId);
+  else tickTabs.delete(tabId);
+  // Keep the browser's memory saver from discarding a tab mid-task.
+  try { chrome.tabs.update(tabId, { autoDiscardable: !on }, () => void chrome.runtime.lastError); } catch (_) {}
+  if (tickTabs.size && !tickTimer) {
+    tickTimer = setInterval(() => {
+      for (const id of tickTabs) {
+        try { chrome.tabs.sendMessage(id, { type: 'awt:tick' }).catch(() => tickTabs.delete(id)); } catch (_) { tickTabs.delete(id); }
+      }
+      if (!tickTabs.size) { clearInterval(tickTimer); tickTimer = null; }
+    }, TICK_MS);
+  } else if (!tickTabs.size && tickTimer) {
+    clearInterval(tickTimer);
+    tickTimer = null;
+  }
+}
+
+function sendTabs() {
+  clearTimeout(tabsTimer);
+  tabsTimer = setTimeout(() => {
+    tabsTimer = null;
+    send({ type: 'tabs.state', tabs: [...tabStates.values()] }, false);
+  }, 100);
+}
 
 function getConfig() {
   return new Promise((resolve) => {
@@ -40,20 +99,23 @@ async function ensureConnection() {
 }
 
 function connect(cfg) {
+  let socket;
   try {
-    ws = new WebSocket(cfg.url);
+    socket = new WebSocket(cfg.url);
   } catch (_) {
     scheduleReconnect();
     return;
   }
+  ws = socket;
 
-  ws.onopen = () => {
+  socket.onopen = () => {
     try {
-      ws.send(JSON.stringify({ type: 'hello', token: cfg.token }));
+      socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName() }));
     } catch (_) {}
   };
 
-  ws.onmessage = (ev) => {
+  socket.onmessage = (ev) => {
+    if (ws !== socket) return;
     let msg;
     try {
       msg = JSON.parse(ev.data);
@@ -63,15 +125,47 @@ function connect(cfg) {
     handleBridgeMessage(msg);
   };
 
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return;
     connected = false;
+    allowAnyCommand = false;
+    desktops = 0;
+    settleConnectionWaiters();
+    for (const finish of folderRequests.values()) {
+      finish({ ok: false, message: 'The local bridge disconnected.' });
+    }
     broadcastStatus('closed');
     scheduleReconnect();
   };
 
-  ws.onerror = () => {
-    try { ws.close(); } catch (_) {}
+  socket.onerror = () => {
+    try { socket.close(); } catch (_) {}
   };
+}
+
+function settleConnectionWaiters() {
+  for (const finish of connectionWaiters) finish();
+}
+
+function respondWhenBridgeReady(sendResponse) {
+  if (connected) {
+    sendResponse({ connected: true, allowAnyCommand, desktops });
+    return false;
+  }
+
+  // A new MV3 worker can have a cold socket even while the tab's status dot is green.
+  // Wait for authentication here. The tab decides whether to dispatch a command afterward.
+  function finish() {
+    if (!connectionWaiters.delete(finish)) return;
+    clearTimeout(timer);
+    sendResponse({ connected, allowAnyCommand, desktops });
+  }
+  const timer = setTimeout(finish, BRIDGE_READY_TIMEOUT_MS);
+  connectionWaiters.add(finish);
+  ensureConnection().then((started) => {
+    if (!started) finish();
+  }, finish);
+  return true;
 }
 
 function scheduleReconnect() {
@@ -94,14 +188,43 @@ function flushOutbox() {
 function handleBridgeMessage(msg) {
   if (!msg || !msg.type) return;
 
+  if (msg.type === 'folder.result' ||
+      (msg.type === 'error' && typeof msg.reqId === 'string' && msg.reqId.startsWith('folder-'))) {
+    const finish = folderRequests.get(msg.reqId);
+    if (finish) finish(msg);
+    return;
+  }
+  if (msg.type === 'desktops') {
+    desktops = Number(msg.count) || 0;
+    broadcastStatus('desktops');
+    return;
+  }
   if (msg.type === 'hello.ok') {
     connected = true;
+    tokenRejected = false;
+    allowAnyCommand = msg.allowAnyCommand === true;
+    desktops = Number(msg.desktops) || 0;
     flushOutbox();
+    settleConnectionWaiters();
     broadcastStatus('connected');
+    if (tabStates.size) sendTabs();
+    return;
+  }
+  if (msg.type === 'extension.reload') {
+    // Picks up a new version of the extension's files; onInstalled then
+    // refreshes the AI tabs so they run the new content scripts.
+    chrome.runtime.reload();
+    return;
+  }
+  if (msg.type === 'tab.request' || msg.type === 'browser.request') {
+    handleDesktopRequest(msg);
     return;
   }
   if (msg.type === 'auth.error') {
     connected = false;
+    tokenRejected = true;
+    allowAnyCommand = false;
+    settleConnectionWaiters();
     broadcastStatus('auth');
     return;
   }
@@ -129,39 +252,185 @@ function broadcastToTabs(payload) {
 }
 
 function broadcastStatus(reason) {
-  broadcastToTabs({ type: 'awt:status', payload: { connected, reason } });
+  broadcastToTabs({ type: 'awt:status', payload: { connected, allowAnyCommand, desktops, reason } });
 }
 
-function send(msg) {
+function send(msg, queue = true) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     try {
       ws.send(JSON.stringify(msg));
       return true;
     } catch (_) {}
   }
-  outbox.push(msg);
-  ensureConnection();
+  if (queue) {
+    outbox.push(msg);
+    ensureConnection();
+  }
   return false;
 }
 
-chrome.runtime.onInstalled.addListener(() => { ensureConnection(); });
+// A request from the desktop app, relayed by the bridge. Tab focus and new
+// tabs are handled here; everything else goes to the tab's content script.
+function handleDesktopRequest(msg) {
+  const reply = (result) => send({ type: 'relay.reply', relayId: msg.relayId, ...(result || { ok: false }) }, false);
+  const fail = (message) => reply({ ok: false, message });
+  try {
+    if (msg.type === 'browser.request') {
+      if (msg.action !== 'newTab') return fail('Unknown browser request.');
+      const wanted = msg.payload && msg.payload.site;
+      const site = NEW_CHAT_URLS[wanted] ? wanted : 'gemini';
+      chrome.tabs.create({ url: NEW_CHAT_URLS[site], active: true }, (tab) => {
+        if (chrome.runtime.lastError || !tab) return fail('Could not open a ' + SITE_NAMES[site] + ' tab.');
+        reply({ ok: true, tabId: tab.id });
+      });
+      return;
+    }
+    const tabId = msg.tabId;
+    if (!tabStates.has(tabId)) return fail('That chat’s tab is no longer open.');
+    if (msg.action === 'focus') {
+      chrome.tabs.update(tabId, { active: true }, (tab) => {
+        if (chrome.runtime.lastError || !tab) return fail('Could not switch to the tab.');
+        chrome.windows.update(tab.windowId, { focused: true }, () => reply({ ok: true }));
+      });
+      return;
+    }
+    if (msg.action === 'close') {
+      chrome.tabs.remove(tabId, () => reply(chrome.runtime.lastError ? { ok: false, message: 'Could not close the tab.' } : { ok: true }));
+      return;
+    }
+    chrome.tabs.sendMessage(tabId, { type: 'awt:tab.request', action: msg.action, payload: msg.payload || {} }, (resp) => {
+      if (chrome.runtime.lastError) return fail('The browser tab did not answer. Refresh it and try again.');
+      reply(resp);
+    });
+  } catch (error) {
+    fail(error.message);
+  }
+}
+
+function handleFolderRequest(message, sender, reply) {
+  const optionsPage = sender.url === chrome.runtime.getURL('options.html');
+  const aiTab = sender.frameId === 0 && /^https:\/\/(gemini\.google\.com|chatgpt\.com|chat\.openai\.com|claude\.ai)\//.test(sender.url || '');
+  const type = message.type.slice('awt:'.length);
+  let fields;
+  if (type === 'folder.status' && (optionsPage || aiTab)) {
+    fields = { details: optionsPage };
+  } else if (type === 'folder.configure' && optionsPage) {
+    fields = { directory: message.directory };
+  } else if (type === 'folder.write' && aiTab) {
+    fields = { scope: message.scope, request: message.request };
+  } else {
+    return false;
+  }
+
+  const unavailable = { ok: false, message: 'The local bridge is unavailable.' };
+  function request(status) {
+    if (!status.connected) {
+      reply(unavailable);
+      return;
+    }
+    const reqId = 'folder-' + crypto.randomUUID();
+    function finish(message) {
+      if (!folderRequests.delete(reqId)) return;
+      clearTimeout(timer);
+      reply(message);
+    }
+    const timer = setTimeout(() => finish({
+      ok: false, message: 'The local bridge did not acknowledge the folder request.'
+    }), 7000);
+    folderRequests.set(reqId, finish);
+    if (!send({ type, reqId, ...fields }, false)) finish(unavailable);
+  }
+
+  if (type === 'folder.write') request({ connected });
+  else respondWhenBridgeReady(request);
+  return true;
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tickTabs.has(tabId)) setTicking(tabId, false);
+  if (tabStates.delete(tabId)) sendTabs();
+});
+
+chrome.runtime.onInstalled.addListener((details) => {
+  ensureConnection();
+  // After an install or reload, open AI tabs still run the old content
+  // scripts (or none). Refresh them so LLM2Shell works there right away.
+  if (details && (details.reason === 'update' || details.reason === 'install')) {
+    try {
+      chrome.tabs.query({ url: AI_TAB_URLS }, (tabs) => {
+        for (const tab of tabs || []) chrome.tabs.reload(tab.id, () => void chrome.runtime.lastError);
+      });
+    } catch (_) { /* no tabs permission */ }
+  }
+});
 chrome.runtime.onStartup.addListener(() => { ensureConnection(); });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
+  if (message.type.startsWith('awt:folder.')) return handleFolderRequest(message, sender, sendResponse);
 
-  if (message.type === 'awt:run') {
+  if (message.type === 'awt:run' || message.type === 'awt:run.auto' || message.type === 'awt:run.any') {
+    // Automatic runs are never queued: a command replayed after a reconnect
+    // could run long after the chat that produced it moved on.
+    const automatic = message.type !== 'awt:run';
+    if (automatic && !connected) {
+      sendResponse({ ok: false });
+      return false;
+    }
     const reqId = 'r_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     if (sender.tab && sender.tab.id != null) pendingTabs.set(reqId, sender.tab.id);
     const ok = send({
-      type: 'run',
+      type: message.type.slice('awt:'.length),
       reqId,
       command: message.command,
       lang: message.lang,
-      sessionId: message.sessionId
-    });
-    sendResponse({ ok, queued: !ok, reqId });
+      sessionId: message.sessionId,
+      // Lets the desktop app show this run in the tab's terminal.
+      tabId: sender.tab && sender.tab.id != null ? sender.tab.id : undefined
+    }, !automatic);
+    if (automatic && !ok) pendingTabs.delete(reqId);
+    sendResponse({ ok, queued: !automatic && !ok, reqId });
     return true;
+  }
+
+  // Gemini tab state and chat mirror for the desktop app. Never queued:
+  // the next report replaces them anyway.
+  // Something the desktop app should show for this tab (an auto-send problem).
+  if (message.type === 'awt:notice') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId != null) send({ type: 'tab.notice', tabId, level: String(message.level || 'info'), text: String(message.text || '').slice(0, 500) }, false);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'awt:ticks') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId != null) setTicking(tabId, message.on === true);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  // A generated image or interactive page from a Gemini reply, for the app.
+  if (message.type === 'awt:media.put') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null || !Array.isArray(message.items)) return false;
+    send({ type: 'media.put', tabId, chatId: message.chatId, messageId: message.messageId, items: message.items }, false);
+    sendResponse({ ok: connected });
+    return false;
+  }
+
+  if (message.type === 'awt:tab.state' || message.type === 'awt:chat.update') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null) return false;
+    if (message.type === 'awt:tab.state') {
+      tabStates.set(tabId, { ...(message.state || {}), tabId });
+      sendTabs();
+    } else {
+      send({ type: 'chat.update', tabId, chatId: message.chatId, reset: message.reset === true,
+        busy: message.busy === true, messages: message.messages || [] }, false);
+    }
+    sendResponse({ ok: connected });
+    return false;
   }
 
   if (message.type === 'awt:sessions') {
@@ -190,15 +459,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'awt:status') {
-    ensureConnection();
-    sendResponse({ connected });
+    if (message.waitForBridge === true) return respondWhenBridgeReady(sendResponse);
+    ensureConnection().then((hasToken) => {
+      // reason: connected, no-token, auth (token rejected) or offline.
+      const reason = connected ? 'connected' : !hasToken ? 'no-token' : tokenRejected ? 'auth' : 'offline';
+      sendResponse({ connected, allowAnyCommand, desktops, reason });
+    });
     return true;
   }
 
+  // The toolbar popup and the options page save the token here. The popup
+  // sends only the token; the URL stays as it was.
   if (message.type === 'awt:setConfig') {
-    chrome.storage.local.set({ bridgeUrl: message.url, bridgeToken: message.token }, () => {
+    const token = String(message.token || '').trim();
+    if (!token) { sendResponse({ ok: false, message: 'Paste the bridge token first.' }); return false; }
+    const values = { bridgeToken: token };
+    if (message.url) values.bridgeUrl = String(message.url).trim();
+    chrome.storage.local.set(values, () => {
       if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       connected = false;
+      allowAnyCommand = false;
+      tokenRejected = false;
       ensureConnection();
       sendResponse({ ok: true });
     });

@@ -1,0 +1,26 @@
+'use strict';
+
+// The only API the sandboxed renderer gets.
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('llm2shell', {
+  status: () => ipcRenderer.invoke('bridge:status'),
+  send: (msg) => ipcRenderer.invoke('bridge:send', msg),
+  request: (msg, timeoutMs) => ipcRenderer.invoke('bridge:request', msg, timeoutMs),
+  onStatus: (listener) => ipcRenderer.on('bridge:status', (_event, status) => listener(status)),
+  onEvent: (listener) => ipcRenderer.on('bridge:event', (_event, msg) => listener(msg)),
+  openMedia: (file) => ipcRenderer.invoke('app:openMedia', file),
+  showMedia: (file) => ipcRenderer.invoke('app:showMedia', file),
+  imageMenu: (file) => ipcRenderer.invoke('app:imageMenu', file),
+  pickFolder: (start) => ipcRenderer.invoke('app:pickFolder', start),
+  openFolder: (dir) => ipcRenderer.invoke('app:openFolder', dir),
+  openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+  notify: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
+  flash: () => ipcRenderer.invoke('app:flash'),
+  startBridge: (agentic) => ipcRenderer.invoke('app:startBridge', { agentic: agentic === true }),
+  restartBridge: (agentic) => ipcRenderer.invoke('app:restartBridge', { agentic: agentic === true }),
+  bridgeInfo: () => ipcRenderer.invoke('app:bridgeInfo'),
+  stopBridge: () => ipcRenderer.invoke('app:stopBridge'),
+  copyToken: () => ipcRenderer.invoke('app:copyToken'),
+  onBridgeExit: (listener) => ipcRenderer.on('bridge:child', (_event, info) => listener(info))
+});

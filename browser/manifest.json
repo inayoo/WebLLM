@@ -2,12 +2,13 @@
   "manifest_version": 3,
   "name": "LLM2Shell — AI Web Terminal Bridge",
   "version": "0.2.2",
-  "description": "Run shell commands suggested by ChatGPT/Gemini in a local terminal, with human approval, then send the output back to the chat.",
+  "description": "Run shell commands suggested by ChatGPT, Gemini or Claude in a local terminal, with human approval or in Agentic mode, then send the output back to the chat.",
   "permissions": ["storage", "tabs"],
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://chat.openai.com/*",
-    "https://gemini.google.com/*"
+    "https://gemini.google.com/*",
+    "https://claude.ai/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -15,19 +16,32 @@
   "content_scripts": [
     {
       "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
-      "js": ["content/prompt.js", "content/adapter.js", "content/chatgpt.js"],
+      "js": ["content/prompt.js", "content/autoCommands.js", "content/markdown.js", "content/adapter.js", "content/chatgpt.js"],
       "css": ["panel.css"],
       "run_at": "document_idle"
     },
     {
       "matches": ["https://gemini.google.com/*"],
-      "js": ["content/prompt.js", "content/adapter.js", "content/gemini.js"],
+      "js": ["content/prompt.js", "content/autoCommands.js", "content/markdown.js", "content/adapter.js", "content/gemini.js"],
       "css": ["panel.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://claude.ai/*"],
+      "js": ["content/prompt.js", "content/autoCommands.js", "content/markdown.js", "content/adapter.js", "content/claude.js"],
+      "css": ["panel.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://gemini.google.com/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*"],
+      "js": ["content/pageMain.js"],
+      "world": "MAIN",
       "run_at": "document_idle"
     }
   ],
   "options_page": "options.html",
   "action": {
-    "default_title": "LLM2Shell"
+    "default_title": "LLM2Shell",
+    "default_popup": "popup.html"
   }
 }

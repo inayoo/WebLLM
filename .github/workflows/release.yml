@@ -161,7 +161,8 @@ jobs:
           $setup = Get-ChildItem old -Filter 'WebLLM-Setup-*.exe' | Select-Object -First 1
           Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\WebLLM'
-          $versionOf = { (Get-Content (Join-Path $dir 'resources\app\package.json') -Raw | ConvertFrom-Json).version }
+          # While the update installs, the app's files are briefly missing.
+          $versionOf = { try { (Get-Content (Join-Path $dir 'resources\app\package.json') -Raw -ErrorAction Stop | ConvertFrom-Json).version } catch { '' } }
           "Installed: $(& $versionOf)"
 
           Start-Process -FilePath (Join-Path $dir 'WebLLM.exe') | Out-Null
@@ -174,10 +175,13 @@ jobs:
           if (Test-Path $log) { Get-Content $log }
           if (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern "ready $([regex]::Escape($env:VERSION))" -Quiet))) { throw 'The app did not download the update.' }
 
-          # Close the app normally: the update installs on quit.
-          taskkill /im WebLLM.exe | Out-Null
+          # Close the app normally: the update installs on quit. Electron's
+          # helper processes refuse a normal close; the main one quits.
+          taskkill /im WebLLM.exe 2>&1 | Out-Null
+          $global:LASTEXITCODE = 0
           $deadline = (Get-Date).AddMinutes(5)
           while ((Get-Date) -lt $deadline -and (& $versionOf) -ne $env:VERSION) { Start-Sleep -Seconds 5 }
+          Start-Sleep -Seconds 5  # let the installer finish writing
           $now = & $versionOf
           if ($now -ne $env:VERSION) { throw "Still on $now after closing; expected $env:VERSION." }
           "Updated itself from $previous to $now."

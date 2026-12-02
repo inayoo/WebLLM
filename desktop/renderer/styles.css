@@ -410,11 +410,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .btn.update-btn:hover:not(:disabled) { background: #c2d7fb; }
 
 /* ----------------------------------------------------------- onboarding */
-.onboarding { position: fixed; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; padding: 48px 24px 24px; overflow-y: auto;
-  background: radial-gradient(ellipse 60% 45% at 50% 38%, rgba(71, 150, 227, 0.12), transparent 70%), var(--bg); }
+.onboarding { position: fixed; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; padding: 48px 24px 24px; overflow-y: auto; background: var(--bg); }
 .onboarding[hidden] { display: none; }
 .onboarding::before { content: ''; position: fixed; inset: 0 0 auto 0; height: 40px; -webkit-app-region: drag; }
-.ob-card { width: min(620px, 100%); margin: auto; display: flex; flex-direction: column; align-items: stretch; gap: 0; animation: ob-in 360ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.ob-card { width: min(620px, 100%); margin: auto; display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+.ob-card.ob-enter { animation: ob-in 360ms cubic-bezier(0.2, 0.7, 0.2, 1); }
 @keyframes ob-in { from { opacity: 0; transform: translateY(8px); } }
 .ob-mark { width: 52px; height: 52px; border-radius: 16px; display: flex; align-items: center; justify-content: center; background: var(--surface); border: 1px solid #2c2d2f; margin-bottom: 22px; }
 .ob-mark svg { width: 28px; height: 28px; stroke-width: 2.6; }
@@ -427,6 +427,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .ob-browser.on { border-color: var(--blue); background: rgba(168, 199, 250, 0.07); }
 .ob-browser-badge { width: 30px; height: 30px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none; color: #fff; font: 600 14px var(--font); }
 .ob-browser-name { font-size: 14.5px; color: var(--text); }
+.ob-browser-icon { width: 32px; height: 32px; flex: none; object-fit: contain; }
 .ob-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 28px; }
 .ob-actions .primary { min-width: 132px; }
 .btn.ob-link { height: auto; padding: 4px 8px; background: none; color: var(--blue); font-size: 13.5px; }
@@ -450,6 +451,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .ob-drag { font-size: 12px; color: var(--text-2); background: var(--surface-3); padding: 4px 10px; border-radius: 10px; flex: none; }
 .ob-status { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding: 12px 16px; border-radius: 14px; background: var(--surface); border: 1px solid #2c2d2f; color: var(--text-2); font-size: 14px; }
 .ob-status.ok { color: var(--text); border-color: rgba(129, 201, 149, 0.4); }
+.ob-status.bad { color: var(--text); border-color: rgba(242, 139, 130, 0.4); }
+.ob-status-text { flex: 1; min-width: 0; }
+.ob-status .btn.ob-small { flex: none; }
 .ob-status.ok svg { width: 18px; height: 18px; color: var(--green); stroke-width: 2.4; }
 .ob-spinner { width: 14px; height: 14px; border: 2px solid var(--muted); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; flex: none; }
 

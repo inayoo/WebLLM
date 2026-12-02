@@ -324,7 +324,17 @@ function syncExtension() {
 }
 
 ipcMain.handle('app:info', () => ({ packaged: PACKAGED, version: app.getVersion(), platform: process.platform }));
-ipcMain.handle('setup:browsers', () => detectBrowsers());
+// Each browser with its own icon, read from its program file.
+ipcMain.handle('setup:browsers', async () => {
+  const list = detectBrowsers();
+  await Promise.all(list.map(async (browser) => {
+    try {
+      const icon = await app.getFileIcon(browser.exe, { size: 'large' });
+      if (icon && !icon.isEmpty()) browser.icon = icon.toDataURL();
+    } catch (_) { /* the letter badge stands in */ }
+  }));
+  return list;
+});
 ipcMain.handle('setup:extensionDir', () => {
   try { return { ok: true, dir: syncExtension() }; } catch (error) { return { ok: false, message: 'Could not prepare the extension folder: ' + error.message }; }
 });

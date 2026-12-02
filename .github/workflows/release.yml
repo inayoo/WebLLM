@@ -94,27 +94,14 @@ jobs:
           $uninstaller = Get-ChildItem $dir -Filter 'Uninstall WebLLM.exe' | Select-Object -First 1
           if ($uninstaller) { Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait; 'Uninstalled.' }
 
-      - name: Package the zip
-        shell: pwsh
-        run: |
-          $name = "WebLLM-$env:VERSION"
-          $stage = Join-Path $env:RUNNER_TEMP $name
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item "dist/WebLLM-Setup-$env:VERSION.exe" $stage
-          Copy-Item browser (Join-Path $stage 'WebLLM extension') -Recurse
-          (Get-Content packaging/README.txt -Raw).Replace('{{VERSION}}', $env:VERSION) | Set-Content (Join-Path $stage 'README.txt') -Encoding utf8
-          Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
-          Compress-Archive -Path $stage -DestinationPath "dist/$name-Windows.zip" -CompressionLevel Optimal
-          Get-Item "dist/$name-Windows.zip" | Select-Object Name, Length
-
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          $zip = "dist/WebLLM-$env:VERSION-Windows.zip"
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          $setup = "dist/WebLLM-Setup-$env:VERSION.exe"
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
           $change = if ($env:HEAD_MESSAGE) { ($env:HEAD_MESSAGE -split "`n")[0] } else { 'Manual build.' }
           $notes = @"
           WebLLM $env:VERSION for Windows.
@@ -123,18 +110,18 @@ jobs:
 
           ## Install
 
-          Download **WebLLM-$env:VERSION-Windows.zip**, unzip it, run **WebLLM-Setup-$env:VERSION.exe**, and follow **README.txt**. The app walks you through adding the browser extension.
+          Download **WebLLM-Setup-$env:VERSION.exe** and run it. WebLLM opens and walks you through the rest: pick your browser, add the extension (the app includes it), and it connects by itself.
 
           **Already installed?** WebLLM updates itself: it downloads this version in the background and shows **Update ready** with a **Restart** button.
 
           The installer is not code-signed yet. SmartScreen may say "Windows protected your PC": click **More info**, then **Run anyway**. Smart App Control blocks unsigned apps.
 
-          The other files (``WebLLM-Setup-$env:VERSION.exe``, ``.blockmap``, ``latest.yml``) are what the app's auto-update downloads. New users should use the zip.
+          ``latest.yml`` and the ``.blockmap`` file are for the app's auto-update; you do not need to download them.
 
-          SHA-256 of the zip: ``$hash``
+          SHA-256 of the installer: ``$hash``
           "@
           $notes -replace '(?m)^          ', '' | Set-Content notes.md -Encoding utf8
-          gh release create "v$env:VERSION" $zip "dist/WebLLM-Setup-$env:VERSION.exe" "dist/WebLLM-Setup-$env:VERSION.exe.blockmap" dist/latest.yml `
+          gh release create "v$env:VERSION" $setup "$setup.blockmap" dist/latest.yml `
             --target $env:GITHUB_SHA --title "WebLLM $env:VERSION" --notes-file notes.md --latest
 
   # Install the release before this one (if it can update itself) and check

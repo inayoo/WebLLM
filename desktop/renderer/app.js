@@ -1766,6 +1766,7 @@
   // A bridge turned on here starts again with the app next time, in the same
   // mode, until it is turned off here.
   function startBridge(agentic, quiet) {
+    if (state.bridgeStarting) return; // one start at a time
     store.set('llm2shell.bridgeAuto', agentic ? 'agentic' : 'on');
     state.bridgeStarting = true;
     renderStatus();
@@ -1861,9 +1862,13 @@
 
   function startPairing() {
     if (onboarding.pairTimer) return;
-    // Turn the bridge on if it is off, then keep the pairing window open
+    // Turn the bridge on if it is off (once: if that fails, the status line
+    // says so and offers to try again), then keep the pairing window open
     // while this step is on screen.
-    if (!online() && !state.bridgeStarting) startBridge(store.get('llm2shell.bridgeAuto') === 'agentic', true);
+    if (!online() && !state.bridgeStarting && !onboarding.bridgeTried && state.status.state !== 'auth') {
+      onboarding.bridgeTried = true;
+      startBridge(store.get('llm2shell.bridgeAuto') === 'agentic', true);
+    }
     onboarding.pair = function () {
       if (online()) api.send({ type: 'pair.start', seconds: 150, reqId: randomId('pair_') });
     };
@@ -1878,6 +1883,12 @@
   }
 
   function browserBadge(b) {
+    if (b.icon && /^data:image\//.test(b.icon)) {
+      var img = el('img', 'ob-browser-icon');
+      img.src = b.icon;
+      img.alt = '';
+      return img;
+    }
     var badge = el('span', 'ob-browser-badge', (b.name.replace(/^(Google|Microsoft) /, '')[0] || '?'));
     badge.style.background = BROWSER_COLORS[b.id] || '#5f6368';
     return badge;
@@ -1893,13 +1904,22 @@
     return li;
   }
 
+  // The card is rebuilt only when its layout changes (step, browser, folder).
+  // Bridge and connection changes, which come every few seconds while the
+  // bridge starts, only update the status line, so the page does not blink.
   function renderOnboarding() {
     var layer = $('onboarding');
     if (!layer) return;
     layer.hidden = !onboarding.open;
-    if (!onboarding.open) { layer.innerHTML = ''; return; }
+    if (!onboarding.open) { layer.innerHTML = ''; onboarding.layoutKey = ''; onboarding.shownStep = ''; return; }
+    var layoutKey = [onboarding.step, onboarding.picked, (onboarding.browsers || []).map(function (b) { return b.id; }).join(','),
+      onboarding.browsers === null ? 'loading' : '', onboarding.dir, onboarding.opened].join('|');
+    if (layer.firstChild && layoutKey === onboarding.layoutKey) { updateOnboardingStatus(); return; }
+    onboarding.layoutKey = layoutKey;
+    onboarding.statusKey = '';
     layer.innerHTML = '';
-    var card = el('div', 'ob-card');
+    var card = el('div', 'ob-card' + (onboarding.shownStep !== onboarding.step ? ' ob-enter' : ''));
+    onboarding.shownStep = onboarding.step;
     layer.appendChild(card);
     var mark = el('div', 'ob-mark');
     mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l6 6-6 6" stroke="url(#mark-gradient)"/><path d="M13.5 18h6" stroke="url(#mark-gradient)"/></svg>';
@@ -1948,9 +1968,7 @@
     }
 
     // Step 2: add the extension, then wait for it to connect.
-    var browser = (onboarding.browsers || []).find(function (b) { return b.id === onboarding.picked; }) || { id: '', name: 'your browser', extensionsUrl: 'chrome://extensions' };
-    var connected = state.extensions && state.extensions.length ? state.extensions[0] : null;
-    if (!connected) startPairing(); else stopPairing();
+    var browser = onboardingBrowser();
     card.appendChild(el('h1', 'ob-title', 'Add WebLLM to ' + browser.name));
     card.appendChild(el('p', 'ob-lead', 'Browsers only let you add an extension like this one yourself. It takes three steps, once.'));
     var steps = el('ol', 'ob-steps');
@@ -2003,25 +2021,59 @@
     steps.appendChild(stepItem(3, 'Drag this folder onto the page', dropBody));
     card.appendChild(steps);
 
-    var status = el('div', 'ob-status' + (connected ? ' ok' : ''));
+    var status = el('div', 'ob-status');
     status.setAttribute('role', 'status');
-    if (connected) {
-      status.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-      status.appendChild(document.createTextNode('Connected to ' + connected.browser + '. You are all set.'));
-    } else {
-      status.appendChild(el('span', 'ob-spinner'));
-      status.appendChild(document.createTextNode(online() ? 'Waiting for ' + browser.name + ' to connect…' : 'Turning on the bridge…'));
-    }
     card.appendChild(status);
 
     var row = el('div', 'ob-actions');
     var back = button('Back', 'btn ob-link');
     back.onclick = function () { onboarding.step = 'browser'; renderOnboarding(); };
     row.appendChild(back);
-    var done = button(connected ? 'Open WebLLM' : 'Skip for now', connected ? 'btn primary' : 'btn');
+    var done = button('Skip for now', 'btn');
     done.onclick = finishOnboarding;
     row.appendChild(done);
     card.appendChild(row);
+    onboarding.ui = { status: status, done: done };
+    updateOnboardingStatus();
+  }
+
+  function onboardingBrowser() {
+    return (onboarding.browsers || []).find(function (b) { return b.id === onboarding.picked; }) ||
+      { id: '', name: 'your browser', extensionsUrl: 'chrome://extensions' };
+  }
+
+  // The status line of step 2: bridge starting, waiting for the browser,
+  // connected, or what went wrong. Rewritten only when it changes.
+  function updateOnboardingStatus() {
+    if (!onboarding.open || onboarding.step !== 'extension' || !onboarding.ui) return;
+    var browser = onboardingBrowser();
+    var connected = state.extensions && state.extensions.length ? state.extensions[0] : null;
+    if (connected) stopPairing(); else startPairing();
+    var st = state.status.state;
+    var view = connected ? ['ok', 'Connected to ' + connected.browser + '. You are all set.']
+      : online() ? ['wait', 'Waiting for ' + browser.name + ' to connect…']
+      : st === 'auth' ? ['bad', 'Another WebLLM bridge is already running with a different key (for example a terminal running npm start). Close it, then try again.']
+      : state.bridgeStarting || st === 'connecting' ? ['wait', 'Turning on the bridge…']
+      : ['bad', 'The bridge is off.'];
+    var key = view.join('|');
+    if (key === onboarding.statusKey) return;
+    onboarding.statusKey = key;
+    var status = onboarding.ui.status;
+    status.className = 'ob-status' + (view[0] === 'ok' ? ' ok' : view[0] === 'bad' ? ' bad' : '');
+    status.innerHTML = '';
+    if (view[0] === 'ok') status.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    else if (view[0] === 'wait') status.appendChild(el('span', 'ob-spinner'));
+    status.appendChild(el('span', 'ob-status-text', view[1]));
+    if (view[0] === 'bad') {
+      var retry = button(st === 'auth' ? 'Try again' : 'Turn on', 'btn ob-small');
+      retry.onclick = function () {
+        if (st === 'auth') { api.send({ type: 'ping' }); toast('Checking the bridge again…'); return; }
+        startBridge(store.get('llm2shell.bridgeAuto') === 'agentic');
+      };
+      status.appendChild(retry);
+    }
+    onboarding.ui.done.textContent = connected ? 'Open WebLLM' : 'Skip for now';
+    onboarding.ui.done.className = connected ? 'btn primary' : 'btn';
   }
 
   // ---------------------------------------------------------------- updates

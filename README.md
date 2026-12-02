@@ -195,18 +195,21 @@ writes `dist\WebLLM-Setup-<version>.exe` (Windows, x64).
 **Releases are automatic.** Every push to `main` runs the
 [Release workflow](.github/workflows/release.yml) on GitHub (about five
 minutes): it runs the tests, builds the installer, installs it silently and
-checks the app and its bridge, then publishes a release with the zip (installer,
-extension, `README.txt`) and the files the auto-update uses. A second job
-installs the previous release and checks that it updates itself to the new one.
+checks the app and its bridge, then publishes a release with the installer and
+the two files the auto-update uses (`latest.yml`, `.blockmap`). The installer
+carries the browser extension; the app's setup screen hands it to the browser.
+A second job installs the previous release and checks that it updates itself
+to the new one.
 
 - The version is `major.minor` from `package.json` plus the build number as
   the patch (`0.3.1`, `0.3.2`, …). Change `major.minor` in `package.json` for a
   bigger step.
 - Pushes that only change `*.md` files or `docs/`, or whose commit message
   contains `[skip release]`, do not make a release.
-- The zip's guide is [`packaging/README.txt`](packaging/README.txt). `WEBLLM_PACKAGED=1 npm.cmd run desktop`
-runs a source copy the way the installed app runs (its own data folder in
-`%APPDATA%\WebLLM` and the first-run setup).
+
+`WEBLLM_PACKAGED=1 npm.cmd run desktop` runs a source copy the way the
+installed app runs (its own data folder in `%APPDATA%\WebLLM` and the
+first-run setup).
 
 ---
 

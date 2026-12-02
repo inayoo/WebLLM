@@ -54,7 +54,7 @@ function boot(options = {}) {
     copyToken: () => { requests.push({ type: 'copyToken' }); return Promise.resolve({ ok: true }); },
     appInfo: () => Promise.resolve({ packaged: options.packaged === true, version: '0.3.0' }),
     browsers: () => Promise.resolve([
-      { id: 'operagx', name: 'Opera GX', extensionsUrl: 'opera://extensions' },
+      { id: 'operagx', name: 'Opera GX', extensionsUrl: 'opera://extensions', icon: 'data:image/png;base64,iVBORw0KGgo=' },
       { id: 'edge', name: 'Microsoft Edge', extensionsUrl: 'edge://extensions' }
     ]),
     extensionDir: () => Promise.resolve({ ok: true, dir: 'C:\\Data\\WebLLM\\browser-extension' }),
@@ -110,11 +110,17 @@ describe('desktop app renderer', () => {
     expect(buttons.map((b) => b.textContent)).toEqual(['Start bridge', 'Start with Agentic']);
     buttons[0].click();
     expect(app.requests.at(-1)).toEqual({ type: 'startBridge', agentic: false });
-    buttons[1].click();
-    expect(app.$('#modal h2').textContent).toBe('Allow Agentic mode?');
-    app.dialogButton('Start').click();
-    await app.flush();
-    expect(app.requests.at(-1)).toEqual({ type: 'startBridge', agentic: true });
+    // While that start is under way, another start does nothing.
+    app.$$('#welcome-actions button')[0].click();
+    expect(app.requests.filter((r) => r.type === 'startBridge')).toHaveLength(1);
+
+    const other = boot();
+    other.status({ state: 'offline', message: 'The bridge is not running.' });
+    other.$$('#welcome-actions button')[1].click();
+    expect(other.$('#modal h2').textContent).toBe('Allow Agentic mode?');
+    other.dialogButton('Start').click();
+    await other.flush();
+    expect(other.requests.at(-1)).toEqual({ type: 'startBridge', agentic: true });
   });
 
   it('turns the bridge on and off with the switch, and starts it with the app while it is on', async () => {
@@ -179,16 +185,23 @@ describe('desktop app renderer', () => {
     const app = boot({ packaged: true });
     await app.until(() => app.$('#onboarding') && !app.$('#onboarding').hidden && app.$$('.ob-browser').length === 2);
     expect(app.$('.ob-title').textContent).toBe('Welcome to WebLLM');
-    expect(app.$$('.ob-browser').map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([['OOpera GX', 'true'], ['EMicrosoft Edge', 'false']]);
+    expect(app.$$('.ob-browser').map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([['Opera GX', 'true'], ['EMicrosoft Edge', 'false']]);
+    // The browser's own icon; a letter only when there is none.
+    expect(app.$$('.ob-browser')[0].querySelector('img.ob-browser-icon').getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
     app.$$('.ob-browser')[1].click();
     [...app.doc.querySelectorAll('.ob-actions button')].find((b) => b.textContent === 'Continue').click();
     await app.until(() => app.$('.ob-folder-path') && app.$('.ob-folder-path').textContent.includes('browser-extension'));
     expect(app.$('.ob-title').textContent).toBe('Add WebLLM to Microsoft Edge');
     expect(app.$('.ob-code').textContent).toBe('edge://extensions');
 
-    // The bridge is off: setup turns it on, then opens pairing.
+    // The bridge is off: setup turns it on once, then opens pairing. Its
+    // retries only update the status line; the page is not rebuilt.
+    const card = app.$('.ob-card');
     app.status({ state: 'offline' });
     await app.until(() => app.requests.some((r) => r.type === 'startBridge'));
+    for (let i = 0; i < 5; i++) { app.status({ state: 'connecting' }); app.status({ state: 'offline' }); }
+    expect(app.$('.ob-card')).toBe(card);
+    expect(app.requests.filter((r) => r.type === 'startBridge')).toHaveLength(1);
     online(app, []);
     app.status({ state: 'online', hello: { allowAnyCommand: false, tabs: [], extensions: [], mediaDir: 'C:\\m' } });
     await app.until(() => app.sent.some((m) => m.type === 'pair.start'));

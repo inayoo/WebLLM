@@ -52,6 +52,16 @@ function boot(options = {}) {
     bridgeInfo: () => Promise.resolve({ owned: options.owned === true }),
     stopBridge: () => { requests.push({ type: 'stopBridge' }); return Promise.resolve({ ok: true }); },
     copyToken: () => { requests.push({ type: 'copyToken' }); return Promise.resolve({ ok: true }); },
+    appInfo: () => Promise.resolve({ packaged: options.packaged === true, version: '0.3.0' }),
+    browsers: () => Promise.resolve([
+      { id: 'operagx', name: 'Opera GX', extensionsUrl: 'opera://extensions' },
+      { id: 'edge', name: 'Microsoft Edge', extensionsUrl: 'edge://extensions' }
+    ]),
+    extensionDir: () => Promise.resolve({ ok: true, dir: 'C:\\Data\\WebLLM\\browser-extension' }),
+    openBrowser: (id) => { requests.push({ type: 'openBrowser', id }); return Promise.resolve({ ok: true, url: 'opera://extensions' }); },
+    copyText: (text) => { requests.push({ type: 'copyText', text }); return Promise.resolve(true); },
+    showExtension: () => Promise.resolve(true),
+    dragExtension: () => { requests.push({ type: 'dragExtension' }); },
     pickFolder: (start) => { requests.push({ type: 'pickFolder', start }); return Promise.resolve(options.folder || null); },
     onBridgeExit: () => {}
   };
@@ -89,7 +99,7 @@ describe('desktop app renderer', () => {
   it('offers to start the bridge when it is offline', async () => {
     const app = boot();
     app.status({ state: 'offline', message: 'The bridge is not running.' });
-    expect(app.$('#welcome-title').textContent).toBe('LLM2Shell is offline');
+    expect(app.$('#welcome-title').textContent).toBe('WebLLM is offline');
     expect(app.$('#status').textContent).toContain('Bridge is off');
     expect(app.$('#input').disabled).toBe(true);
     const buttons = app.$$('#welcome-actions button');
@@ -159,6 +169,50 @@ describe('desktop app renderer', () => {
     expect(app.$('#toasts').textContent).toContain('Token copied');
     app.status({ state: 'no-token' });
     expect(app.$('#status .key-btn')).toBe(null);
+  });
+
+  it('onboards the installed app: pick a browser, add the extension, wait for it to pair', async () => {
+    const app = boot({ packaged: true });
+    await app.until(() => app.$('#onboarding') && !app.$('#onboarding').hidden && app.$$('.ob-browser').length === 2);
+    expect(app.$('.ob-title').textContent).toBe('Welcome to WebLLM');
+    expect(app.$$('.ob-browser').map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([['OOpera GX', 'true'], ['EMicrosoft Edge', 'false']]);
+    app.$$('.ob-browser')[1].click();
+    [...app.doc.querySelectorAll('.ob-actions button')].find((b) => b.textContent === 'Continue').click();
+    await app.until(() => app.$('.ob-folder-path') && app.$('.ob-folder-path').textContent.includes('browser-extension'));
+    expect(app.$('.ob-title').textContent).toBe('Add WebLLM to Microsoft Edge');
+    expect(app.$('.ob-code').textContent).toBe('edge://extensions');
+
+    // The bridge is off: setup turns it on, then opens pairing.
+    app.status({ state: 'offline' });
+    await app.until(() => app.requests.some((r) => r.type === 'startBridge'));
+    online(app, []);
+    app.status({ state: 'online', hello: { allowAnyCommand: false, tabs: [], extensions: [], mediaDir: 'C:\\m' } });
+    await app.until(() => app.sent.some((m) => m.type === 'pair.start'));
+    expect(app.$('.ob-status').textContent).toBe('Waiting for Microsoft Edge to connect…');
+
+    [...app.doc.querySelectorAll('.ob-step button')].find((b) => b.textContent === 'Open Microsoft Edge').click();
+    await app.flush();
+    expect(app.requests).toContainEqual({ type: 'openBrowser', id: 'edge' });
+    app.$('.ob-folder').dispatchEvent(new app.win.Event('dragstart', { cancelable: true }));
+    expect(app.requests).toContainEqual({ type: 'dragExtension' });
+
+    app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Edge' }] });
+    expect(app.$('.ob-status').textContent).toBe('Connected to Edge. You are all set.');
+    expect(app.sent.at(-1)).toMatchObject({ type: 'pair.stop' });
+    [...app.doc.querySelectorAll('.ob-actions button')].find((b) => b.textContent === 'Open WebLLM').click();
+    expect(app.$('#onboarding').hidden).toBe(true);
+    expect(app.win.localStorage.getItem('webllm.onboarded')).toBe('yes');
+  });
+
+  it('skips onboarding when run from source, and offers setup when no browser is connected', async () => {
+    const app = boot();
+    await app.flush();
+    expect(app.$('#onboarding').hidden).toBe(true);
+    app.status({ state: 'online', hello: { allowAnyCommand: true, tabs: [], extensions: [], mediaDir: 'C:\\m' } });
+    const setup = [...app.doc.querySelectorAll('#welcome-actions button')].find((b) => b.textContent === 'Set up a browser');
+    expect(setup).toBeTruthy();
+    setup.click();
+    expect(app.$('#onboarding').hidden).toBe(false);
   });
 
   it('greets with the new chat screen when no Gemini tab is open', () => {

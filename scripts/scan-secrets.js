@@ -27,6 +27,12 @@ const path = require('path');
 
 const { scanText, mask } = require('../src/tools/secretScanner');
 
+// npm lockfiles carry third-party package metadata (maintainers' public e-mail
+// addresses in deprecation notices); every other rule still applies to them.
+function skipRulesFor(paths) {
+  return [...paths].every((p) => /(^|\/)(package-lock\.json|npm-shrinkwrap\.json)$/.test(p)) ? ['email-address'] : [];
+}
+
 const argv = process.argv.slice(2);
 const flags = {
   history: !argv.includes('--no-history'),
@@ -109,10 +115,10 @@ function scanHistory(denylist, stats) {
     }
     if (buf.length > MAX_BLOB_BYTES || isBinary(buf)) continue;
 
-    const hits = scanText(buf.toString('utf8'), { denylist });
+    const file = [...record.paths][0];
+    const hits = scanText(buf.toString('utf8'), { denylist, skipRules: skipRulesFor(record.paths) });
     if (!hits.length) continue;
 
-    const file = [...record.paths][0];
     for (const hit of hits) {
       findings.push(
         Object.assign({}, hit, {
@@ -149,7 +155,7 @@ function scanWorktree(denylist, stats) {
     }
     if (buf.length > MAX_BLOB_BYTES || isBinary(buf)) continue;
 
-    const hits = scanText(buf.toString('utf8'), { denylist });
+    const hits = scanText(buf.toString('utf8'), { denylist, skipRules: skipRulesFor([file]) });
     for (const hit of hits) {
       findings.push(Object.assign({}, hit, { path: file, scope: 'worktree', commits: 0 }));
     }

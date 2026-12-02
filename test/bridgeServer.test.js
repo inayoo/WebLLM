@@ -178,7 +178,7 @@ describe('Bridge server (WebSocket integration)', () => {
     expect(result.attachments).toHaveLength(1);
     expect(result.attachments[0]).toMatchObject({ name: 'package.json', type: 'application/json' });
     const json = JSON.parse(Buffer.from(result.attachments[0].data, 'base64').toString('utf8'));
-    expect(json.name).toBe('llm2shell');
+    expect(json.name).toBe('webllm');
 
     // The read-only allowlist never reaches the tools.
     ws.send(JSON.stringify({ type: 'run.auto', reqId: 'tool-auto', command: 'llm2shell help' }));

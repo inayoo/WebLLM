@@ -88,14 +88,21 @@ describe('bridge token from the toolbar popup', () => {
   it('says why it is not connected: no token, token rejected, or bridge not running', async () => {
     const worker = coldWorker({});
     expect(await status(worker)).toMatchObject({ connected: false, reason: 'no-token' });
-    expect(worker.sockets).toHaveLength(0);
+    // With no token the socket asks to pair; outside the app's pairing window
+    // the bridge says no and closes it.
+    const [pairing] = worker.sockets;
+    pairing.open();
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'pair', client: 'extension' });
+    pairing.receive({ type: 'pair.denied' });
+    expect(worker.stored).toEqual({});
 
     // Saving only the token keeps the bridge URL and connects with it.
     const saved = await new Promise((resolve) => worker.request({ type: 'awt:setConfig', token: '  fake-token-abc123  ' }, {}, resolve));
     expect(saved).toEqual({ ok: true });
     expect(worker.stored).toEqual({ bridgeToken: 'fake-token-abc123' });
     await settle();
-    const [socket] = worker.sockets;
+    const socket = worker.sockets.at(-1);
+    expect(socket).not.toBe(pairing);
     expect(await status(worker)).toMatchObject({ connected: false, reason: 'offline' });
     socket.open();
     expect(worker.messages.at(-1)).toMatchObject({ type: 'hello', token: 'fake-token-abc123' });
@@ -109,6 +116,28 @@ describe('bridge token from the toolbar popup', () => {
     next.open();
     next.receive({ type: 'hello.ok', allowAnyCommand: true, desktops: 1 });
     expect(await status(worker)).toEqual({ connected: true, allowAnyCommand: true, desktops: 1, reason: 'connected' });
+  });
+
+  it('pairs with the desktop app: saves the token it is given and signs in on the same socket', async () => {
+    const worker = coldWorker({});
+    await status(worker);
+    const [socket] = worker.sockets;
+    socket.open();
+    expect(worker.messages).toEqual([expect.objectContaining({ type: 'pair' })]);
+    socket.receive({ type: 'pair.ok', token: 'fake-token-paired' });
+    expect(worker.stored).toEqual({ bridgeToken: 'fake-token-paired' });
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'hello', token: 'fake-token-paired', client: 'extension' });
+    socket.receive({ type: 'hello.ok', allowAnyCommand: false, desktops: 1 });
+    expect(await status(worker)).toMatchObject({ connected: true, reason: 'connected' });
+
+    // A rejected token makes the next connection pair again.
+    socket.receive({ type: 'auth.error' });
+    socket.readyState = 3;
+    await status(worker);
+    const again = worker.sockets.at(-1);
+    expect(again).not.toBe(socket);
+    again.open();
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'pair' });
   });
 
   it('refuses an empty token', async () => {

@@ -34,6 +34,31 @@ usual, and nothing is sent anywhere except the chat you are in.
 
 ### 1. Install
 
+**Easiest: the installer.** Download `WebLLM-Setup-<version>.exe` from
+[Releases](https://github.com/inayoo/WebLLM/releases/latest) and run it. It
+installs for your Windows user only (no administrator rights) and opens
+WebLLM, which walks you through the rest:
+
+1. **Pick your browser.** WebLLM lists the Chromium browsers on your PC
+   (Chrome, Edge, Opera, Opera GX, Brave, Vivaldi).
+2. **Add the extension.** Browsers only let you add an extension like this
+   yourself, so WebLLM shows three steps: open the browser's extensions page
+   (the address is copied for you), turn on **Developer mode**, and drag the
+   **WebLLM extension** folder from the app onto the page.
+3. **Done.** WebLLM turns its bridge on and connects to the extension by
+   itself: there is no token to paste. When it says **Connected**, click
+   **Open WebLLM**.
+
+You can run the setup again from the app's empty screen (**Set up a
+browser**) while no browser is connected.
+
+> The installer is not code-signed yet. Windows SmartScreen may say
+> "Windows protected your PC": click **More info**, then **Run anyway**. On a
+> PC with **Smart App Control** turned on, Windows blocks unsigned apps
+> entirely; use the source install below instead.
+
+**From source** (any OS with Node.js):
+
 ```powershell
 git clone https://github.com/inayoo/WebLLM.git
 cd WebLLM
@@ -41,6 +66,7 @@ npm.cmd install
 ```
 
 (`npm.cmd` because Windows PowerShell may block `npm.ps1`; `npm` works in other shells.)
+With a source install, follow steps 2 to 4 below.
 
 ### 2. Turn the bridge on
 
@@ -139,6 +165,12 @@ All features are described in [Desktop app](#desktop-app) below.
 
 ### Updating
 
+**Installer:** run the newer `WebLLM-Setup-<version>.exe`. It updates the app
+and the extension folder in place; click the **reload** button next to the
+bridge status so your browser loads the new extension.
+
+**Source:**
+
 ```powershell
 git pull
 npm.cmd install
@@ -147,6 +179,19 @@ npm.cmd install
 Then click the **reload** button next to the bridge status in the desktop app
 (or reload the extension on the extensions page) so your AI tabs run the new
 version.
+
+### Building the installer
+
+```powershell
+npm.cmd run dist
+```
+
+writes `dist\WebLLM-Setup-<version>.exe` (Windows, x64). The
+[Windows installer workflow](.github/workflows/windows-installer.yml) builds it
+on GitHub for every `v*` tag, installs it silently, and checks that the
+installed app and its bridge work. `WEBLLM_PACKAGED=1 npm.cmd run desktop`
+runs a source copy the way the installed app runs (its own data folder in
+`%APPDATA%\WebLLM` and the first-run setup).
 
 ---
 
@@ -526,6 +571,12 @@ For reliable detection, tell the AI how to format commands. Ready-to-paste promp
 - Connections with a normal web-page `Origin` are **rejected**; only extension origins and
   no-origin local clients are allowed.
 - Content scripts never execute anything themselves — they send a request; the Bridge runs it.
+- **Pairing.** An extension without a working token can ask the bridge for
+  it, but only while the desktop app is setting up a browser (the app opens a
+  window of a few minutes), and only from a browser-extension origin. Outside
+  that window the bridge refuses and closes the connection.
+- The installed app keeps its token in `%APPDATA%\WebLLM\bridge-token`; a
+  source copy keeps it in `bridge/.token`.
 - The desktop app connects with the same token as a `desktop` client. Only
   desktop clients can send messages to a tab or change its modes, and only the
   extension can report tabs. Its window is sandboxed and can open only files in

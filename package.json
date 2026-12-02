@@ -1,22 +1,24 @@
 {
-  "name": "llm2shell",
-  "version": "0.2.2",
-  "description": "Browser-based AI Web Terminal Bridge: a Chrome/Edge extension plus a local Bridge service that runs ChatGPT/Gemini shell commands with human approval.",
-  "main": "bridge/server.js",
-  "author": "WorkBuddy AI",
+  "name": "webllm",
+  "productName": "WebLLM",
+  "version": "0.3.0",
+  "description": "Run the shell commands ChatGPT, Gemini and Claude write, on your computer, from the chats in your browser. A browser extension, a local bridge and a desktop app.",
+  "main": "desktop/main.js",
+  "author": "WebLLM contributors",
   "license": "GPL-3.0-or-later",
   "private": true,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lose-yourcode/llm2shell.git"
+    "url": "git+https://github.com/inayoo/WebLLM.git"
   },
-  "homepage": "https://github.com/lose-yourcode/llm2shell#readme",
+  "homepage": "https://github.com/inayoo/WebLLM#readme",
   "bugs": {
-    "url": "https://github.com/lose-yourcode/llm2shell/issues"
+    "url": "https://github.com/inayoo/WebLLM/issues"
   },
   "keywords": [
     "chatgpt",
     "gemini",
+    "claude",
     "chrome-extension",
     "manifest-v3",
     "powershell",
@@ -33,7 +35,9 @@
     "bridge": "node bridge/server.js",
     "test": "node scripts/run-tests.js",
     "test:watch": "node scripts/run-tests.js --watch",
-    "scan:secrets": "node scripts/scan-secrets.js"
+    "scan:secrets": "node scripts/scan-secrets.js",
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "dist:dir": "electron-builder --win --x64 --dir --publish never"
   },
   "dependencies": {
     "ssh2": "^1.16.0",
@@ -41,7 +45,50 @@
   },
   "devDependencies": {
     "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "jsdom": "^30.1.3",
     "vitest": "^2.1.8"
+  },
+  "build": {
+    "appId": "com.webllm.app",
+    "productName": "WebLLM",
+    "copyright": "Copyright (C) 2026 WorkBuddy AI and WebLLM contributors",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "package.json",
+      "LICENSE",
+      "desktop/**/*",
+      "bridge/server.js",
+      "bridge/mcp.example.json",
+      "browser/**/*",
+      "src/**/*"
+    ],
+    "asar": false,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "desktop/assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WebLLM",
+      "license": "LICENSE",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "WebLLM-Setup-${version}.exe"
+    }
   }
 }

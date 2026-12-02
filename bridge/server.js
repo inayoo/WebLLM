@@ -53,10 +53,12 @@ const MediaStore = require('../src/bridge/mediaStore');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8765;
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
+// The installed app keeps the token in its own data folder (AWT_TOKEN_FILE),
+// since its program folder may not be writable.
 function tokenFile() {
-  return path.join(__dirname, '.token');
+  return process.env.AWT_TOKEN_FILE || path.join(__dirname, '.token');
 }
 
 function loadToken() {
@@ -69,6 +71,7 @@ function loadToken() {
   }
   const t = crypto.randomBytes(16).toString('hex');
   try {
+    fs.mkdirSync(path.dirname(tokenFile()), { recursive: true });
     fs.writeFileSync(tokenFile(), t, 'utf8');
   } catch (_) {
     /* read-only fs is fine, token still returned */
@@ -115,6 +118,17 @@ function createBridgeServer(options = {}) {
     }
     return list;
   }
+  // The desktop app shows which browsers have the extension connected.
+  function extensionList() {
+    return extensions().map((c) => ({ clientId: c.id, browser: c.browser || 'Browser' }));
+  }
+  function announceExtensions() {
+    broadcastDesktops({ type: 'extensions', extensions: extensionList() });
+  }
+  // Pairing: for a short time the desktop app asks for, an extension that has
+  // no token (or a rejected one) may ask for it instead of having it pasted.
+  // Only sockets from an extension origin can pair.
+  let pairingUntil = 0;
   // Extensions read Gemini's images and pages only while a desktop app listens.
   function announceDesktops() {
     const text = JSON.stringify({ type: 'desktops', count: desktops().length });
@@ -170,6 +184,15 @@ function createBridgeServer(options = {}) {
       }
 
       if (!authed) {
+        if (msg.type === 'pair') {
+          if (Date.now() < pairingUntil && /^(chrome-extension|moz-extension):\/\//i.test(origin)) {
+            send({ type: 'pair.ok', token });
+          } else {
+            send({ type: 'pair.denied', message: 'Open the WebLLM app to connect this browser.' });
+            ws.close(4004, 'not pairing');
+          }
+          return;
+        }
         if (msg.type === 'hello' && msg.token === token) {
           authed = true;
           clearTimeout(authTimer);
@@ -178,10 +201,11 @@ function createBridgeServer(options = {}) {
           clients.add(client);
           send({
             type: 'hello.ok', version: VERSION, sessions: sessions.list(), allowAnyCommand, clientId: client.id,
-            ...(client.role === 'desktop' ? { tabs: tabList(), mediaDir: media.root } : {}),
+            ...(client.role === 'desktop' ? { tabs: tabList(), mediaDir: media.root, extensions: extensionList() } : {}),
             ...(client.role === 'extension' ? { desktops: desktops().length } : {})
           });
           if (client.role === 'desktop') announceDesktops();
+          if (client.role === 'extension') announceExtensions();
         } else {
           send({ type: 'auth.error', message: 'invalid token' });
           ws.close(4002, 'unauthorized');
@@ -203,6 +227,7 @@ function createBridgeServer(options = {}) {
           }
         }
         if (client.tabs.size) broadcastDesktops({ type: 'tabs', tabs: tabList() });
+        announceExtensions();
       } else if (client.role === 'desktop') {
         for (const [relayId, desktop] of relays) if (desktop === client) relays.delete(relayId);
         announceDesktops();
@@ -294,6 +319,17 @@ function createBridgeServer(options = {}) {
           return;
         }
 
+        // The desktop app opens (or closes) the pairing window while it sets up
+        // a browser. At most five minutes.
+        case 'pair.start':
+        case 'pair.stop': {
+          if (client.role !== 'desktop') return;
+          const seconds = Math.min(Math.max(Number(msg.seconds) || 120, 1), 300);
+          pairingUntil = msg.type === 'pair.start' ? Date.now() + seconds * 1000 : 0;
+          send({ type: 'pair.state', reqId, open: pairingUntil > Date.now(), until: pairingUntil });
+          return;
+        }
+
         // Reload the extension in every connected browser (after an update).
         case 'extension.reload': {
           if (client.role !== 'desktop') return;
@@ -307,7 +343,7 @@ function createBridgeServer(options = {}) {
           if (client.role !== 'desktop') return;
           const ext = extensions().find((c) => c.id === msg.clientId) || extensions()[0];
           if (!ext) {
-            send({ type: 'relay.reply', relayId: msg.relayId, ok: false, message: 'No browser with the LLM2Shell extension is connected.' });
+            send({ type: 'relay.reply', relayId: msg.relayId, ok: false, message: 'No browser with the WebLLM extension is connected.' });
             return;
           }
           relay(ext, msg.relayId, { type: 'browser.request', action: msg.action, payload: msg.payload || {} });
@@ -567,7 +603,7 @@ if (require.main === module) {
       console.log(`  Listening : ws://127.0.0.1:${actual}`);
       console.log(`  Token     : ${token}`);
       console.log('');
-      console.log('  Next: click LLM2Shell in your browser’s toolbar and paste the token.');
+      console.log('  Next: click WebLLM in your browser’s toolbar and paste the token.');
       console.log('  Keep this window open while you use ChatGPT / Gemini / Claude.');
       console.log('');
       if (allowAnyCommand) {

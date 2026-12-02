@@ -22,5 +22,12 @@ contextBridge.exposeInMainWorld('llm2shell', {
   bridgeInfo: () => ipcRenderer.invoke('app:bridgeInfo'),
   stopBridge: () => ipcRenderer.invoke('app:stopBridge'),
   copyToken: () => ipcRenderer.invoke('app:copyToken'),
+  appInfo: () => ipcRenderer.invoke('app:info'),
+  browsers: () => ipcRenderer.invoke('setup:browsers'),
+  extensionDir: () => ipcRenderer.invoke('setup:extensionDir'),
+  openBrowser: (id) => ipcRenderer.invoke('setup:openBrowser', id),
+  copyText: (text) => ipcRenderer.invoke('setup:copy', text),
+  showExtension: () => ipcRenderer.invoke('setup:showExtension'),
+  dragExtension: () => ipcRenderer.send('setup:dragExtension'),
   onBridgeExit: (listener) => ipcRenderer.on('bridge:child', (_event, info) => listener(info))
 });

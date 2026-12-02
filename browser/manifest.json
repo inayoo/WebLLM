@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "LLM2Shell — AI Web Terminal Bridge",
-  "version": "0.2.2",
+  "name": "WebLLM",
+  "version": "0.3.0",
   "description": "Run shell commands suggested by ChatGPT, Gemini or Claude in a local terminal, with human approval or in Agentic mode, then send the output back to the chat.",
   "permissions": ["storage", "tabs"],
   "host_permissions": [
@@ -41,7 +41,7 @@
   ],
   "options_page": "options.html",
   "action": {
-    "default_title": "LLM2Shell",
+    "default_title": "WebLLM",
     "default_popup": "popup.html"
   }
 }

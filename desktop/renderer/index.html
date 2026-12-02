@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src file: 'unsafe-inline'; font-src file: data:; img-src file: data: https: blob:; media-src file:; frame-src file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>LLM2Shell</title>
+  <title>WebLLM</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,7 +18,7 @@
         <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
           <defs><linearGradient id="mark-gradient" gradientUnits="userSpaceOnUse" x1="4" y1="5" x2="20" y2="19"><stop offset="0" stop-color="#4796e3"/><stop offset="0.55" stop-color="#9177c7"/><stop offset="1" stop-color="#ca6673"/></linearGradient></defs>
           <path d="M5 6l6 6-6 6" stroke="url(#mark-gradient)"/><path d="M13.5 18h6" stroke="url(#mark-gradient)"/>
-        </svg>LLM2Shell
+        </svg>WebLLM
       </div>
       <nav class="nav">
         <button type="button" class="nav-item" id="btn-new" title="New chat (Ctrl+N)">
@@ -141,6 +141,7 @@
     </section>
   </div>
 
+  <div id="onboarding" class="onboarding" role="dialog" aria-modal="true" aria-label="Set up WebLLM" hidden></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <div id="modal" class="modal" hidden></div>
 

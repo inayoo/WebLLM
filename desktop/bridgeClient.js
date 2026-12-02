@@ -17,7 +17,7 @@ const WebSocket = require('ws');
 const DEFAULT_URL = 'ws://127.0.0.1:' + (parseInt(process.env.AWT_PORT, 10) || 8765);
 const TOKEN_FILE = path.join(__dirname, '..', 'bridge', '.token');
 
-function readToken(file = TOKEN_FILE) {
+function readToken(file = process.env.AWT_TOKEN_FILE || TOKEN_FILE) {
   if (process.env.AWT_TOKEN) return process.env.AWT_TOKEN;
   try { return fs.readFileSync(file, 'utf8').trim(); } catch (_) { return ''; }
 }

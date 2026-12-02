@@ -1,0 +1,73 @@
+name: Windows installer
+
+# Builds WebLLM-Setup-<version>.exe on a clean Windows machine, installs it
+# silently, and checks that the installed app and its bridge work.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run the tests
+        run: npm test
+
+      - name: Build the installer
+        run: npm run dist
+
+      - name: Install it and check the installed app
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter 'WebLLM-Setup-*.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'No installer was built.' }
+          "Installer: $($setup.Name) ($([math]::Round($setup.Length / 1MB, 1)) MB)"
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\WebLLM'
+          foreach ($file in 'WebLLM.exe', 'resources\app\desktop\main.js', 'resources\app\bridge\server.js', 'resources\app\browser\manifest.json', 'resources\app\node_modules\ws\package.json') {
+            if (-not (Test-Path (Join-Path $dir $file))) { throw "Missing after install: $file" }
+          }
+          'Installed files are in place.'
+
+          # The installed app runs the bridge as Node: start it the same way and use it.
+          $token = Join-Path $env:RUNNER_TEMP 'bridge-token'
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $env:AWT_TOKEN_FILE = $token
+          $bridge = Start-Process -FilePath (Join-Path $dir 'WebLLM.exe') -ArgumentList "`"$(Join-Path $dir 'resources\app\bridge\server.js')`"" -PassThru
+          Start-Sleep -Seconds 5
+          node scripts/smoke-bridge.js $token
+          if ($LASTEXITCODE -ne 0) { throw 'The installed bridge did not work.' }
+          Stop-Process -Id $bridge.Id -Force
+          Remove-Item Env:ELECTRON_RUN_AS_NODE, Env:AWT_TOKEN_FILE
+
+          # The app window starts and stays up.
+          $app = Start-Process -FilePath (Join-Path $dir 'WebLLM.exe') -PassThru
+          Start-Sleep -Seconds 12
+          if ($app.HasExited) { throw "WebLLM exited with code $($app.ExitCode)." }
+          'WebLLM started and kept running.'
+          Get-Process WebLLM -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          # Uninstall cleanly.
+          $uninstaller = Get-ChildItem $dir -Filter 'Uninstall WebLLM.exe' | Select-Object -First 1
+          if ($uninstaller) { Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait; 'Uninstalled.' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebLLM-installer
+          path: dist/WebLLM-Setup-*.exe
+          if-no-files-found: error

@@ -34,6 +34,7 @@
     bridgeOwned: false,    // the app started the bridge, so it can turn it off
     bridgeStarting: false,
     autoStartChecked: false,
+    extensions: null,      // browsers with the extension connected (null: not known yet)
     tabs: new Map(),       // key -> tab state from the extension
     sessions: new Map(),   // key -> session
     order: [],
@@ -468,7 +469,7 @@
     box.appendChild(lines);
     var tools = el('span', 'status-tools');
     if (st !== 'no-token') {
-      var key = button('', 'icon-btn small-icon key-btn', 'Copy the bridge token, to paste in the LLM2Shell button of your browser’s toolbar');
+      var key = button('', 'icon-btn small-icon key-btn', 'Copy the bridge token, to paste in the WebLLM button of your browser’s toolbar');
       key.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M17 6l3 3"/><path d="M15 8l2 2"/></svg>';
       key.onclick = copyToken;
       tools.appendChild(key);
@@ -510,7 +511,7 @@
     actions.innerHTML = '';
     renderSitePicker(!s && online());
     if (!online()) {
-      title.textContent = state.status.state === 'connecting' ? 'Connecting…' : 'LLM2Shell is offline';
+      title.textContent = state.status.state === 'connecting' ? 'Connecting…' : 'WebLLM is offline';
       note.innerHTML = 'Turn the bridge on here or with the switch at the bottom left, or run <code>npm.cmd run start:agentic</code> in the project folder. A bridge turned on here stops when you close the app and starts again when you open it.';
       var normal = button('Start bridge', 'btn primary', 'The AI’s commands run only when you press Run');
       normal.onclick = function () { startBridge(false); };
@@ -534,7 +535,14 @@
       return;
     }
     title.textContent = 'Where should we start?';
-    if (!state.order.length) note.textContent = 'Your message opens a new ' + ai() + ' chat in the browser with the LLM2Shell extension.';
+    if (state.extensions && !state.extensions.length && !state.order.length) {
+      note.textContent = 'No browser has the WebLLM extension connected yet.';
+      var setup = button('Set up a browser', 'btn primary', 'Add the extension to your browser');
+      setup.onclick = openOnboarding;
+      actions.appendChild(setup);
+      return;
+    }
+    if (!state.order.length) note.textContent = 'Your message opens a new ' + ai() + ' chat in the browser with the WebLLM extension.';
   }
 
   // New chat screen: open the chat in Gemini or ChatGPT.
@@ -1746,7 +1754,7 @@
 
   function reloadExtension() {
     confirmDialog('Reload the extension?', [
-      'The LLM2Shell extension reloads in your browser and refreshes its Gemini, ChatGPT and Claude tabs, so they run the latest version. A message you were typing in one of those tabs is lost, and Agentic mode turns off in those tabs.'
+      'The WebLLM extension reloads in your browser and refreshes its Gemini, ChatGPT and Claude tabs, so they run the latest version. A message you were typing in one of those tabs is lost, and Agentic mode turns off in those tabs.'
     ], 'Reload', 'Cancel').then(function (yes) {
       if (!yes) return;
       api.send({ type: 'extension.reload', reqId: randomId('xr_') }).then(function (ok) {
@@ -1807,7 +1815,7 @@
   function copyToken() {
     api.copyToken().then(function (reply) {
       if (!reply.ok) toast(reply.message, true);
-      else toast('Token copied. Click LLM2Shell in your browser’s toolbar and paste it.');
+      else toast('Token copied. Click WebLLM in your browser’s toolbar and paste it.');
     });
   }
 
@@ -1820,11 +1828,219 @@
     startBridge(auto === 'agentic', true);
   }
 
+  // ----------------------------------------------------------- onboarding
+  // First run of the installed app: pick a browser, add the extension to it,
+  // and wait until it connects. The bridge is turned on, and pairing opened,
+  // so the extension gets the token without pasting it.
+  var BROWSER_COLORS = { chrome: '#4285f4', edge: '#0c8ce9', brave: '#fb542b', vivaldi: '#ef3939', operagx: '#fa1e4e', opera: '#ff1b2d' };
+  var onboarding = { open: false, step: 'browser', browsers: null, picked: null, dir: '', opened: false, pairTimer: null };
+
+  function openOnboarding() {
+    onboarding.open = true;
+    onboarding.step = 'browser';
+    onboarding.opened = false;
+    renderOnboarding();
+    if (api.browsers) {
+      api.browsers().then(function (list) {
+        onboarding.browsers = list || [];
+        if (!onboarding.picked && onboarding.browsers.length) onboarding.picked = onboarding.browsers[0].id;
+        renderOnboarding();
+      });
+    } else {
+      onboarding.browsers = [];
+    }
+  }
+
+  function finishOnboarding() {
+    store.set('webllm.onboarded', 'yes');
+    onboarding.open = false;
+    stopPairing();
+    renderOnboarding();
+    renderAll();
+  }
+
+  function startPairing() {
+    if (onboarding.pairTimer) return;
+    // Turn the bridge on if it is off, then keep the pairing window open
+    // while this step is on screen.
+    if (!online() && !state.bridgeStarting) startBridge(store.get('llm2shell.bridgeAuto') === 'agentic', true);
+    onboarding.pair = function () {
+      if (online()) api.send({ type: 'pair.start', seconds: 150, reqId: randomId('pair_') });
+    };
+    onboarding.pair();
+    onboarding.pairTimer = setInterval(onboarding.pair, 5000);
+  }
+  function stopPairing() {
+    if (!onboarding.pairTimer) return;
+    clearInterval(onboarding.pairTimer);
+    onboarding.pairTimer = null;
+    if (online()) api.send({ type: 'pair.stop', reqId: randomId('pair_') });
+  }
+
+  function browserBadge(b) {
+    var badge = el('span', 'ob-browser-badge', (b.name.replace(/^(Google|Microsoft) /, '')[0] || '?'));
+    badge.style.background = BROWSER_COLORS[b.id] || '#5f6368';
+    return badge;
+  }
+
+  function stepItem(number, title, body) {
+    var li = el('li', 'ob-step');
+    li.appendChild(el('span', 'ob-num', String(number)));
+    var text = el('div', 'ob-step-body');
+    text.appendChild(el('div', 'ob-step-title', title));
+    if (body) text.appendChild(body);
+    li.appendChild(text);
+    return li;
+  }
+
+  function renderOnboarding() {
+    var layer = $('onboarding');
+    if (!layer) return;
+    layer.hidden = !onboarding.open;
+    if (!onboarding.open) { layer.innerHTML = ''; return; }
+    layer.innerHTML = '';
+    var card = el('div', 'ob-card');
+    layer.appendChild(card);
+    var mark = el('div', 'ob-mark');
+    mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l6 6-6 6" stroke="url(#mark-gradient)"/><path d="M13.5 18h6" stroke="url(#mark-gradient)"/></svg>';
+    card.appendChild(mark);
+
+    if (onboarding.step === 'browser') {
+      stopPairing();
+      card.appendChild(el('h1', 'ob-title', 'Welcome to WebLLM'));
+      card.appendChild(el('p', 'ob-lead', 'Run the commands ChatGPT, Gemini and Claude write, on this computer, from the chats you already use. First, pick the browser you use for them.'));
+      var grid = el('div', 'ob-browsers');
+      grid.setAttribute('role', 'radiogroup');
+      grid.setAttribute('aria-label', 'Browser');
+      if (onboarding.browsers === null) {
+        grid.appendChild(el('p', 'ob-muted', 'Looking for browsers…'));
+      } else if (!onboarding.browsers.length) {
+        grid.appendChild(el('p', 'ob-muted', 'No supported browser was found. WebLLM works with Google Chrome, Microsoft Edge, Opera, Opera GX, Brave and Vivaldi.'));
+      }
+      (onboarding.browsers || []).forEach(function (b) {
+        var opt = button('', 'ob-browser' + (onboarding.picked === b.id ? ' on' : ''));
+        opt.setAttribute('role', 'radio');
+        opt.setAttribute('aria-checked', String(onboarding.picked === b.id));
+        opt.appendChild(browserBadge(b));
+        opt.appendChild(el('span', 'ob-browser-name', b.name));
+        opt.onclick = function () { onboarding.picked = b.id; renderOnboarding(); };
+        grid.appendChild(opt);
+      });
+      card.appendChild(grid);
+      var actions = el('div', 'ob-actions');
+      var skip = button('Skip setup', 'btn ob-link');
+      skip.onclick = finishOnboarding;
+      var next = button('Continue', 'btn primary');
+      next.disabled = !onboarding.picked;
+      next.onclick = function () {
+        onboarding.step = 'extension';
+        api.extensionDir().then(function (reply) {
+          if (!reply.ok) { toast(reply.message, true); return; }
+          onboarding.dir = reply.dir;
+          renderOnboarding();
+        });
+        renderOnboarding();
+      };
+      actions.appendChild(skip);
+      actions.appendChild(next);
+      card.appendChild(actions);
+      return;
+    }
+
+    // Step 2: add the extension, then wait for it to connect.
+    var browser = (onboarding.browsers || []).find(function (b) { return b.id === onboarding.picked; }) || { id: '', name: 'your browser', extensionsUrl: 'chrome://extensions' };
+    var connected = state.extensions && state.extensions.length ? state.extensions[0] : null;
+    if (!connected) startPairing(); else stopPairing();
+    card.appendChild(el('h1', 'ob-title', 'Add WebLLM to ' + browser.name));
+    card.appendChild(el('p', 'ob-lead', 'Browsers only let you add an extension like this one yourself. It takes three steps, once.'));
+    var steps = el('ol', 'ob-steps');
+
+    var open = el('div', 'ob-row');
+    var openBtn = button(onboarding.opened ? 'Open ' + browser.name + ' again' : 'Open ' + browser.name, 'btn');
+    openBtn.onclick = function () {
+      api.openBrowser(browser.id).then(function (reply) {
+        if (!reply.ok) { toast(reply.message, true); return; }
+        onboarding.opened = true;
+        renderOnboarding();
+      });
+    };
+    open.appendChild(openBtn);
+    var url = el('code', 'ob-code', browser.extensionsUrl);
+    open.appendChild(url);
+    var copyUrl = button('Copy', 'btn ob-small');
+    copyUrl.onclick = function () { api.copyText(browser.extensionsUrl); toast('Copied ' + browser.extensionsUrl); };
+    open.appendChild(copyUrl);
+    var openBody = el('div');
+    openBody.appendChild(open);
+    openBody.appendChild(el('p', 'ob-hint', onboarding.opened
+      ? 'The address is copied. Paste it into the address bar of a new tab and press Enter.'
+      : 'Opens ' + browser.name + ' and copies this address. Paste it into the address bar and press Enter.'));
+    steps.appendChild(stepItem(1, 'Open the extensions page', openBody));
+
+    steps.appendChild(stepItem(2, 'Turn on Developer mode', el('p', 'ob-hint', 'It is a switch on that page, at the top or in the sidebar.')));
+
+    var dropBody = el('div');
+    var folder = el('div', 'ob-folder');
+    folder.draggable = true;
+    folder.title = 'Drag onto the extensions page';
+    folder.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+    var folderText = el('span', 'ob-folder-text');
+    folderText.appendChild(el('span', 'ob-folder-name', 'WebLLM extension'));
+    folderText.appendChild(el('span', 'ob-folder-path', onboarding.dir || 'Preparing…'));
+    folder.appendChild(folderText);
+    folder.appendChild(el('span', 'ob-drag', 'Drag me'));
+    folder.addEventListener('dragstart', function (e) { e.preventDefault(); api.dragExtension(); });
+    dropBody.appendChild(folder);
+    var alt = el('p', 'ob-hint');
+    alt.appendChild(document.createTextNode('Or click Load unpacked and choose this folder. '));
+    var copyPath = button('Copy folder path', 'btn ob-link');
+    copyPath.onclick = function () { api.copyText(onboarding.dir); toast('Folder path copied.'); };
+    alt.appendChild(copyPath);
+    var show = button('Show folder', 'btn ob-link');
+    show.onclick = function () { api.showExtension(); };
+    alt.appendChild(show);
+    dropBody.appendChild(alt);
+    steps.appendChild(stepItem(3, 'Drag this folder onto the page', dropBody));
+    card.appendChild(steps);
+
+    var status = el('div', 'ob-status' + (connected ? ' ok' : ''));
+    status.setAttribute('role', 'status');
+    if (connected) {
+      status.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+      status.appendChild(document.createTextNode('Connected to ' + connected.browser + '. You are all set.'));
+    } else {
+      status.appendChild(el('span', 'ob-spinner'));
+      status.appendChild(document.createTextNode(online() ? 'Waiting for ' + browser.name + ' to connect…' : 'Turning on the bridge…'));
+    }
+    card.appendChild(status);
+
+    var row = el('div', 'ob-actions');
+    var back = button('Back', 'btn ob-link');
+    back.onclick = function () { onboarding.step = 'browser'; renderOnboarding(); };
+    row.appendChild(back);
+    var done = button(connected ? 'Open WebLLM' : 'Skip for now', connected ? 'btn primary' : 'btn');
+    done.onclick = finishOnboarding;
+    row.appendChild(done);
+    card.appendChild(row);
+  }
+
+  function maybeOnboard() {
+    if (store.get('webllm.onboarded') === 'yes' || !api.appInfo) return;
+    api.appInfo().then(function (info) {
+      if (info && info.packaged && store.get('webllm.onboarded') !== 'yes') openOnboarding();
+    });
+  }
+
   // --------------------------------------------------------------- wiring
   function onStatus(status) {
     var was = state.status.state;
     state.status = status;
     if (status.hello) state.hello = status.hello;
+    if (status.state === 'online' && status.hello && status.hello.extensions) state.extensions = status.hello.extensions;
+    if (status.state !== 'online') state.extensions = [];
+    // Open pairing the moment the bridge comes up during setup.
+    if (onboarding.pairTimer && status.state === 'online' && was !== 'online') onboarding.pair();
+    if (onboarding.open) renderOnboarding();
     if (status.state === 'online') state.bridgeStarting = false;
     if (status.state !== was && api.bridgeInfo) {
       api.bridgeInfo().then(function (info) {
@@ -1846,6 +2062,11 @@
       case 'term': applyTerm(msg); break;
       case 'chat.media': applyChatMedia(msg); break;
       case 'notice': applyNotice(msg); break;
+      case 'extensions':
+        state.extensions = Array.isArray(msg.extensions) ? msg.extensions : [];
+        if (onboarding.open) renderOnboarding();
+        renderWelcome();
+        break;
       case 'error': if (msg.message) toast(msg.message, true); break;
       default: break;
     }
@@ -2006,6 +2227,7 @@
       });
     }
     api.status().then(function (status) { if (!live) onStatus(status); });
+    maybeOnboard();
   }
 
   start();

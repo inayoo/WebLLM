@@ -209,7 +209,7 @@ const PRIVATE_KEY_BODY = /^[A-Za-z0-9+/=]{40,}$/;
  * Scan one document.
  *
  * @param {string} text
- * @param {{denylist?: string[]}} [options]
+ * @param {{denylist?: string[], skipRules?: string[]}} [options]
  * @returns {Array<{rule:string,severity:string,line:number,column:number,match:string}>}
  */
 function scanText(text, options = {}) {
@@ -219,13 +219,14 @@ function scanText(text, options = {}) {
   const denylist = (options.denylist || [])
     .map((t) => String(t).trim())
     .filter((t) => t && !t.startsWith('#'));
+  const rules = LINE_RULES.filter((rule) => !(options.skipRules || []).includes(rule.id));
 
   const lines = text.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    for (const rule of LINE_RULES) {
+    for (const rule of rules) {
       const hit = rule.find(line);
       if (!hit) continue;
       hits.push({

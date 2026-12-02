@@ -54,6 +54,51 @@ describe('bridge relay between the desktop app and browser tabs', () => {
 
   afterEach(async () => { await bridge.close(); });
 
+  it('pairs a browser extension only while the desktop app asks, and tells the app it connected', async () => {
+    // A raw socket that can pair, from a given Origin.
+    const raw = async (origin) => {
+      const ws = new WebSocket('ws://127.0.0.1:' + bridge.port, origin ? { origin } : {});
+      const inbox = [];
+      let closed = false;
+      ws.on('message', (data) => inbox.push(JSON.parse(data.toString())));
+      ws.on('close', () => { closed = true; });
+      await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
+      const wait = async (test) => { for (let i = 0; i < 200 && !test(); i++) await new Promise((r) => setTimeout(r, 10)); };
+      return { ws, inbox, wait, closed: () => closed, send: (m) => ws.send(JSON.stringify(m)) };
+    };
+    const EXT = 'chrome-extension://abcdefghijklmnop';
+
+    const early = await raw(EXT);
+    early.send({ type: 'pair', client: 'extension' });
+    await early.wait(() => early.closed());
+    expect(early.inbox).toEqual([expect.objectContaining({ type: 'pair.denied' })]);
+
+    const desktop = await connect(bridge.port, { client: 'desktop' });
+    expect(desktop.hello.extensions).toEqual([]);
+    desktop.send({ type: 'pair.start', seconds: 60, reqId: 'p1' });
+    await expect(desktop.next((m) => m.type === 'pair.state')).resolves.toMatchObject({ open: true });
+
+    // A local script without an extension origin still cannot pair.
+    const script = await raw('');
+    script.send({ type: 'pair' });
+    await script.wait(() => script.closed());
+    expect(script.inbox[0]).toMatchObject({ type: 'pair.denied' });
+
+    const ext = await raw(EXT);
+    ext.send({ type: 'pair', client: 'extension' });
+    await ext.wait(() => ext.inbox.length);
+    expect(ext.inbox[0]).toEqual({ type: 'pair.ok', token: TOKEN });
+    ext.send({ type: 'hello', token: TOKEN, client: 'extension', browser: 'Opera GX' });
+    await ext.wait(() => ext.inbox.some((m) => m.type === 'hello.ok'));
+    await expect(desktop.next((m) => m.type === 'extensions')).resolves.toMatchObject({ extensions: [{ browser: 'Opera GX' }] });
+
+    ext.ws.close();
+    await expect(desktop.next((m) => m.type === 'extensions')).resolves.toMatchObject({ extensions: [] });
+    desktop.send({ type: 'pair.stop', reqId: 'p2' });
+    await expect(desktop.next((m) => m.type === 'pair.state')).resolves.toMatchObject({ open: false });
+    desktop.close();
+  });
+
   it('shares the extension’s tabs with desktop clients, keyed by client and tab', async () => {
     const desktop = await connect(bridge.port, { client: 'desktop' });
     expect(desktop.hello).toMatchObject({ tabs: [], mediaDir: mediaRoot });

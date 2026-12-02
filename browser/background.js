@@ -85,17 +85,17 @@ function getConfig() {
   });
 }
 
+// With no token, or one the bridge rejected, the socket asks to pair instead:
+// while the desktop app is setting up this browser, the bridge hands over the
+// token and the extension saves it.
 async function ensureConnection() {
   const cfg = await getConfig();
-  if (!cfg.token) {
-    broadcastStatus('no-token');
-    return false;
-  }
+  if (!cfg.token) broadcastStatus('no-token');
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-    return true;
+    return Boolean(cfg.token);
   }
   connect(cfg);
-  return true;
+  return Boolean(cfg.token);
 }
 
 function connect(cfg) {
@@ -110,7 +110,11 @@ function connect(cfg) {
 
   socket.onopen = () => {
     try {
-      socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName() }));
+      if (cfg.token && !tokenRejected) {
+        socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName() }));
+      } else {
+        socket.send(JSON.stringify({ type: 'pair', client: 'extension', browser: browserName() }));
+      }
     } catch (_) {}
   };
 
@@ -199,6 +203,15 @@ function handleBridgeMessage(msg) {
     broadcastStatus('desktops');
     return;
   }
+  if (msg.type === 'pair.ok' && typeof msg.token === 'string' && msg.token) {
+    // Paired: keep the token and sign in on this same socket.
+    tokenRejected = false;
+    chrome.storage.local.set({ bridgeToken: msg.token }, () => {
+      send({ type: 'hello', token: msg.token, client: 'extension', browser: browserName() }, false);
+    });
+    return;
+  }
+  if (msg.type === 'pair.denied') return; // the socket closes; it tries again later
   if (msg.type === 'hello.ok') {
     connected = true;
     tokenRejected = false;

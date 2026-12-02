@@ -20,6 +20,18 @@ const { app, BrowserWindow, ipcMain, shell, Notification, nativeImage, Menu, cli
 const { BridgeClient, readToken } = require('./bridgeClient');
 
 const ICON = path.join(__dirname, 'assets', 'icon.png');
+const APP_ID = 'com.webllm.app';
+
+// The installed app keeps its token and MCP list in its own data folder (its
+// program folder may not be writable); a copy run from source keeps using
+// bridge/.token next to the code. Set before the bridge client reads it.
+// WEBLLM_PACKAGED=1 runs a source copy the way the installed app runs (for testing).
+const PACKAGED = app.isPackaged || process.env.WEBLLM_PACKAGED === '1';
+app.setName(PACKAGED ? 'WebLLM' : 'LLM2Shell');
+if (PACKAGED) {
+  process.env.AWT_TOKEN_FILE = process.env.AWT_TOKEN_FILE || path.join(app.getPath('userData'), 'bridge-token');
+  process.env.AWT_MCP_CONFIG = process.env.AWT_MCP_CONFIG || path.join(app.getPath('userData'), 'mcp.json');
+}
 let win = null;
 let bridge = null;
 let mediaDir = '';
@@ -35,8 +47,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
-app.setName('LLM2Shell');
-if (process.platform === 'win32') app.setAppUserModelId('LLM2Shell');
+if (process.platform === 'win32') app.setAppUserModelId(PACKAGED ? APP_ID : 'LLM2Shell');
 
 function toRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -48,7 +59,7 @@ function createWindow() {
     height: 900,
     minWidth: 980,
     minHeight: 620,
-    title: 'LLM2Shell',
+    title: 'WebLLM',
     backgroundColor: '#131314',
     icon: fs.existsSync(ICON) ? nativeImage.createFromPath(ICON) : undefined,
     titleBarStyle: 'hidden',
@@ -242,6 +253,105 @@ function startBridgeChild(agentic, restarting) {
   if (bridge) bridge.retry(400);
   return { ok: true, log: logFile };
 }
+
+// ------------------------------------------------------------ onboarding
+// Chromium browsers installed for this user, from the Windows list of
+// browsers (StartMenuInternet) plus the usual per-user install folders.
+const BROWSER_KINDS = [
+  { id: 'chrome', name: 'Google Chrome', exe: /\\chrome\.exe$/i, scheme: 'chrome' },
+  { id: 'edge', name: 'Microsoft Edge', exe: /\\msedge\.exe$/i, scheme: 'edge' },
+  { id: 'brave', name: 'Brave', exe: /\\brave\.exe$/i, scheme: 'brave' },
+  { id: 'vivaldi', name: 'Vivaldi', exe: /\\vivaldi\.exe$/i, scheme: 'vivaldi' },
+  { id: 'operagx', name: 'Opera GX', exe: /Opera GX.*\\(opera|launcher)\.exe$/i, scheme: 'opera' },
+  { id: 'opera', name: 'Opera', exe: /\\Opera\\(opera|launcher)\.exe$/i, scheme: 'opera' }
+];
+
+function registryBrowserPaths() {
+  const found = [];
+  for (const hive of ['HKCU', 'HKLM']) {
+    let out = '';
+    try {
+      out = cp.execFileSync('reg', ['query', hive + '\\SOFTWARE\\Clients\\StartMenuInternet', '/s'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    } catch (_) { continue; }
+    let key = '';
+    for (const line of out.split(/\r?\n/)) {
+      if (/^HKEY_/.test(line)) { key = line; continue; }
+      const value = /^\s+\(Default\)\s+REG_\w+\s+(.+)$/.exec(line);
+      if (value && /\\shell\\open\\command$/i.test(key)) {
+        const exe = /^"([^"]+)"|^(\S+\.exe)/i.exec(value[1].trim());
+        if (exe) found.push(exe[1] || exe[2]);
+      }
+    }
+  }
+  return found;
+}
+
+function detectBrowsers() {
+  if (process.platform !== 'win32') return [];
+  const local = process.env.LOCALAPPDATA || '';
+  const programs = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
+  const guesses = [
+    path.join(local, 'Programs', 'Opera GX', 'opera.exe'),
+    path.join(local, 'Programs', 'Opera', 'opera.exe'),
+    path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(local, 'Vivaldi', 'Application', 'vivaldi.exe'),
+    ...programs.map((p) => path.join(p, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+    ...programs.map((p) => path.join(p, 'Microsoft', 'Edge', 'Application', 'msedge.exe')),
+    ...programs.map((p) => path.join(p, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'))
+  ];
+  const list = [];
+  for (const exe of registryBrowserPaths().concat(guesses)) {
+    const kind = BROWSER_KINDS.find((k) => k.exe.test(exe));
+    if (!kind || list.some((b) => b.id === kind.id)) continue;
+    try { if (!fs.statSync(exe).isFile()) continue; } catch (_) { continue; }
+    list.push({ id: kind.id, name: kind.name, exe, extensionsUrl: kind.scheme + '://extensions' });
+  }
+  return list;
+}
+
+// The extension is loaded "unpacked" from a folder that stays put across app
+// updates; each start refreshes its files from the app.
+function extensionDir() {
+  return path.join(app.getPath('userData'), 'browser-extension');
+}
+function syncExtension() {
+  const source = path.join(__dirname, '..', 'browser');
+  const target = extensionDir();
+  fs.mkdirSync(target, { recursive: true });
+  fs.cpSync(source, target, { recursive: true, force: true });
+  return target;
+}
+
+ipcMain.handle('app:info', () => ({ packaged: PACKAGED, version: app.getVersion(), platform: process.platform }));
+ipcMain.handle('setup:browsers', () => detectBrowsers());
+ipcMain.handle('setup:extensionDir', () => {
+  try { return { ok: true, dir: syncExtension() }; } catch (error) { return { ok: false, message: 'Could not prepare the extension folder: ' + error.message }; }
+});
+// Bring the browser forward and put its extensions page address on the
+// clipboard: browsers do not open their own pages from outside.
+ipcMain.handle('setup:openBrowser', (_event, id) => {
+  const browser = detectBrowsers().find((b) => b.id === id);
+  if (!browser) return { ok: false, message: 'That browser was not found.' };
+  clipboard.writeText(browser.extensionsUrl);
+  try {
+    const child = cp.spawn(browser.exe, [], { detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+  } catch (error) {
+    return { ok: false, message: 'Could not open ' + browser.name + ': ' + error.message };
+  }
+  return { ok: true, url: browser.extensionsUrl };
+});
+ipcMain.handle('setup:copy', (_event, text) => { clipboard.writeText(String(text || '').slice(0, 2000)); return true; });
+ipcMain.handle('setup:showExtension', () => { shell.openPath(extensionDir()); return true; });
+// Drag the extension folder out of the app onto the browser's extensions page.
+ipcMain.on('setup:dragExtension', (event) => {
+  const dir = extensionDir();
+  if (!fs.existsSync(dir)) return;
+  const icon = fs.existsSync(ICON) ? nativeImage.createFromPath(ICON).resize({ width: 48, height: 48 }) : nativeImage.createEmpty();
+  event.sender.startDrag({ file: dir, icon });
+});
 
 app.on('will-quit', () => {
   if (bridgeChild) { try { bridgeChild.kill(); } catch (_) {} }

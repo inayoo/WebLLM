@@ -53,7 +53,9 @@ const MediaStore = require('../src/bridge/mediaStore');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8765;
-const VERSION = '0.3.0';
+const VERSION = (() => {
+  try { return require('../package.json').version; } catch (_) { return '0.0.0'; }
+})();
 
 // The installed app keeps the token in its own data folder (AWT_TOKEN_FILE),
 // since its program folder may not be writable.

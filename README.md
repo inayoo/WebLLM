@@ -165,9 +165,13 @@ All features are described in [Desktop app](#desktop-app) below.
 
 ### Updating
 
-**Installer:** run the newer `WebLLM-Setup-<version>.exe`. It updates the app
-and the extension folder in place; click the **reload** button next to the
-bridge status so your browser loads the new extension.
+**Installed app: automatic.** WebLLM checks GitHub Releases when it starts and
+every few hours, downloads a new version in the background, and shows
+**Update ready** above the bridge status. Click **Restart**, or it installs
+the next time you close WebLLM. After updating, it reloads the browser
+extension so it runs the new version (when the extension was added from the
+app's own folder, `%APPDATA%\WebLLM\browser-extension`). Version 0.3.0 has no
+updater: install a newer release once by hand.
 
 **Source:**
 
@@ -186,10 +190,21 @@ version.
 npm.cmd run dist
 ```
 
-writes `dist\WebLLM-Setup-<version>.exe` (Windows, x64). The
-[Windows installer workflow](.github/workflows/windows-installer.yml) builds it
-on GitHub for every `v*` tag, installs it silently, and checks that the
-installed app and its bridge work. `WEBLLM_PACKAGED=1 npm.cmd run desktop`
+writes `dist\WebLLM-Setup-<version>.exe` (Windows, x64).
+
+**Releases are automatic.** Every push to `main` runs the
+[Release workflow](.github/workflows/release.yml) on GitHub (about five
+minutes): it runs the tests, builds the installer, installs it silently and
+checks the app and its bridge, then publishes a release with the zip (installer,
+extension, `README.txt`) and the files the auto-update uses. A second job
+installs the previous release and checks that it updates itself to the new one.
+
+- The version is `major.minor` from `package.json` plus the build number as
+  the patch (`0.3.1`, `0.3.2`, …). Change `major.minor` in `package.json` for a
+  bigger step.
+- Pushes that only change `*.md` files or `docs/`, or whose commit message
+  contains `[skip release]`, do not make a release.
+- The zip's guide is [`packaging/README.txt`](packaging/README.txt). `WEBLLM_PACKAGED=1 npm.cmd run desktop`
 runs a source copy the way the installed app runs (its own data folder in
 `%APPDATA%\WebLLM` and the first-run setup).
 

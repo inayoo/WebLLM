@@ -2024,6 +2024,59 @@
     card.appendChild(row);
   }
 
+  // ---------------------------------------------------------------- updates
+  // The installed app downloads updates by itself; this card shows progress
+  // and offers the restart once the new version is ready.
+  function renderUpdate(update) {
+    var card = $('update');
+    if (!card) return;
+    state.update = update || state.update || { state: 'idle' };
+    var u = state.update;
+    card.innerHTML = '';
+    card.hidden = !(u.state === 'downloading' || u.state === 'ready');
+    if (card.hidden) return;
+    var icon = el('span', 'update-icon');
+    icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 19.5h14"/></svg>';
+    card.appendChild(icon);
+    var text = el('span', 'update-text');
+    if (u.state === 'ready') {
+      text.appendChild(el('span', 'update-title', 'Update ready'));
+      text.appendChild(el('span', 'update-sub', 'WebLLM ' + (u.version || '') + ' installs when you restart.'));
+      card.appendChild(text);
+      var restart = button('Restart', 'btn update-btn', 'Install the update and restart WebLLM');
+      restart.onclick = function () {
+        restart.disabled = true;
+        api.installUpdate().then(function (ok) {
+          if (!ok) { restart.disabled = false; toast('The update is not ready yet.', true); }
+        });
+      };
+      card.appendChild(restart);
+    } else {
+      text.appendChild(el('span', 'update-title', 'Downloading update' + (u.version ? ' ' + u.version : '')));
+      var bar = el('span', 'update-bar');
+      var fill = el('span', 'update-fill');
+      fill.style.width = Math.max(4, Math.min(100, Number(u.percent) || 0)) + '%';
+      bar.appendChild(fill);
+      text.appendChild(bar);
+      card.appendChild(text);
+    }
+  }
+
+  // After an update, reload the extension in connected browsers once, so they
+  // run the new version that came with it.
+  function reloadExtensionAfterUpdate() {
+    if (state.reloadChecked || !online() || !state.extensions || !state.extensions.length || !api.appInfo) return;
+    state.reloadChecked = true;
+    api.appInfo().then(function (info) {
+      if (!info || !info.packaged || !info.version) return;
+      var last = store.get('webllm.lastVersion');
+      store.set('webllm.lastVersion', info.version);
+      if (!last || last === info.version) return;
+      api.send({ type: 'extension.reload', reqId: randomId('xr_') });
+      toast('WebLLM was updated to ' + info.version + '. Reloading the browser extension…');
+    });
+  }
+
   function maybeOnboard() {
     if (store.get('webllm.onboarded') === 'yes' || !api.appInfo) return;
     api.appInfo().then(function (info) {
@@ -2040,6 +2093,7 @@
     if (status.state !== 'online') state.extensions = [];
     // Open pairing the moment the bridge comes up during setup.
     if (onboarding.pairTimer && status.state === 'online' && was !== 'online') onboarding.pair();
+    reloadExtensionAfterUpdate();
     if (onboarding.open) renderOnboarding();
     if (status.state === 'online') state.bridgeStarting = false;
     if (status.state !== was && api.bridgeInfo) {
@@ -2065,6 +2119,7 @@
       case 'extensions':
         state.extensions = Array.isArray(msg.extensions) ? msg.extensions : [];
         if (onboarding.open) renderOnboarding();
+        reloadExtensionAfterUpdate();
         renderWelcome();
         break;
       case 'error': if (msg.message) toast(msg.message, true); break;
@@ -2227,6 +2282,10 @@
       });
     }
     api.status().then(function (status) { if (!live) onStatus(status); });
+    if (api.onUpdate) {
+      api.onUpdate(renderUpdate);
+      api.updateState().then(renderUpdate);
+    }
     maybeOnboard();
   }
 

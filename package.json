@@ -40,6 +40,7 @@
     "dist:dir": "electron-builder --win --x64 --dir --publish never"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "ssh2": "^1.16.0",
     "ws": "^8.18.0"
   },
@@ -67,6 +68,14 @@
     ],
     "asar": false,
     "npmRebuild": false,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "inayoo",
+        "repo": "WebLLM",
+        "releaseType": "release"
+      }
+    ],
     "win": {
       "target": [
         {

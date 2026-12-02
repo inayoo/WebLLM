@@ -29,7 +29,7 @@ function boot(options = {}) {
   const win = dom.window;
   if (options.consent) win.localStorage.setItem('llm2shell.agenticConsent', 'yes');
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
-  const listeners = { status: [], event: [] };
+  const listeners = { status: [], event: [], update: [] };
   const sent = [];
   const requests = [];
   const notices = [];
@@ -62,6 +62,9 @@ function boot(options = {}) {
     copyText: (text) => { requests.push({ type: 'copyText', text }); return Promise.resolve(true); },
     showExtension: () => Promise.resolve(true),
     dragExtension: () => { requests.push({ type: 'dragExtension' }); },
+    updateState: () => Promise.resolve({ state: 'idle' }),
+    installUpdate: () => { requests.push({ type: 'installUpdate' }); return Promise.resolve(true); },
+    onUpdate: (fn) => listeners.update.push(fn),
     pickFolder: (start) => { requests.push({ type: 'pickFolder', start }); return Promise.resolve(options.folder || null); },
     onBridgeExit: () => {}
   };
@@ -80,6 +83,7 @@ function boot(options = {}) {
     win, doc, sent, requests, notices, flush, until,
     setAnswer: (fn) => { answer = fn; },
     status: (s) => listeners.status.forEach((fn) => fn(s)),
+    update: (u) => listeners.update.forEach((fn) => fn(u)),
     event: (e) => listeners.event.forEach((fn) => fn(e)),
     $: (sel) => doc.querySelector(sel),
     $$: (sel) => [...doc.querySelectorAll(sel)],
@@ -202,6 +206,36 @@ describe('desktop app renderer', () => {
     [...app.doc.querySelectorAll('.ob-actions button')].find((b) => b.textContent === 'Open WebLLM').click();
     expect(app.$('#onboarding').hidden).toBe(true);
     expect(app.win.localStorage.getItem('webllm.onboarded')).toBe('yes');
+  });
+
+  it('shows an update downloading, then offers the restart that installs it', async () => {
+    const app = boot();
+    await app.flush();
+    expect(app.$('#update').hidden).toBe(true);
+    app.update({ state: 'downloading', version: '0.3.7', percent: 40 });
+    expect(app.$('#update').hidden).toBe(false);
+    expect(app.$('#update').textContent).toContain('Downloading update 0.3.7');
+    expect(app.$('#update .update-fill').style.width).toBe('40%');
+    app.update({ state: 'ready', version: '0.3.7' });
+    expect(app.$('#update').textContent).toContain('Update ready');
+    expect(app.$('#update').textContent).toContain('WebLLM 0.3.7 installs when you restart.');
+    app.$('#update .update-btn').click();
+    await app.flush();
+    expect(app.requests.at(-1)).toEqual({ type: 'installUpdate' });
+    app.update({ state: 'current', version: '0.3.7' });
+    expect(app.$('#update').hidden).toBe(true);
+  });
+
+  it('reloads the browser extension once after the installed app was updated', async () => {
+    const app = boot({ packaged: true });
+    app.win.localStorage.setItem('webllm.onboarded', 'yes');
+    app.win.localStorage.setItem('webllm.lastVersion', '0.3.1');
+    app.status({ state: 'online', hello: { allowAnyCommand: true, tabs: [], extensions: [{ clientId: 1, browser: 'Opera GX' }], mediaDir: 'C:\\m' } });
+    await app.until(() => app.sent.some((m) => m.type === 'extension.reload'));
+    expect(app.win.localStorage.getItem('webllm.lastVersion')).toBe('0.3.0');
+    app.event({ type: 'extensions', extensions: [{ clientId: 1, browser: 'Opera GX' }] });
+    await app.flush();
+    expect(app.sent.filter((m) => m.type === 'extension.reload')).toHaveLength(1);
   });
 
   it('skips onboarding when run from source, and offers setup when no browser is connected', async () => {

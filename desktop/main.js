@@ -353,13 +353,58 @@ ipcMain.on('setup:dragExtension', (event) => {
   event.sender.startDrag({ file: dir, icon });
 });
 
+// ------------------------------------------------------------- updates
+// The installed app checks GitHub Releases for a newer version, downloads it
+// in the background, and installs it on restart (or when the app closes).
+// A source copy never updates itself.
+let autoUpdater = null;
+let updateState = { state: 'idle' };
+function logUpdate(text) {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'update.log'), new Date().toISOString() + ' ' + text + '\n'); } catch (_) {}
+}
+function setUpdateState(next) {
+  updateState = { ...updateState, ...next };
+  if (next.state !== 'downloading') logUpdate(next.state + (next.version ? ' ' + next.version : '') + (next.message ? ' ' + next.message : ''));
+  toRenderer('update:state', updateState);
+}
+function setupUpdates() {
+  if (!app.isPackaged || process.env.WEBLLM_NO_UPDATES === '1') return;
+  try {
+    ({ autoUpdater } = require('electron-updater'));
+  } catch (error) {
+    logUpdate('updater unavailable ' + error.message);
+    return;
+  }
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => setUpdateState({ state: 'checking' }));
+  autoUpdater.on('update-available', (info) => setUpdateState({ state: 'downloading', version: info.version, percent: 0 }));
+  autoUpdater.on('update-not-available', () => setUpdateState({ state: 'current', version: app.getVersion() }));
+  autoUpdater.on('download-progress', (progress) => setUpdateState({ state: 'downloading', percent: Math.round(progress.percent || 0) }));
+  autoUpdater.on('update-downloaded', (info) => setUpdateState({ state: 'ready', version: info.version }));
+  autoUpdater.on('error', (error) => setUpdateState({ state: 'error', message: String(error && error.message || error).slice(0, 300) }));
+  const check = () => { autoUpdater.checkForUpdates().catch(() => {}); };
+  setTimeout(check, 8000);
+  setInterval(check, 4 * 60 * 60 * 1000);
+}
+ipcMain.handle('update:state', () => updateState);
+ipcMain.handle('update:install', () => {
+  if (!autoUpdater || updateState.state !== 'ready') return false;
+  // Silent install, then start the new version.
+  setImmediate(() => autoUpdater.quitAndInstall(true, true));
+  return true;
+});
+
 app.on('will-quit', () => {
   if (bridgeChild) { try { bridgeChild.kill(); } catch (_) {} }
 });
 
 app.whenReady().then(() => {
+  // An update brings a new extension too: refresh its folder on every start.
+  if (PACKAGED) { try { syncExtension(); } catch (_) { /* set up later */ } }
   createWindow();
   startBridge();
+  setupUpdates();
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 

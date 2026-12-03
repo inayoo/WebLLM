@@ -569,7 +569,7 @@ describe('desktop app renderer', () => {
     const text = app.$('#modal').textContent;
     expect(text).toContain('Every shell command it writes runs on this computer right away, without asking you');
     expect([...app.$$('#modal .dialog-list li')].map((li) => li.textContent)).toContain('Read, create, change, and delete your files');
-    expect(text).toContain('Safety net: a command that touches a critical part of the computer is held instead of run');
+    expect(text).toContain('Safety net: reading and scanning anything runs, but a command that would change a critical part of the computer is held instead');
     expect(app.$('#modal .dialog-check').textContent).toBe('Don’t show this again');
     app.dialogButton('Turn on').click();
     await app.until(() => app.actions('prompt').length === 1);

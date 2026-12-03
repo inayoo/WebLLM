@@ -146,14 +146,24 @@ Turning Agentic on shows what it does and what the AI can do with it, every
 time, until you tick **Don't show this again**.
 
 **Safety net.** A command the AI would run on its own is held instead of run
-when it touches a critical part of the computer: Windows system folders such
-as System32, machine-wide registry (HKLM), disks, partitions and boot
-settings, security settings (execution policy, Defender, firewall),
-administrator rights (`sudo`, RunAs), shutting down, changing installed
-programs, or deleting a whole drive or your home folder. WebLLM says which
-rule held it, in the panel and the app; nothing runs. Read the command, and
-press **Run** on its code block to run it yourself: its result then goes back
-to the AI as usual. Commands you run yourself are never held. The rules are in
+when it would *change* a critical part of the computer: writing to or deleting
+in Windows system folders such as System32, Program Files or ProgramData;
+machine-wide registry (HKLM); disks, partitions and boot settings; security
+settings (execution policy, Defender, firewall, file permissions); user
+accounts and services; administrator rights (`sudo`, RunAs); shutting down;
+uninstalling programs; or deleting a whole drive or your home folder.
+
+It looks at what each step of the command does, not at the words in it, so
+reading never gets held: listing or searching System32, scanning every drive
+for large folders and saving the list to temp, reading the registry, checking
+services, the firewall, boot entries (`bcdedit /enum`) or permissions
+(`icacls` with no changes), dry runs with `-WhatIf`, and text that only
+mentions a dangerous command all run.
+
+When it holds one, WebLLM says what the command would do and which step, in
+the panel and the app; nothing runs. Read it, and press **Run** on its code
+block to run it yourself: its result then goes back to the AI as usual.
+Commands you run yourself are never held. The rules are in
 [`src/bridge/safetyNet.js`](src/bridge/safetyNet.js).
 
 **Sandbox.** On by default. While it is on, a command the AI runs on its own

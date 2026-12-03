@@ -478,20 +478,6 @@ function createBridgeServer(options = {}) {
             send({ type: 'error', reqId, message: 'empty command' });
             return;
           }
-          // Safety net: a command the AI would run on its own that touches a
-          // critical part of the computer is held for the user to run by hand.
-          if (msg.type !== 'run') {
-            const held = safetyNet.check(command);
-            if (held) {
-              send({
-                type: 'error', reqId, held: true, reason: held.reason, command,
-                message: 'WebLLM held this command instead of running it, because ' + held.reason + '. Nothing ran. ' +
-                  'Check it in the chat, and press Run on its code block to run it yourself.'
-              });
-              return;
-            }
-          }
-
           let sessionId = msg.sessionId;
           if (!sessionId) {
             const first = sessions.list()[0];
@@ -509,6 +495,23 @@ function createBridgeServer(options = {}) {
           if (!automatic && !builtIn) sessions.applyCd(sessionId, command);
           const cwd = session && session.type === 'ssh' ? os.homedir() : sessions.resolveCwd(sessionId);
           const startTime = new Date().toISOString();
+
+          // Safety net: a command the AI would run on its own that changes a
+          // critical part of the computer is held for the user to run by hand.
+          // Reading, listing and scanning anything runs.
+          if (msg.type !== 'run' && !builtIn) {
+            const remote = Boolean(session && session.type === 'ssh');
+            const held = safetyNet.check(command, remote ? { platform: 'linux', home: '~' } : { cwd });
+            if (held) {
+              send({
+                type: 'error', reqId, held: true, reason: held.reason, line: held.line, command,
+                message: 'WebLLM held a command for you: it would ' + held.reason + '. Nothing ran. ' +
+                  'Reading, listing and scanning anything is fine; only changes to critical parts of the computer are held. ' +
+                  'If you meant it, press Run on its code block to run it yourself.'
+              });
+              return;
+            }
+          }
 
           // Sandbox: a command the AI runs on its own that writes outside its
           // folder does not run. The AI gets a result that says why.

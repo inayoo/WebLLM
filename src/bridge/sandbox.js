@@ -37,8 +37,9 @@ const VALUED = new Set([
 //   pos:    'all' positionals, 'last', or a list of positional indexes
 const WRITERS = {};
 function writer(names, spec) { for (const n of names) WRITERS[n] = spec; }
-writer(['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', 'rmdir', 'unlink', 'shred', 'touch', 'mkdir', 'md', 'truncate'],
-  { named: ['path', 'literalpath'], pos: 'all' });
+writer(['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', 'rmdir', 'unlink', 'shred'],
+  { named: ['path', 'literalpath'], pos: 'all', del: true });
+writer(['touch', 'mkdir', 'md', 'truncate'], { named: ['path', 'literalpath'], pos: 'all' });
 writer(['new-item', 'ni'], { named: ['path', 'literalpath'], pos: [0], newItem: true });
 writer(['set-content', 'add-content', 'ac', 'clear-content', 'clc', 'export-csv', 'epcsv', 'export-clixml', 'set-acl'],
   { named: ['path', 'literalpath'], pos: [0] });
@@ -358,6 +359,8 @@ function targetsOf(words, ctx, r) {
   const a = parseArgs(args, ctx.win);
   const pos = a.positional;
   const sub = pos[0] ? String(pos[0].text).toLowerCase() : '';
+  // -WhatIf only says what would happen.
+  if (a.flags.includes('-whatif')) return out;
 
   // Installers that write to the computer, not to a folder.
   if (MODULE_INSTALLERS.test(name)) { out.push({ outside: 'it installs or registers ' + name.replace(/^(\w)/, (m) => m.toUpperCase()) + ' for the whole computer' }); return out; }
@@ -455,7 +458,8 @@ function targetsOf(words, ctx, r) {
   const spec = WRITERS[name];
   if (!spec) return out;
 
-  for (const key of spec.named || []) if (a.named[key]) out.push({ word: a.named[key] });
+  const del = Boolean(spec.del);
+  for (const key of spec.named || []) if (a.named[key]) out.push({ word: a.named[key], del: del });
   if (spec.newItem && a.named.name) {
     const base = a.named.path || a.named.literalpath || pos[0];
     const b = base ? r.expand(base, ctx.cwd) : '.';
@@ -463,7 +467,7 @@ function targetsOf(words, ctx, r) {
     if (b !== null && n !== null) out.push({ word: { text: r.P.join(b, n), literal: true, quoted: true } });
   }
   const named = (spec.named || []).some((k) => a.named[k]);
-  if (spec.pos === 'all') for (const w of pos) out.push({ word: w });
+  if (spec.pos === 'all') for (const w of pos) out.push({ word: w, del: del });
   else if (spec.pos === 'rest') for (const w of pos.slice(1)) out.push({ word: w });
   else if (spec.pos === 'last') {
     if (!a.named.destination && pos.length >= 2) out.push({ word: pos[pos.length - 1] });
@@ -483,65 +487,96 @@ function targetsOf(words, ctx, r) {
 const DOTNET_WRITE = /\[(?:system\.)?io\.(file|directory)\]::(write\w*|append\w*|create\w*|delete|move|copy|replace|open(?:write)?|setattributes|setlast\w*)\s*\(\s*(['"])(.*?)\3(?:\s*,\s*(['"])(.*?)\5)?/gi;
 const ENV_WRITE = /\[(?:system\.)?environment\]::setenvironmentvariable\s*\([^)]*['"](user|machine)['"]\s*\)/i;
 
-function check(command, opts = {}) {
+// A statement as a person would read it, for messages.
+function lineOf(words) {
+  return words.map((w) => {
+    if (w.redirect) return '> ' + w.redirect.text;
+    return w.quoted && /\s/.test(w.text) ? '"' + w.text + '"' : w.text;
+  }).join(' ').slice(0, 160);
+}
+
+/**
+ * Every place a command writes to, read from its text:
+ *   { kind: 'path', path, del, line }       a file or folder it creates, changes or deletes
+ *   { kind: 'registry', text, del, line }   a registry key it changes
+ *   { kind: 'cwd', path, line }             the folder it starts in (npm install, git commit...)
+ *   { kind: 'pip', path, line }             a pip from this path installs into its environment
+ *   { kind: 'outside', reason, line }       a change for the whole computer or account
+ * `del` is true when the command deletes it.
+ */
+function writes(command, opts = {}) {
   const text = String(command || '');
-  if (!text.trim()) return null;
+  const out = [];
+  if (!text.trim()) return out;
+  const r = makeResolver(opts);
+  const envWrite = ENV_WRITE.exec(text);
+  if (envWrite) out.push({ kind: 'outside', reason: 'it changes your environment variables for the whole account', line: envWrite[0] });
+
+  function scan(body, cwd, depth) {
+    const ctx = { cwd: cwd, stack: [], win: r.win };
+    // .NET file calls, read before the statement split cuts them apart.
+    const re = new RegExp(DOTNET_WRITE.source, 'gi');
+    let m;
+    while ((m = re.exec(body))) {
+      const verb = m[2].toLowerCase();
+      const lit = m[3] === "'";
+      const two = (verb === 'copy' || verb === 'move' || verb === 'replace') && m[6] !== undefined;
+      const target = two ? { text: m[6], literal: m[5] === "'", quoted: true } : { text: m[4], literal: lit, quoted: true };
+      const res = r.resolve(target, cwd);
+      if (res && res.path) out.push({ kind: 'path', path: res.path, del: verb === 'delete', line: m[0] });
+      if (verb === 'move' && m[6] !== undefined) {
+        const src = r.resolve({ text: m[4], literal: lit, quoted: true }, cwd);
+        if (src && src.path) out.push({ kind: 'path', path: src.path, del: true, line: m[0] });
+      }
+    }
+
+    for (const words of statements(dropHereDocs(body))) {
+      const before = ctx.cwd;
+      const line = lineOf(words);
+      for (const t of targetsOf(words, ctx, r)) {
+        if (t.outside) { out.push({ kind: 'outside', reason: t.outside, line }); continue; }
+        if (t.nested !== undefined) {
+          if (depth < 3) scan(t.nested, before, depth + 1);
+          continue;
+        }
+        if (t.cwd) { out.push({ kind: 'cwd', path: before, line }); continue; }
+        const res = r.resolve(t.word, before);
+        if (!res) continue;
+        if (res.registry) { out.push({ kind: 'registry', text: res.text, del: Boolean(t.del), line }); continue; }
+        out.push({ kind: t.pip ? 'pip' : 'path', path: res.path, del: Boolean(t.del), line });
+      }
+    }
+  }
+
+  scan(text, opts.cwd || null, 0);
+  return out;
+}
+
+function check(command, opts = {}) {
   const root = opts.root;
-  if (!root) return null;
+  if (!root || !String(command || '').trim()) return null;
   const r = makeResolver(opts);
   const temps = tempFolders(r, opts);
-
   const allowed = (p) => r.inside(p, root) || temps.some((t) => r.inside(p, t));
   const blocked = (target, why) => ({
     target,
     reason: why || ('it writes to ' + target + ', which is outside this chat\'s folder (' + root + ')')
   });
 
-  if (ENV_WRITE.test(text)) return blocked('environment variables', 'it changes your environment variables for the whole account');
-
-  function scan(body, cwd, depth) {
-    const ctx = { cwd: cwd, stack: [], win: r.win };
-    // .NET file calls, read before the statement split cuts them apart.
-    DOTNET_WRITE.lastIndex = 0;
-    let m;
-    while ((m = DOTNET_WRITE.exec(body))) {
-      const verb = m[2].toLowerCase();
-      const lit = m[3] === "'";
-      const target = (verb === 'copy' || verb === 'move' || verb === 'replace') && m[6] !== undefined ? { text: m[6], literal: m[5] === "'", quoted: true } : { text: m[4], literal: lit, quoted: true };
-      const res = r.resolve(target, cwd);
-      if (res && res.path && !allowed(res.path)) return blocked(res.path);
-      if (verb === 'move' && m[6] !== undefined) {
-        const src = r.resolve({ text: m[4], literal: lit, quoted: true }, cwd);
-        if (src && src.path && !allowed(src.path)) return blocked(src.path);
-      }
+  for (const w of writes(command, opts)) {
+    if (w.kind === 'outside') return blocked(null, w.reason);
+    if (w.kind === 'cwd') {
+      if (w.path && !allowed(w.path)) return blocked(w.path, 'it writes into ' + w.path + ', which is outside this chat\'s folder (' + root + ')');
+      continue;
     }
-
-    for (const words of statements(dropHereDocs(body))) {
-      const before = ctx.cwd;
-      for (const t of targetsOf(words, ctx, r)) {
-        if (t.outside) return blocked(null, t.outside);
-        if (t.nested !== undefined) {
-          if (depth < 3) { const hit = scan(t.nested, before, depth + 1); if (hit) return hit; }
-          continue;
-        }
-        if (t.cwd) {
-          if (before && !allowed(before)) return blocked(before, 'it writes into ' + before + ', which is outside this chat\'s folder (' + root + ')');
-          continue;
-        }
-        const res = r.resolve(t.word, before);
-        if (!res) continue;
-        if (res.registry) return blocked(res.text, 'it changes the Windows registry (' + res.text + ')');
-        if (t.pip) {
-          if (!allowed(res.path)) return blocked(null, 'it installs Python packages with a pip outside this folder (' + res.path + ')');
-          continue;
-        }
-        if (!allowed(res.path)) return blocked(res.path);
-      }
+    if (w.kind === 'registry') return blocked(w.text, 'it changes the Windows registry (' + w.text + ')');
+    if (w.kind === 'pip') {
+      if (!allowed(w.path)) return blocked(null, 'it installs Python packages with a pip outside this folder (' + w.path + ')');
+      continue;
     }
-    return null;
+    if (!allowed(w.path)) return blocked(w.path);
   }
-
-  return scan(text, opts.cwd || null, 0);
+  return null;
 }
 
-module.exports = { check, statements, _dropHereDocs: dropHereDocs };
+module.exports = { check, writes, statements, makeResolver, _dropHereDocs: dropHereDocs };

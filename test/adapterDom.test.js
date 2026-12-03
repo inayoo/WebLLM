@@ -1038,7 +1038,8 @@ describe('Gemini command automation', () => {
       expect(windows).toContain('keep `docs/NOTES.md`');
       expect(windows).toContain('Take a screenshot only to check software you built or changed, or when I ask for one.');
       expect(windows).toContain('## 6. Boundaries');
-      expect(windows).toContain('Safety net: LLM2Shell does not run a command that touches a critical part of the computer');
+      expect(windows).toContain('Safety net: reading, listing, searching and measuring anything is fine');
+      expect(windows).toContain('LLM2Shell does not run a command that would change a critical part of the computer');
       expect(windows).toContain('Never try to get around the hold.');
       const remote = build({ remote: true });
       expect(remote).toContain('a remote host that I connected over SSH');

@@ -1350,9 +1350,10 @@
           'screenshots, attach your files to the chat, and call your MCP tools.\n\n' +
           'Text ' + ai() + ' reads from web pages or files can steer what it writes. Turn this on only ' +
           'in a chat you are watching.\n\n' +
-          'Safety net: commands that touch Windows system folders (such as System32), machine-wide ' +
-          'registry, disks, boot or security settings, or need administrator rights are held instead of ' +
-          'run. The panel says why; press Run on the block to run one yourself.\n\nTurn on Agentic mode?'
+          'Safety net: commands that would change Windows system folders (such as System32), installed ' +
+          'programs, machine-wide registry, disks, boot or security settings, accounts or services, need ' +
+          'administrator rights, or delete a whole drive are held instead of run. Reading and scanning ' +
+          'anything still runs. The panel says why; press Run on the block to run one yourself.\n\nTurn on Agentic mode?'
       );
       if (!confirmed || !sameChat(url, window.location.href) || state.autoRun !== previous) return;
       setAutoRun(true, null, true);
@@ -1954,8 +1955,8 @@
           // The safety net held a command: say what and why, here and in the
           // desktop app. Agentic mode stays on; running it by hand sends its
           // result back as usual.
-          appendOut('\n[WebLLM] Held for you: ' + (p.command || '').split('\n')[0].slice(0, 160) + '\n' +
-            '[WebLLM] ' + p.message + '\n', 'stderr');
+          appendOut('\n[WebLLM] ' + p.message + '\n' +
+            '[WebLLM] The step it held: ' + (p.line || (p.command || '').split('\n')[0]).slice(0, 160) + '\n', 'stderr');
           quietRuntime({ type: 'awt:notice', level: 'warn', text: p.message });
           break;
         }

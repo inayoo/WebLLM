@@ -229,10 +229,16 @@ describe('Bridge server (WebSocket integration)', () => {
 
       // The safety net holds a critical command the AI would run on its own,
       // says why, and runs nothing; the same command run by hand is allowed.
-      ws.send(JSON.stringify({ type: 'run.any', reqId: 'any-held', command: 'Get-ChildItem C:\\Windows\\System32 | Select-Object -First 1' }));
+      const critical = isWin ? 'Set-Content C:\\Windows\\System32\\webllm-test.txt x' : 'echo x > /etc/webllm-test';
+      ws.send(JSON.stringify({ type: 'run.any', reqId: 'any-held', command: critical }));
       const held = await nextMessage(ws, (message) => message.reqId === 'any-held');
-      expect(held).toMatchObject({ type: 'error', held: true, reason: 'it touches C:\\Windows\\System32, a critical Windows system folder' });
-      expect(held.message).toMatch(/held this command instead of running it, because it touches C:\\Windows\\System32.*press Run on its code block/);
+      expect(held).toMatchObject({ type: 'error', held: true, line: expect.stringContaining('webllm-test') });
+      expect(held.reason).toMatch(isWin ? /^change files in C:\\Windows\\System32, a Windows system folder$/i : /\/etc, a system folder/);
+      expect(held.message).toMatch(/^WebLLM held a command for you: it would change files in .*Nothing ran\. Reading, listing and scanning anything is fine.*press Run on its code block/);
+      // Reading the same folder runs.
+      const reading = isWin ? 'Write-Output (Test-Path C:\\Windows\\System32)' : 'ls /etc > /dev/null; echo ok';
+      ws.send(JSON.stringify({ type: 'run.any', reqId: 'any-read', command: reading }));
+      expect((await nextMessage(ws, (message) => message.reqId === 'any-read' && message.type === 'result')).exitCode).toBe(0);
       ws.send(JSON.stringify({ type: 'run', reqId: 'by-hand', command: isWin ? 'Write-Output (Test-Path C:\\Windows\\System32)' : 'echo /etc' }));
       const byHand = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'by-hand');
       expect(byHand.exitCode).toBe(0);

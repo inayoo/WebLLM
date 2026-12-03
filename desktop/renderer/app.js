@@ -1414,7 +1414,7 @@
         'Install programs and packages for the whole computer (winget, npm -g, pip)',
         'Change your settings: environment variables, git settings, your part of the registry',
         'Overwrite or remove work outside the project by mistake'],
-      'The safety net stays on: commands that touch Windows system folders, disks, or security settings are still held for you.'
+      'The safety net stays on: commands that would change Windows system folders, installed programs, disks, or security settings are still held for you.'
     ], 'Turn off', 'Keep it on', opts).then(function (yes) {
       if (yes && opts.checked) store.set('llm2shell.sandboxWarning', 'hidden');
       return yes;
@@ -1735,7 +1735,7 @@
         'Take screenshots of your screen and windows',
         'Attach your files to the chat, and use your MCP tools'],
       'Text ' + name + ' reads on web pages or in files can steer what it writes. Keep an eye on the terminal, and give it a workspace folder (Open folder) to keep its work in one place.',
-      'Safety net: a command that touches a critical part of the computer is held instead of run: Windows system folders such as System32, machine-wide registry, disks and boot settings, security settings, administrator rights, shutting down, or deleting a whole drive or your home folder. WebLLM tells you why, and you press Run yourself if you want it.'
+      'Safety net: reading and scanning anything runs, but a command that would change a critical part of the computer is held instead: Windows system folders such as System32, installed programs, machine-wide registry, disks and boot settings, security settings, accounts and services, administrator rights, shutting down, or deleting a whole drive or your home folder. WebLLM tells you what it would do and which step, and you press Run yourself if you want it.'
     ], 'Turn on', 'Cancel', opts).then(function (yes) {
       if (yes && opts.checked) store.set('llm2shell.agenticWarning', 'hidden');
       return yes;

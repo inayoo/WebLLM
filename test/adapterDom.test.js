@@ -1031,6 +1031,12 @@ describe('Gemini command automation', () => {
       expect(windows).toContain('README first');
       expect(windows).toContain('run `git init` in new projects');
       expect(windows).toContain('Never invent output');
+      // Verify UIs with screenshots, show them, and learn from mistakes.
+      expect(windows).toContain('## 5. Verify, show, and improve');
+      expect(windows).toContain('take a screenshot of it (`llm2shell screenshot <app or window title>`');
+      expect(windows).toContain('your screenshots appear under your reply');
+      expect(windows).toContain('keep `docs/NOTES.md`');
+      expect(windows).toContain('## 6. Boundaries');
       const remote = build({ remote: true });
       expect(remote).toContain('a remote host that I connected over SSH');
       expect(remote).toContain('tagged `bash`');

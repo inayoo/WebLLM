@@ -22,6 +22,11 @@
 
   var AGENT_PROMPT = /^LLM2Shell (Agentic mode|Auto-run any|manual command mode|read-only Auto-run|Folder writes mode) is active/;
   var RESULT_NOTE = /^LLM2Shell result attached as (\S+)/;
+  // In Agentic mode every message ends with this, because over a long chat
+  // the AI can forget that it runs commands. The app hides it in its view.
+  var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you.)';
+  var GITHUB_URL = 'https://github.com/inayoo/WebLLM';
+  var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)\s*$/;
 
   var store = {
     get: function (key) { try { return window.localStorage.getItem(key); } catch (e) { return null; } },
@@ -494,7 +499,47 @@
       title.title = tab.url || '';
     }
     $('btn-open-tab').hidden = !tab;
+    $('btn-refresh').hidden = !tab;
+    $('btn-refresh').disabled = !online();
+    var close = $('btn-close-tab');
+    close.hidden = !tab;
+    if (tab) close.title = 'Close this chat’s tab in ' + (tab.browser || 'the browser') + ' (the chat stays in your ' + ai(tab) + ' history)';
     $('btn-toggle-terminal').classList.toggle('on', state.drawer);
+  }
+
+  // Refresh memory: over a long chat the AI loses track of the briefing it
+  // got at the start. This explains that, then sends the briefing for the
+  // chat's mode again.
+  function refreshMemory() {
+    var key = state.active;
+    var tab = key && state.tabs.get(key);
+    if (!tab) return;
+    var name = ai(tab);
+    confirmDialog('Refresh ' + name + '’s memory?', [
+      'In a long chat, ' + name + ' can forget the WebLLM instructions it got at the start: that it can run shell commands on this computer, how their results come back, which tools it has, and the rules it works by.',
+      'This sends those instructions to ' + name + ' again as a new message' + (tab.agentic ? ' (the Agentic briefing)' : ' (for Chat mode)') + '. Nothing in the chat is removed. Use it when ' + name + ' stops writing commands, asks you to run them yourself, or forgets the rules.'
+    ], 'Send instructions', 'Cancel').then(function (yes) {
+      if (!yes) return;
+      var current = state.tabs.get(key);
+      if (current && current.busy) { toast(name + ' is still answering. Try again when it is done.', true); return; }
+      req(key, 'prompt', {}, 30000).then(function (reply) {
+        if (!reply.ok) toast(reply.message || 'Could not send the instructions.', true);
+        else toast(name + ' has its instructions again.');
+      });
+    });
+  }
+
+  // Close the active chat's browser tab. The conversation itself stays in
+  // the AI site's history; the chat leaves the sidebar with its tab.
+  function closeChatTab() {
+    var key = state.active;
+    var tab = key && state.tabs.get(key);
+    if (!tab) return;
+    var name = tab.title || 'this chat';
+    req(key, 'close').then(function (reply) {
+      if (!reply.ok) { toast(reply.message || 'Could not close the tab.', true); return; }
+      toast('Closed “' + name + '”. It is still in your ' + ai(tab) + ' history.');
+    });
   }
 
   function online() { return state.status.state === 'online'; }
@@ -693,9 +738,10 @@
           m.files.forEach(function (f) { chips.appendChild(el('span', 'chip', f === 'image' ? 'Image' : f)); });
           node.appendChild(chips);
         }
-        if (m.markdown) {
+        var shown = (m.markdown || '').replace(SHELL_REMINDER_RE, '');
+        if (shown) {
           var bubble = el('div', 'bubble md');
-          bubble.innerHTML = md.render(m.markdown);
+          bubble.innerHTML = md.render(shown);
           node.appendChild(bubble);
         }
       }
@@ -715,12 +761,16 @@
       m.shown = { markdown: null, typing: null, media: -1 };
       updateModelMessage(s, m);
       node.dataset.id = m.id;
+      if (s.animateNew) node.classList.add('msg-enter');
       s.chatEl.insertBefore(node, nextMessageEl(s, messageIndex(m.id)));
       return;
     }
     node.dataset.id = m.id;
     if (m.el) m.el.replaceWith(node);
-    else s.chatEl.insertBefore(node, nextMessageEl(s, messageIndex(m.id)));
+    else {
+      if (s.animateNew) node.classList.add('msg-enter');
+      s.chatEl.insertBefore(node, nextMessageEl(s, messageIndex(m.id)));
+    }
     m.el = node;
   }
 
@@ -765,6 +815,8 @@
         rebuildMediaPanel(s);
       }
     }
+    // New messages slide in; a whole chat loading at once does not.
+    s.animateNew = !msg.reset;
     (msg.messages || []).forEach(function (incoming) {
       var m = s.messages.get(incoming.id);
       var wasStreaming = m && !m.done;
@@ -1630,7 +1682,10 @@
   function withNote(key, text) {
     var s = state.sessions.get(key);
     var note = s && s.workspaceNote;
-    return { text: note ? note + '\n\n' + text : text, note: note || '' };
+    var tab = state.tabs.get(key);
+    var out = note ? note + '\n\n' + text : text;
+    if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + SHELL_REMINDER;
+    return { text: out, note: note || '' };
   }
   function noteDelivered(key, note) {
     var s = state.sessions.get(key);
@@ -1840,6 +1895,8 @@
   // First run of the installed app: pick a browser, add the extension to it,
   // and wait until it connects. The bridge is turned on, and pairing opened,
   // so the extension gets the token without pasting it.
+  // The name the extension reports for each browser the setup can pick.
+  var EXTENSION_BROWSER = { chrome: 'Chrome', edge: 'Edge', brave: 'Brave', vivaldi: 'Chrome', operagx: 'Opera GX', opera: 'Opera' };
   var BROWSER_COLORS = { chrome: '#4285f4', edge: '#0c8ce9', brave: '#fb542b', vivaldi: '#ef3939', operagx: '#fa1e4e', opera: '#ff1b2d' };
   var onboarding = { open: false, step: 'browser', browsers: null, picked: null, dir: '', opened: false, pairTimer: null };
 
@@ -2061,11 +2118,16 @@
   function updateOnboardingStatus() {
     if (!onboarding.open || onboarding.step !== 'extension' || !onboarding.ui) return;
     var browser = onboardingBrowser();
-    var connected = state.extensions && state.extensions.length ? state.extensions[0] : null;
+    // The browser being set up, not just any connected one: another browser
+    // that is already connected must not end pairing for this one.
+    var exts = state.extensions || [];
+    var wanted = EXTENSION_BROWSER[browser.id];
+    var connected = exts.find(function (e) { return e.browser === wanted; }) || (wanted ? null : exts[0]) || null;
+    var others = exts.filter(function (e) { return e !== connected; }).map(function (e) { return e.browser; });
     if (connected) stopPairing(); else startPairing();
     var st = state.status.state;
     var view = connected ? ['ok', 'Connected to ' + connected.browser + '. You are all set.']
-      : online() ? ['wait', 'Waiting for ' + browser.name + ' to connect…']
+      : online() ? ['wait', 'Waiting for ' + browser.name + ' to connect…' + (others.length ? ' (' + others.join(', ') + ' is already connected.)' : '')]
       : st === 'auth' ? ['bad', 'Another WebLLM bridge is already running with a different key (for example a terminal running npm start). Close it, then try again.']
       : state.bridgeStarting ? ['wait', 'Turning on the bridge…']
       : state.bridgeError ? ['bad', 'The bridge could not start: ' + state.bridgeError]
@@ -2241,6 +2303,10 @@
     $('btn-toggle-terminal').onclick = function () { setDrawer(!state.drawer); };
     $('btn-close-drawer').onclick = function () { setDrawer(false); };
     $('btn-open-tab').onclick = function () { tabRequest('focus'); };
+    $('btn-close-tab').onclick = closeChatTab;
+    $('btn-github').onclick = function () { api.openExternal(GITHUB_URL); };
+    $('btn-refresh').onclick = refreshMemory;
+    $('btn-add-browser').onclick = openOnboarding;
     document.querySelectorAll('.seg-btn').forEach(function (b) { b.onclick = function () { setDrawer(true, b.dataset.panel); }; });
 
     var main = $('main');

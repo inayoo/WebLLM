@@ -44,7 +44,7 @@ function boot(options = {}) {
     onEvent: (fn) => listeners.event.push(fn),
     openMedia: () => Promise.resolve(''),
     showMedia: () => Promise.resolve(),
-    openExternal: () => Promise.resolve(),
+    openExternal: (url) => { requests.push({ type: 'openExternal', url }); return Promise.resolve(); },
     notify: (title, body) => { notices.push({ title, body }); return Promise.resolve(true); },
     flash: () => Promise.resolve(),
     startBridge: (agentic) => { requests.push({ type: 'startBridge', agentic }); return Promise.resolve({ ok: true }); },
@@ -213,7 +213,14 @@ describe('desktop app renderer', () => {
     app.$('.ob-folder').dispatchEvent(new app.win.Event('dragstart', { cancelable: true }));
     expect(app.requests).toContainEqual({ type: 'dragExtension' });
 
-    app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Edge' }] });
+    // Another browser that is already connected does not count, and does not
+    // end pairing for the one being set up.
+    const pairsBefore = app.sent.filter((m) => m.type === 'pair.stop').length;
+    app.event({ type: 'extensions', extensions: [{ clientId: 2, browser: 'Opera GX' }] });
+    expect(app.$('.ob-status').textContent).toBe('Waiting for Microsoft Edge to connect… (Opera GX is already connected.)');
+    expect(app.sent.filter((m) => m.type === 'pair.stop').length).toBe(pairsBefore);
+
+    app.event({ type: 'extensions', extensions: [{ clientId: 2, browser: 'Opera GX' }, { clientId: 3, browser: 'Edge' }] });
     expect(app.$('.ob-status').textContent).toBe('Connected to Edge. You are all set.');
     expect(app.sent.at(-1)).toMatchObject({ type: 'pair.stop' });
     [...app.doc.querySelectorAll('.ob-actions button')].find((b) => b.textContent === 'Open WebLLM').click();
@@ -261,6 +268,15 @@ describe('desktop app renderer', () => {
     app.event({ type: 'extensions', extensions: [{ clientId: 1, browser: 'Opera GX' }] });
     await app.flush();
     expect(app.sent.filter((m) => m.type === 'extension.reload')).toHaveLength(1);
+  });
+
+  it('can set up another browser from the sidebar', async () => {
+    const app = boot({ packaged: true });
+    app.win.localStorage.setItem('webllm.onboarded', 'yes');
+    app.status({ state: 'online', hello: { allowAnyCommand: true, tabs: [], extensions: [{ clientId: 1, browser: 'Opera GX' }], mediaDir: 'C:\\m' } });
+    app.$('#btn-add-browser').click();
+    await app.until(() => !app.$('#onboarding').hidden);
+    expect(app.$('.ob-title').textContent).toBe('Welcome to WebLLM');
   });
 
   it('skips onboarding when run from source, and offers setup when no browser is connected', async () => {
@@ -368,6 +384,61 @@ describe('desktop app renderer', () => {
     app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', busy: false, messages: [{ id: 'm1', role: 'model', markdown: 'An old answer', done: true }] });
     app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', busy: false, messages: [{ id: 'm3', role: 'model', markdown: 'Another old one', done: true }] });
     expect(app.notices).toEqual([]);
+  });
+
+  it('reminds the AI in Agentic mode that it runs commands, and hides that line in the chat view', async () => {
+    const app = boot();
+    online(app, [{ ...TABS[0], agentic: true }]);
+    const input = app.$('#input');
+    input.value = 'Clean up the build folder';
+    input.dispatchEvent(new app.win.Event('input'));
+    input.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await app.flush();
+    const text = app.actions('send')[0].payload.text;
+    expect(text).toMatch(/^Clean up the build folder\n\n\(WebLLM: you can run shell commands on my computer\. .+\)$/);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'u0', role: 'user', markdown: text, files: [], done: true }] });
+    expect(app.$('.msg-user .bubble').textContent.trim()).toBe('Clean up the build folder');
+
+    // Chat mode: nothing is added.
+    const chat = boot();
+    online(chat);
+    chat.$('#input').value = 'Hello';
+    chat.$('#input').dispatchEvent(new chat.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await chat.flush();
+    expect(chat.actions('send')[0].payload.text).toBe('Hello');
+  });
+
+  it('refreshes the AI’s memory after explaining what that does', async () => {
+    const app = boot();
+    online(app, [{ ...TABS[0], agentic: true }]);
+    const refresh = app.$('#btn-refresh');
+    expect(refresh.hidden).toBe(false);
+    refresh.click();
+    expect(app.$('#modal h2').textContent).toBe('Refresh Gemini’s memory?');
+    expect(app.$('#modal').textContent).toContain('can forget the WebLLM instructions');
+    app.dialogButton('Send instructions').click();
+    await app.until(() => app.actions('prompt').length === 1);
+    expect(app.actions('prompt')[0]).toMatchObject({ key: '1:10' });
+  });
+
+  it('closes the chat’s browser tab and opens the GitHub page', async () => {
+    const app = boot();
+    online(app);
+    expect(app.$('#btn-close-tab').hidden).toBe(false);
+    app.$('#btn-close-tab').click();
+    await app.flush();
+    expect(app.actions('close')[0]).toMatchObject({ key: '1:10' });
+    app.$('#btn-github').click();
+    expect(app.requests.at(-1)).toEqual({ type: 'openExternal', url: 'https://github.com/inayoo/WebLLM' });
+  });
+
+  it('slides new messages in, but not a whole chat loading at once', () => {
+    const app = boot();
+    online(app);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'u0', role: 'user', markdown: 'Old', files: [], done: true }] });
+    expect(app.$('.msg-user').classList.contains('msg-enter')).toBe(false);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', messages: [{ id: 'm1', role: 'model', markdown: 'New', files: [], done: true }] });
+    expect(app.$('.msg-model').classList.contains('msg-enter')).toBe(true);
   });
 
   it('sends a message to the selected chat and keeps the draft if Gemini refuses it', async () => {

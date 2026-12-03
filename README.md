@@ -456,6 +456,16 @@ as soon as it runs.
   way: the label shows the model and effort from Claude's model button ("Opus
   5.5 · Medium"), and you change them in the Claude tab. Hover or click the
   label for this hint.
+- **Refresh memory.** In a long chat the AI can forget the instructions it got
+  at the start. **Refresh memory** under the message box explains this, then
+  sends the instructions for the chat's mode again. In Agentic mode every
+  message you send also ends with a one-line reminder that the AI can run
+  shell commands (hidden in the app's view of the chat).
+- **Close a chat's tab.** The **×** after the chat name closes its browser
+  tab; the conversation stays in the AI site's history.
+- **Add browser.** Sets up the extension in another browser, with the same
+  steps as the first-run setup.
+- **GitHub.** The icon next to the WebLLM name opens this repository.
 - **Chat / Agentic.** The two chips under the message box switch the chat's
   mode. Turning on **Agentic** asks for confirmation the first time, turns it
   on in the tab, and sends the agent briefing if the chat does not have it yet.

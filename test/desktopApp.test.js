@@ -1189,8 +1189,8 @@ describe('desktop app renderer', () => {
     online(app, [claude]);
     app.$('#btn-new').click();
     app.$('#btn-model').click();
-    expect(app.$$('#model-menu .site-item .m-label').map((b) => b.textContent)).toEqual(['Gemini', 'ChatGPT', 'Claude']);
-    expect(app.$$('#model-menu .site-item .m-detail').map((b) => b.textContent)).toEqual(['gemini.google.com', 'chatgpt.com', 'claude.ai']);
+    expect(app.$$('#model-menu .site-item .m-label').map((b) => b.textContent)).toEqual(['Gemini', 'ChatGPT', 'Claude', 'DeepSeek']);
+    expect(app.$$('#model-menu .site-item .m-detail').map((b) => b.textContent)).toEqual(['gemini.google.com', 'chatgpt.com', 'claude.ai', 'chat.deepseek.com']);
     app.$('#btn-model').click();
     app.$$('.tab-item')[0].click();
     expect(app.$('#top-title .sub').textContent).toBe('Claude · Opera GX');
@@ -1278,6 +1278,54 @@ describe('desktop app renderer', () => {
     app.$('#btn-model').click();
     expect(app.$('#model-menu .menu-note').textContent).toContain('model last picked in ChatGPT');
   });
+  it('adds DeepSeek: its whale, and DeepThink and Search as switches in the chat bar', async () => {
+    const app = boot();
+    const switches = [{ id: 'deepthink', label: 'DeepThink', on: false }, { id: 'search', label: 'Search', on: true }];
+    const ds = { ...TABS[0], key: '1:15', tabId: 15, title: 'Date request', site: 'deepseek', model: '', busy: false, switches };
+    online(app, [ds]);
+    app.$$('.tab-item')[0].click();
+    expect(app.$('.tab-item .site-icon.deepseek img').getAttribute('src')).toBe('icons/deepseek.png');
+    expect(app.$('#top-title .sub').textContent).toBe('DeepSeek · Opera GX');
+    expect(app.$('#input').placeholder).toBe('Ask DeepSeek');
+    expect(app.$('#model').hidden).toBe(true);
+    const chips = () => app.$$('#switches .switch-chip').map((c) => c.textContent + (c.classList.contains('on') ? ':on' : ':off'));
+    expect(app.$('#switches').hidden).toBe(false);
+    expect(chips()).toEqual(['DeepThink:off', 'Search:on']);
+    app.setAnswer((msg) => (msg.action === 'switch'
+      ? { ok: true, on: true, switches: [{ ...switches[0], on: true }, switches[1]] } : { ok: true }));
+    app.$$('#switches .switch-chip')[0].click();
+    await app.until(() => app.actions('switch').length === 1);
+    expect(app.actions('switch')[0]).toMatchObject({ key: '1:15', payload: { id: 'deepthink', on: true } });
+    await app.until(() => chips()[0] === 'DeepThink:on');
+    // While DeepSeek works the whale moves and the switches wait.
+    app.event({ type: 'tabs', tabs: [{ ...ds, busy: true, switches: [{ ...switches[0], on: true }, switches[1]] }] });
+    expect(app.$('.tab-item .site-icon.deepseek.working img').getAttribute('src')).toBe('icons/deepseek-working.png');
+    expect(app.$$('#switches .switch-chip').every((c) => c.disabled)).toBe(true);
+  });
+
+  it('starts a DeepSeek chat with the switches you chose', async () => {
+    const app = boot({ consent: true });
+    online(app, []);
+    pickSite(app, 'deepseek');
+    expect(app.$('#model-name').textContent).toBe('DeepSeek');
+    expect(app.$$('#switches .switch-chip').map((c) => c.textContent)).toEqual(['DeepThink', 'Search']);
+    app.$$('#switches .switch-chip')[0].click(); // DeepThink on
+    expect(app.$$('#switches .switch-chip')[0].classList.contains('on')).toBe(true);
+    expect(JSON.parse(app.win.localStorage.getItem('llm2shell.deepseekSwitches'))).toEqual({ deepthink: true });
+    app.$('#btn-model').click();
+    expect(app.$('#model-menu .menu-note').textContent).toContain('DeepThink and Search');
+    app.$('#btn-model').click();
+    app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 80 } : { ok: true }));
+    app.$('.mode[data-mode="chat"]').click();
+    app.$('#input').value = 'Hello';
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
+    expect(app.requests.find((r) => r.type === 'browser.request')).toMatchObject({ action: 'newTab', payload: { site: 'deepseek' } });
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], key: '1:80', tabId: 80, title: 'New chat', chatId: 'new', site: 'deepseek' }] });
+    await app.until(() => app.actions('send').length === 1);
+    expect(app.actions('switch').map((r) => r.payload)).toEqual([{ id: 'deepthink', on: true }, { id: 'search', on: false }]);
+  });
+
   it('drops chats whose tab closed', () => {
     const app = boot();
     online(app);

@@ -156,6 +156,13 @@
     // Claude (2026): <div role="group" aria-label="powershell code"> around the <pre>.
     var claudeLang = claudeCodeLang(node);
     if (claudeLang !== null) return fence(codeText(node), claudeLang);
+    // DeepSeek (2026): <div class="md-code-block"> with a banner (language,
+    // Copy, Download) above the <pre>.
+    if (node.classList && node.classList.contains('md-code-block') && node.querySelector('pre')) {
+      var dsLabel = node.querySelector('.md-code-block-banner span');
+      var dsLang = dsLabel ? (dsLabel.textContent || '').trim() : '';
+      return fence(codeText(node.querySelector('pre')), /^[\w+#.-]{1,24}$/.test(dsLang) ? dsLang.toLowerCase() : '');
+    }
     if (tag === 'HR') return '---';
     if (tag === 'UL' || tag === 'OL') return list(node, tag === 'OL');
     if (tag === 'TABLE') return table(node);

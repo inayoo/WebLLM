@@ -270,6 +270,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .model-btn.models { gap: 6px; }
 .model-btn.models .site-icon { width: 16px; height: 16px; }
 .menu-sep { height: 1px; margin: 6px 0; background: var(--border); }
+/* DeepSeek's DeepThink and Search, as quiet chips in the chat bar. */
+.switches { display: flex; align-items: center; gap: 4px; align-self: center; }
+.switches[hidden], .model[hidden] { display: none; }
+.switch-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; border-radius: 15px; font-size: 13px; color: var(--muted); transition: background 140ms, color 140ms; }
+.switch-chip svg { width: 15px; height: 15px; stroke-width: 1.7; }
+.switch-chip:hover:not(:disabled) { background: var(--surface-2); color: var(--text-2); }
+.switch-chip.on { color: var(--blue); background: rgba(168, 199, 250, 0.1); }
+.switch-chip.on:hover:not(:disabled) { background: rgba(168, 199, 250, 0.16); color: var(--blue); }
+.switch-chip:disabled { opacity: 0.5; }
 .menu-item.site-item .site-icon { width: 18px; height: 18px; }
 .site-icon.gemini path { fill: url(#site-gemini-gradient); stroke: none; }
 .site-icon.chatgpt path { fill: #e3e3e3; stroke: none; }

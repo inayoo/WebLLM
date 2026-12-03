@@ -281,6 +281,11 @@
       }
     }
 
+    // DeepSeek (2026): the language is the first label in the block's banner.
+    var deepseekBlock = pre && pre.closest && pre.closest('.md-code-block');
+    var deepseekLabel = deepseekBlock && deepseekBlock.querySelector('.md-code-block-banner span');
+    if (deepseekLabel && /^[\w+#.-]{1,24}$/.test((deepseekLabel.textContent || '').trim())) return deepseekLabel.textContent.trim().toLowerCase();
+
     // Claude (2026): <div role="group" aria-label="powershell code"> holds the block.
     var claudeBlock = pre && pre.closest && pre.closest('[role="group"][aria-label]');
     var claudeLabel = claudeBlock && /^\s*([\w+#.-]{1,24})\s+code\s*$/i.exec(claudeBlock.getAttribute('aria-label'));
@@ -861,6 +866,8 @@
       if (before.pathname === '/' && /^\/u?c\/[^/]+$/.test(after.pathname)) return true;
       // Claude: /new (or a project's page) -> /chat/<id>.
       if (/^\/(new|project\/[^/]+)\/?$/.test(before.pathname) && /^\/chat\/[^/]+$/.test(after.pathname)) return true;
+      // DeepSeek: / -> /a/chat/s/<id>.
+      if (before.pathname === '/' && /^\/a\/chat\/s\/[^/]+$/.test(after.pathname)) return true;
       // ChatGPT first gives a new chat a local address (/c/local-chatgpt:<id>),
       // then its saved one.
       var local = before.pathname.match(/^(.*\/u?c\/)local-[^/]+$/);
@@ -1319,7 +1326,8 @@
     try {
       var u = new URL(url || window.location.href);
       var p = u.pathname.replace(/\/+$/, '');
-      if (!/\/(app|c|chat)\/[^/]+$/.test(p) || /\/local-[^/]*$/.test(p)) return '';
+      // Gemini /app/<id>, ChatGPT /c/<id>, Claude /chat/<id>, DeepSeek /a/chat/s/<id>.
+      if (!/\/(app|c|chat|s)\/[^/]+$/.test(p) || /\/local-[^/]*$/.test(p)) return '';
       return u.origin + p;
     } catch (e) {
       return '';
@@ -2158,7 +2166,7 @@
   }
 
   // The AI site's name for messages: "Gemini", "ChatGPT".
-  var SITE_LABELS = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
+  var SITE_LABELS = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude', deepseek: 'DeepSeek' };
   function ai() {
     var config = state.config || {};
     return config.label || SITE_LABELS[config.site] || 'the AI';
@@ -2168,7 +2176,8 @@
   // and /g/<gpt>/c/<id> inside a GPT.
   function chatIdFromUrl() {
     var path = window.location.pathname;
-    var match = path.match(/\/app\/([^/?#]+)/) || path.match(/\/u?c\/([^/?#]+)/) || path.match(/^\/chat\/([^/?#]+)/);
+    var match = path.match(/\/app\/([^/?#]+)/) || path.match(/\/u?c\/([^/?#]+)/) || path.match(/^\/chat\/([^/?#]+)/) ||
+      path.match(/^\/a\/chat\/s\/([^/?#]+)/);
     return match ? match[1] : 'new';
   }
 
@@ -2180,6 +2189,8 @@
     title = title.replace(/\s*[-|]\s*ChatGPT\s*$/i, '');
     // Claude: "<chat> - Claude"; a new one is "New session - Claude" or "Claude".
     title = title.replace(/\s*[-|]\s*Claude\s*$/i, '').replace(/^(Claude|New session)$/i, '');
+    // DeepSeek: "<chat> - DeepSeek"; its start page is "DeepSeek - Into the Unknown".
+    title = title.replace(/^DeepSeek\s*[-|].*$/i, '').replace(/\s*[-|]\s*DeepSeek\s*$/i, '').replace(/^DeepSeek$/i, '');
     return title || 'New chat';
   }
 
@@ -2222,6 +2233,41 @@
       { id: t.off.id, label: t.off.label, detail: t.off.detail, locked: false, selected: !on },
       { id: t.on.id, label: t.on.label, detail: t.on.detail, locked: false, selected: on }
     ];
+  }
+
+  // ------------------------------------------------------------- switches
+  // A site's on/off switches by the message box, found by their label.
+  function pageSwitches() {
+    var cfg = state.config.switches;
+    if (!cfg) return [];
+    var buttons = document.querySelectorAll(cfg.button);
+    return cfg.items.map(function (item) {
+      var found = null;
+      for (var i = 0; i < buttons.length && !found; i++) {
+        if ((buttons[i].textContent || '').trim().toLowerCase() === item.label.toLowerCase()) found = buttons[i];
+      }
+      return { id: item.id, label: item.label, detail: item.detail || '', button: found, on: Boolean(found && found.getAttribute('aria-pressed') === 'true') };
+    });
+  }
+  function currentSwitches() {
+    if (!state.config.switches) return null;
+    return pageSwitches().filter(function (s) { return s.button; })
+      .map(function (s) { return { id: s.id, label: s.label, detail: s.detail, on: s.on }; });
+  }
+  function setSwitch(id, on, respond, tries) {
+    var item = pageSwitches().filter(function (s) { return s.id === id; })[0];
+    if (!item || !item.button) {
+      // A page that just opened may not show its switches yet.
+      if (item && (tries || 0) < 25) { later(function () { setSwitch(id, on, respond, (tries || 0) + 1); }, 200); return; }
+      respond({ ok: false, message: ai() + ' shows no ' + (item ? item.label : id) + ' switch here.' });
+      return;
+    }
+    if (item.on !== on) item.button.click();
+    later(function () {
+      var now = pageSwitches().filter(function (s) { return s.id === id; })[0];
+      var ok = Boolean(now && now.on === on);
+      respond({ ok: ok, on: Boolean(now && now.on), switches: currentSwitches(), message: ok ? '' : ai() + ' did not change ' + item.label + '.' });
+    }, 250);
   }
 
   function currentModel() {
@@ -2899,6 +2945,8 @@
       working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending)),
       queued: hasQueue() ? { text: state.queued.text, files: state.queued.files.map(function (f) { return f.name; }) } : null,
       model: currentModel(),
+      // On/off switches next to the message box (DeepSeek's DeepThink and Search).
+      switches: currentSwitches(),
       site: state.config.site,
       title: chatTitle(),
       url: window.location.href,
@@ -3270,6 +3318,10 @@
         return;
       case 'models':
         listModels(done);
+        return;
+      case 'switch':
+        if (geminiBusy()) { done({ ok: false, message: 'Wait for ' + ai() + ' to finish before changing this.' }); return; }
+        setSwitch(String(payload.id || ''), payload.on === true, done);
         return;
       case 'model':
         if (geminiBusy()) { done({ ok: false, message: 'Wait for ' + ai() + ' to finish before switching models.' }); return; }

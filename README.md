@@ -14,7 +14,7 @@ automatically, until you switch back to Chat. A desktop app puts all your AI cha
 their terminals and their files in one window.
 
 WebLLM is a fork of [LLM2Shell](https://github.com/lose-yourcode/llm2shell). It
-adds Claude (claude.ai) and ChatGPT support next to Gemini, the desktop app, a
+adds Claude (claude.ai), DeepSeek (chat.deepseek.com) and ChatGPT support next to Gemini, the desktop app, a
 bridge switch and token popup, and fixes for background tabs.
 
 It uses **your own browser session**: you stay signed in to the AI sites as
@@ -112,7 +112,7 @@ not running**, it tells you what to do.
 ### 4. Chat and run commands
 
 1. Open [chatgpt.com](https://chatgpt.com), [gemini.google.com](https://gemini.google.com)
-   or [claude.ai](https://claude.ai) and sign in as usual. A floating
+   [claude.ai](https://claude.ai) or [chat.deepseek.com](https://chat.deepseek.com) and sign in as usual. A floating
    **LLM2Shell** panel appears at the bottom right.
 2. Click **Prompt** in the panel and send it. It tells the AI how to format
    commands so WebLLM can find them.
@@ -482,7 +482,7 @@ as soon as it runs.
   bridge token to the clipboard (the window never shows it). Paste it into
   the popup of the LLM2Shell button in your browser's toolbar.
 
-- **Chats.** Each Gemini, ChatGPT or Claude tab (claude.ai) with the extension (in any browser you
+- **Chats.** Each Gemini, ChatGPT, Claude (claude.ai) or DeepSeek (chat.deepseek.com) tab with the extension (in any browser you
   loaded it in) is a chat in the sidebar, marked with its site's icon. While
   the AI answers, Gemini's star turns its colours and spins, Claude's mark
   becomes a walking Claude, and ChatGPT shows a spinner. The same moving icon
@@ -522,6 +522,11 @@ as soon as it runs.
   has the briefing, your next message (sent or queued) starts with a one-line
   note about the new folder. On the New chat screen the chosen folder is
   remembered for new chats (× forgets it) and is opened before the briefing.
+- **DeepSeek.** DeepSeek chats show its **DeepThink** and **Search** switches
+  as chips next to the send button: they show the state in the tab and turn it
+  on or off there. A new DeepSeek chat keeps your last choice and sets both once
+  its tab opens. Agentic mode runs only code in DeepSeek's reply, never in its
+  DeepThink reasoning, which the app leaves out of the chat.
 - **Models.** The model button lists only the models your Gemini plan can use,
   read from Gemini's own menu when you open it (a free plan shows Auto only;
   paid plans also list models such as Hydrogen and Neon). Picking one switches
@@ -572,7 +577,7 @@ as soon as it runs.
   image**, **Save image as…**, **Open**, **Show in folder** and **Copy file
   path**. These are remembered per chat.
 - **Reload extension.** The button next to the bridge status reloads the
-  extension in every connected browser and refreshes its Gemini, ChatGPT and Claude tabs, for
+  extension in every connected browser and refreshes its Gemini, ChatGPT, Claude and DeepSeek tabs, for
   after you update LLM2Shell. Agentic mode turns off in those tabs.
 - **Terminal.** The terminal is a side panel you can hide (`Ctrl+``, the
   sidebar's **Terminal**, or the panel button at the top right).
@@ -718,6 +723,7 @@ browser/                 Chrome/Edge extension (MV3)
   content/chatgpt.js     ChatGPT profile (composer, send/stop, Think switch, mirror)
   content/gemini.js      Gemini profile
   content/claude.js      Claude (claude.ai) profile: composer, send/stop, model label, mirror
+  content/deepseek.js    DeepSeek profile: composer, send/stop, DeepThink and Search switches, mirror
   panel.css              floating panel + run-button styles
   popup.html/js          toolbar popup: bridge status + token field
   options.html/js        Bridge URL + token, folder writes
@@ -791,7 +797,7 @@ npm.cmd test
 
 - **282 automated tests pass**, including real PowerShell execution, a WebSocket
   end-to-end bridge test, the desktop app, the toolbar popup, and each site's
-  adapter against markup captured from ChatGPT, Gemini and Claude.
+  adapter against markup captured from ChatGPT, Gemini, Claude and DeepSeek.
 - The site adapters were also checked live in Opera GX on chatgpt.com,
   gemini.google.com and claude.ai: Run buttons, Agentic round trips with the
   result sent back as a file, and background tabs. The sites change their

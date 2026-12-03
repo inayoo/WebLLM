@@ -33,9 +33,9 @@ const folderRequests = new Map();
 const tabStates = new Map(); // tabId -> state
 let tabsTimer = null;
 // Where the desktop app's New chat opens each AI site.
-const NEW_CHAT_URLS = { gemini: 'https://gemini.google.com/app', chatgpt: 'https://chatgpt.com/', claude: 'https://claude.ai/new' };
-const SITE_NAMES = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
-const AI_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
+const NEW_CHAT_URLS = { gemini: 'https://gemini.google.com/app', chatgpt: 'https://chatgpt.com/', claude: 'https://claude.ai/new', deepseek: 'https://chat.deepseek.com/' };
+const SITE_NAMES = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude', deepseek: 'DeepSeek' };
+const AI_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*', 'https://chat.deepseek.com/*'];
 
 function browserName() {
   const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
@@ -347,7 +347,7 @@ function handleDesktopRequest(msg) {
 
 function handleFolderRequest(message, sender, reply) {
   const optionsPage = sender.url === chrome.runtime.getURL('options.html');
-  const aiTab = sender.frameId === 0 && /^https:\/\/(gemini\.google\.com|chatgpt\.com|chat\.openai\.com|claude\.ai)\//.test(sender.url || '');
+  const aiTab = sender.frameId === 0 && /^https:\/\/(gemini\.google\.com|chatgpt\.com|chat\.openai\.com|claude\.ai|chat\.deepseek\.com)\//.test(sender.url || '');
   const type = message.type.slice('awt:'.length);
   let fields;
   if (type === 'folder.status' && (optionsPage || aiTab)) {

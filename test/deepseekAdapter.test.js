@@ -1,0 +1,170 @@
+// @vitest-environment jsdom
+// The DeepSeek profile against markup captured from chat.deepseek.com (signed
+// in, December 2026): mirror, Agentic, sending, stopping, and its DeepThink
+// and Search switches.
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const read = (name) => fs.readFileSync(path.join(__dirname, '..', 'browser', 'content', name + '.js'), 'utf8');
+const sources = { prompt: read('prompt'), markdown: read('markdown'), adapter: read('adapter'), deepseek: read('deepseek'), autoCommands: read('autoCommands') };
+const PAGE = fs.readFileSync(path.join(__dirname, 'fixtures', 'deepseek-page.html'), 'utf8');
+const STOP_PATH = 'M2 4.88C2 3.68009 2 3.08013 2.';
+
+function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8' } = {}) {
+  const win = new JSDOM(PAGE, { url }).window;
+  const doc = win.document;
+  const composer = doc.querySelector('._77cefa5');
+  const input = composer.querySelector('textarea');
+  const send = composer.querySelector('.ds-button--circle');
+  // jsdom has no layout: make the composer "visible".
+  Object.defineProperty(composer, 'offsetParent', { value: doc.body, configurable: true });
+  for (const element of composer.querySelectorAll('*')) Object.defineProperty(element, 'offsetParent', { value: composer, configurable: true });
+  // DeepSeek enables Send once the box has text, and empties it on send.
+  input.addEventListener('input', () => send.classList.toggle('ds-button--disabled', !input.value.trim()));
+  const sent = [];
+  send.addEventListener('click', () => {
+    if (send.classList.contains('ds-button--disabled')) return;
+    sent.push(input.value);
+    input.value = '';
+    send.classList.add('ds-button--disabled');
+  });
+  // Its switches flip on click.
+  for (const toggle of doc.querySelectorAll('.ds-toggle-button')) {
+    toggle.addEventListener('click', () => toggle.setAttribute('aria-pressed', String(toggle.getAttribute('aria-pressed') !== 'true')));
+  }
+
+  const calls = [];
+  const listeners = [];
+  const intervals = [];
+  win.setTimeout = (fn) => { fn(); };
+  const chrome = {
+    runtime: {
+      id: 'test',
+      onMessage: { addListener: (fn) => listeners.push(fn) },
+      sendMessage: (msg, cb) => {
+        calls.push(msg);
+        if (typeof cb !== 'function') return;
+        if (msg.type === 'awt:status') cb({ connected: true, allowAnyCommand: true, desktops: 1 });
+        else cb({ ok: true, reqId: 'r' + calls.length });
+      },
+      lastError: undefined
+    },
+    storage: { local: { get: (d, cb) => cb(d), set() {} } }
+  };
+  new Function('window', sources.prompt)(win);
+  new Function('window', sources.autoCommands)(win);
+  new Function('window', 'globalThis', sources.markdown)(win, win);
+  new Function('window', 'document', 'chrome', 'MutationObserver', 'navigator', 'setInterval', 'clearInterval', 'Event', sources.adapter)(
+    win, doc, chrome, win.MutationObserver, win.navigator,
+    (fn, delay) => { if (delay === 600 || delay === 350) intervals.push(fn); return intervals.length; }, () => {}, win.Event
+  );
+  new Function('window', sources.deepseek)(win);
+
+  const tick = () => intervals.forEach((fn) => fn());
+  const updates = () => calls.filter((c) => c.type === 'awt:chat.update');
+  const state = () => calls.filter((c) => c.type === 'awt:tab.state').at(-1).state;
+  const request = (action, payload) => new Promise((resolve) => {
+    const async = listeners[0]({ type: 'awt:tab.request', action, payload }, {}, resolve);
+    expect(async).toBe(true);
+  });
+  // While it answers, DeepSeek's round Send button shows a stop square.
+  const answering = (on) => {
+    send.classList.toggle('ds-button--disabled', !on);
+    send.querySelector('path').setAttribute('d', on ? STOP_PATH : 'M8.3125 0.980206C8.66767 1.05312');
+  };
+  // A new exchange the way DeepSeek adds one: your message, then its reply.
+  let key = 4;
+  const addTurn = (userText, replyHtml) => {
+    const list = doc.querySelector('.ds-virtual-list-visible-items');
+    key += 2;
+    const user = doc.createElement('div');
+    user.setAttribute('data-virtual-list-item-key', String(-key));
+    user.innerHTML = `<div class="ds-message"><div class="fbb737a4"><div class="ds-collapsible-text"><div><span>${userText}</span></div></div></div></div>`;
+    const reply = doc.createElement('div');
+    reply.setAttribute('data-virtual-list-item-key', String(key));
+    reply.innerHTML = `<div class="ds-message"><div class="ds-markdown ds-assistant-message-main-content">${replyHtml}</div></div>`;
+    list.appendChild(user);
+    list.appendChild(reply);
+    return reply;
+  };
+  return { win, doc, composer, input, send, sent, calls, tick, updates, state, request, answering, addTurn };
+}
+
+const block = (lang, code) => `<div class="md-code-block"><div class="md-code-block-banner-wrap"><div class="md-code-block-banner"><div><div><span>${lang}</span></div>` +
+  `<div><div role="button" class="ds-button"><span class="code-info-button-text">Copy</span></div></div></div></div></div><pre>${code}</pre></div>`;
+
+describe('DeepSeek profile on chat.deepseek.com markup', () => {
+  it('reports the tab as a DeepSeek chat with its title, conversation id and switches', () => {
+    const page = setup();
+    expect(page.state()).toMatchObject({ site: 'deepseek', title: 'Date request', chatId: '34e28c72-70f8', busy: false, model: '' });
+    expect(page.state().switches).toEqual([
+      { id: 'deepthink', label: 'DeepThink', detail: 'Reasons before answering', on: false },
+      { id: 'search', label: 'Search', detail: 'Searches the web', on: true }
+    ]);
+    const fresh = setup({ url: 'https://chat.deepseek.com/' });
+    fresh.doc.title = 'DeepSeek - Into the Unknown';
+    fresh.tick();
+    expect(fresh.state()).toMatchObject({ chatId: 'new', title: 'New chat' });
+  });
+
+  it('mirrors your messages and DeepSeek’s replies, without its DeepThink reasoning', () => {
+    const page = setup();
+    page.tick();
+    const { messages, reset } = page.updates()[0];
+    expect(reset).toBe(true);
+    expect(messages.map((m) => [m.id, m.role])).toEqual([['u0', 'user'], ['m1', 'model'], ['u2', 'user'], ['m3', 'model']]);
+    expect(messages[0].markdown).toBe('Reply with one short sentence, then a powershell code block containing: Get-Date');
+    expect(messages[1].markdown).toContain('```powershell\nGet-Date\n```');
+    expect(messages[1].markdown).not.toMatch(/Copy|Download/);
+    expect(messages[3].markdown).toContain('```bash\nls -la\n```');
+    expect(messages[3].markdown).not.toMatch(/We need a bash block|rm -rf/);
+  });
+
+  it('flips DeepThink and Search from the desktop app', async () => {
+    const page = setup();
+    await expect(page.request('switch', { id: 'deepthink', on: true })).resolves.toMatchObject({ ok: true, on: true });
+    expect(page.doc.querySelector('.ds-toggle-button').getAttribute('aria-pressed')).toBe('true');
+    // Already off or on: nothing is clicked.
+    await expect(page.request('switch', { id: 'deepthink', on: true })).resolves.toMatchObject({ ok: true, on: true });
+    const reply = await page.request('switch', { id: 'search', on: false });
+    expect(reply.switches.map((s) => s.on)).toEqual([true, false]);
+    expect(page.state().switches.map((s) => s.on)).toEqual([true, false]);
+    page.answering(true);
+    await expect(page.request('switch', { id: 'search', on: true })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('runs the reply’s block in Agentic mode, never one in its reasoning', async () => {
+    const page = setup();
+    await expect(page.request('agentic', { on: true })).resolves.toMatchObject({ ok: true });
+    const reply = page.addTurn('Check the date', '<p>Step:</p>' + block('powershell', 'Get-Date'));
+    const think = page.doc.createElement('div');
+    think.className = 'ds-think-content';
+    think.innerHTML = '<div class="ds-markdown">' + block('bash', 'rm -rf ./draft') + '</div>';
+    reply.querySelector('.ds-message').prepend(think);
+    for (let i = 0; i < 4; i++) page.tick();
+    const runs = page.calls.filter((c) => c.type === 'awt:run.any');
+    expect(runs.map((c) => [c.command, c.lang])).toEqual([['Get-Date', 'powershell']]);
+  });
+
+  it('keeps Agentic on when a new chat moves to /a/chat/s/<id>', async () => {
+    const page = setup({ url: 'https://chat.deepseek.com/' });
+    await page.request('agentic', { on: true });
+    page.win.history.pushState({}, '', '/a/chat/s/6b10');
+    page.tick();
+    expect(page.state()).toMatchObject({ agentic: true, chatId: '6b10' });
+  });
+
+  it('sends a desktop message through DeepSeek’s message box and waits while it answers', async () => {
+    const page = setup();
+    await expect(page.request('send', { text: 'Run the tests again' })).resolves.toMatchObject({ ok: true });
+    expect(page.sent).toEqual(['Run the tests again']);
+    page.answering(true);
+    page.tick();
+    expect(page.state().busy).toBe(true);
+    await expect(page.request('send', { text: 'again' })).resolves.toMatchObject({ ok: false, message: 'DeepSeek is still answering. Wait for it, or press Stop.' });
+    page.answering(false);
+    page.tick();
+    expect(page.state().busy).toBe(false);
+  });
+});

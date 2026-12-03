@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * LLM2Shell desktop renderer. Every Gemini or ChatGPT tab with the extension is a chat:
+ * LLM2Shell desktop renderer. Every Gemini, ChatGPT, Claude or DeepSeek tab with the extension is a chat:
  * its conversation (mirrored by the extension), files the agent produced, a
  * live terminal, and a media gallery. "New chat" opens a Gemini or ChatGPT tab, briefs
  * it for Agentic mode, and then sends your first message. Talks to the
@@ -51,7 +51,8 @@
     newModel: null,        // { id, label } chosen on the new chat screen
     newWorkspace: store.get('llm2shell.workspace') || '', // folder new chats open in
     modelCaches: {},       // site -> last model list read from a tab of that site
-    newSite: /^(chatgpt|claude)$/.test(store.get('llm2shell.newSite') || '') ? store.get('llm2shell.newSite') : 'gemini', // where New chat opens
+    newSite: /^(chatgpt|claude|deepseek)$/.test(store.get('llm2shell.newSite') || '') ? store.get('llm2shell.newSite') : 'gemini', // where New chat opens
+    newSwitches: readNewSwitches(), // DeepThink / Search for a new DeepSeek chat
     newSitePicked: false,  // a new chat needs its AI chosen under Models first
     needModel: false,      // Send was pressed before choosing one
     sidebar: store.get('llm2shell.sidebar') !== 'closed',
@@ -120,13 +121,19 @@
       name: 'Claude',
       icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + CLAUDE_PATH + '"/></svg>',
       host: 'claude.ai'
+    },
+    deepseek: {
+      name: 'DeepSeek',
+      icon: '<img src="icons/deepseek.png" alt="" draggable="false">',
+      host: 'chat.deepseek.com'
     }
   };
   // While a chat works its icon moves: Gemini's star turns its colours and
-  // spins, Claude walks. ChatGPT keeps the spinner beside its title.
+  // spins, Claude walks, DeepSeek's whale swims. ChatGPT keeps the spinner.
   var WORKING_ICONS = {
     gemini: '<img src="icons/gemini-working.svg" alt="" draggable="false">',
-    claude: '<img src="icons/claude-working.svg" alt="" draggable="false">'
+    claude: '<img src="icons/claude-working.svg" alt="" draggable="false">',
+    deepseek: '<img src="icons/deepseek-working.png" alt="" draggable="false">'
   };
   function isWorking(tab) { return Boolean(tab && (tab.busy || tab.working)); }
   function siteOf(tab) { return tab && SITES[tab.site] ? tab.site : (tab ? 'gemini' : state.newSite); }
@@ -547,7 +554,7 @@
       tools.appendChild(key);
     }
     if (st === 'online') {
-      var reload = button('', 'icon-btn small-icon reload-btn', 'Reload the browser extension and its Gemini, ChatGPT and Claude tabs (after updating LLM2Shell)');
+      var reload = button('', 'icon-btn small-icon reload-btn', 'Reload the browser extension and its Gemini, ChatGPT, Claude and DeepSeek tabs (after updating LLM2Shell)');
       reload.innerHTML = '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>';
       reload.onclick = reloadExtension;
       tools.appendChild(reload);
@@ -704,6 +711,8 @@
     var newIcon = modelBtn.querySelector('.site-icon');
     if (newIcon) newIcon.remove();
     modelBtn.classList.toggle('models', !tab);
+    renderSwitches(tab);
+    $('model').hidden = Boolean(tab && siteOf(tab) === 'deepseek');
     if (!tab) { renderNewModels(modelBtn); return renderModes(); }
     var readOnly = modelReadOnly(tab);
     modelBtn.classList.toggle('readonly', readOnly);
@@ -728,6 +737,62 @@
     modelBtn.title = modelCache().length && unlocked.length <= 1
       ? 'Only Auto is available on this ' + ai() + ' plan' : 'Choose a model';
     renderModes();
+  }
+
+  // ------------------------------------------------------------- switches
+  // DeepSeek's DeepThink and Search: chips in the chat bar that show and flip
+  // the switches in the chat's tab. A new DeepSeek chat keeps your choice and
+  // sets them once its tab opens.
+  var SWITCH_ICONS = {
+    deepthink: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="1.6"/><ellipse cx="12" cy="12" rx="9" ry="3.6"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(120 12 12)"/></svg>',
+    search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5s1.2-6.2 3.6-8.5z"/></svg>'
+  };
+  var NEW_SWITCHES = [
+    { id: 'deepthink', label: 'DeepThink', detail: 'Reasons before answering' },
+    { id: 'search', label: 'Search', detail: 'Searches the web' }
+  ];
+  function readNewSwitches() {
+    try { return JSON.parse(store.get('llm2shell.deepseekSwitches') || '{}') || {}; } catch (e) { return {}; }
+  }
+  function newSwitchList() {
+    return NEW_SWITCHES.map(function (s) {
+      return { id: s.id, label: s.label, detail: s.detail, on: state.newSwitches[s.id] === true };
+    });
+  }
+  function renderSwitches(tab) {
+    var box = $('switches');
+    var list = tab ? (tab.switches || null)
+      : state.newSitePicked && state.newSite === 'deepseek' ? newSwitchList() : null;
+    box.hidden = !list || !list.length;
+    var sig = JSON.stringify(list) + '|' + (tab ? tab.key + ':' + isWorking(tab) : 'new') + '|' + online();
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.innerHTML = '';
+    (list || []).forEach(function (s) {
+      var chip = button('', 'switch-chip' + (s.on ? ' on' : ''));
+      chip.innerHTML = SWITCH_ICONS[s.id] || '';
+      chip.appendChild(el('span', '', s.label));
+      chip.setAttribute('role', 'switch');
+      chip.setAttribute('aria-checked', String(s.on));
+      chip.title = s.label + (s.on ? ' is on' : ' is off') + (s.detail ? ': ' + s.detail.toLowerCase() : '') + '. Click to turn it ' + (s.on ? 'off' : 'on') + '.';
+      chip.disabled = !online() || (tab && isWorking(tab)) || Boolean(state.pendingNew);
+      chip.onclick = function () { flipSwitch(s); };
+      box.appendChild(chip);
+    });
+  }
+  function flipSwitch(s) {
+    var tab = activeTab();
+    if (!tab) {
+      state.newSwitches[s.id] = !s.on;
+      store.set('llm2shell.deepseekSwitches', JSON.stringify(state.newSwitches));
+      renderComposer();
+      return;
+    }
+    tabRequest('switch', { id: s.id, on: !s.on }, 8000).then(function (reply) {
+      if (reply.switches) tab.switches = reply.switches;
+      if (!reply.ok) toast(reply.message || 'Could not change ' + s.label + '.', true);
+      renderComposer();
+    });
   }
 
   function renderNewModels(btn) {
@@ -1873,7 +1938,7 @@
     names.appendChild(el('div', 'gh-repo', 'inayoo / WebLLM'));
     var info = settings.repo && settings.repo.ok ? settings.repo : null;
     names.appendChild(el('div', 'gh-desc', info && info.description ? info.description
-      : 'Lets Gemini, ChatGPT and Claude run shell commands on your computer, with a desktop app to watch them work.'));
+      : 'Lets Gemini, ChatGPT, Claude and DeepSeek run shell commands on your computer, with a desktop app to watch them work.'));
     head.appendChild(names);
     card.appendChild(head);
     var stats = el('div', 'gh-stats');
@@ -2155,8 +2220,8 @@
   // --------------------------------------------------------------- models
   // ChatGPT's model menu does not work reliably from here, so the app only
   // shows ChatGPT's current model; you change it in ChatGPT itself.
-  // Claude's likewise.
-  function modelReadOnly(tab, site) { return /^(chatgpt|claude)$/.test(site || siteOf(tab)); }
+  // Claude's likewise. DeepSeek has no model menu, only its switches.
+  function modelReadOnly(tab, site) { return /^(chatgpt|claude|deepseek)$/.test(site || siteOf(tab)); }
 
   function modelHint(tab) {
     var name = ai(tab || null);
@@ -2238,6 +2303,10 @@
     });
     if (!state.newSitePicked) return;
     var name = SITES[state.newSite].name;
+    if (state.newSite === 'deepseek') {
+      menu.appendChild(el('div', 'menu-note', 'Turn DeepThink and Search on or off with the switches next to Models.'));
+      return;
+    }
     if (modelReadOnly(null, state.newSite)) {
       menu.appendChild(el('div', 'menu-note', 'New ' + name + ' chats use the model last picked in ' + name + '.'));
       return;
@@ -2327,7 +2396,8 @@
   // waits for Gemini's "Ready.", then sends the message.
   function startNewChat(text, files) {
     var agentic = state.newMode === 'agentic';
-    var pending = { text: text, files: files, agentic: agentic, model: state.newModel, workspace: state.newWorkspace, site: state.newSite, stage: 'opening', stageText: 'Opening ' + ai() + '…', tabId: null, key: null, started: Date.now() };
+    var pending = { text: text, files: files, agentic: agentic, model: state.newModel, workspace: state.newWorkspace, site: state.newSite, stage: 'opening', stageText: 'Opening ' + ai() + '…', tabId: null, key: null, started: Date.now(),
+      switches: state.newSite === 'deepseek' ? newSwitchList() : [] };
     state.pendingNew = pending;
     renderAll();
     var ready = agentic
@@ -2402,6 +2472,14 @@
         stage(p, 'Switching to ' + pick.label + '…');
         return reqRetry(key, 'model', { id: pick.id }, 15000).then(function (r) {
           if (!r.ok) toast(r.message || 'Could not switch the model; using ' + ai() + '’s default.', true);
+        });
+      });
+    });
+    (p.switches || []).forEach(function (s) {
+      chain = chain.then(function () {
+        stage(p, (s.on ? 'Turning on ' : 'Turning off ') + s.label + '…');
+        return reqRetry(key, 'switch', { id: s.id, on: s.on }, 8000).then(function (r) {
+          if (!r.ok) toast(r.message || 'Could not change ' + s.label + '.', true);
         });
       });
     });
@@ -2658,7 +2736,7 @@
 
   function reloadExtension() {
     confirmDialog('Reload the extension?', [
-      'The WebLLM extension reloads in your browser and refreshes its Gemini, ChatGPT and Claude tabs, so they run the latest version. A message you were typing in one of those tabs is lost, and Agentic mode turns off in those tabs.'
+      'The WebLLM extension reloads in your browser and refreshes its Gemini, ChatGPT, Claude and DeepSeek tabs, so they run the latest version. A message you were typing in one of those tabs is lost, and Agentic mode turns off in those tabs.'
     ], 'Reload', 'Cancel').then(function (yes) {
       if (!yes) return;
       api.send({ type: 'extension.reload', reqId: randomId('xr_') }).then(function (ok) {
@@ -2847,7 +2925,7 @@
     if (onboarding.step === 'browser') {
       stopPairing();
       card.appendChild(el('h1', 'ob-title', 'Welcome to WebLLM'));
-      card.appendChild(el('p', 'ob-lead', 'Run the commands ChatGPT, Gemini and Claude write, on this computer, from the chats you already use. First, pick the browser you use for them.'));
+      card.appendChild(el('p', 'ob-lead', 'Run the commands ChatGPT, Gemini, Claude and DeepSeek write, on this computer, from the chats you already use. First, pick the browser you use for them.'));
       var grid = el('div', 'ob-browsers');
       grid.setAttribute('role', 'radiogroup');
       grid.setAttribute('aria-label', 'Browser');

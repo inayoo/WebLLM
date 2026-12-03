@@ -8,10 +8,10 @@ describe('Browser extension files', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.background.service_worker).toBe('background.js');
-    expect(manifest.content_scripts.length).toBe(4);
-    // The page-world helper keeps hidden Gemini, ChatGPT and Claude tabs moving.
+    expect(manifest.content_scripts.length).toBe(5);
+    // The page-world helper keeps hidden Gemini, ChatGPT, Claude and DeepSeek tabs moving.
     const main = manifest.content_scripts.filter((c) => c.world === 'MAIN');
-    expect(main).toEqual([{ matches: ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'],
+    expect(main).toEqual([{ matches: ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*', 'https://chat.deepseek.com/*'],
       js: ['content/pageMain.js'], world: 'MAIN', run_at: 'document_idle' }]);
     const matches = manifest.content_scripts.flatMap((c) => c.matches);
     expect(matches.some((m) => m.includes('chatgpt.com'))).toBe(true);
@@ -22,6 +22,9 @@ describe('Browser extension files', () => {
     expect(chatgpt.js).toEqual(['content/prompt.js', 'content/autoCommands.js', 'content/markdown.js', 'content/adapter.js', 'content/chatgpt.js']);
     const claude = manifest.content_scripts.find((c) => c.js.includes('content/claude.js'));
     expect(claude).toMatchObject({ matches: ['https://claude.ai/*'], js: ['content/prompt.js', 'content/autoCommands.js', 'content/markdown.js', 'content/adapter.js', 'content/claude.js'] });
+    const deepseek = manifest.content_scripts.find((c) => c.js.includes('content/deepseek.js'));
+    expect(deepseek).toMatchObject({ matches: ['https://chat.deepseek.com/*'], js: ['content/prompt.js', 'content/autoCommands.js', 'content/markdown.js', 'content/adapter.js', 'content/deepseek.js'] });
+    expect(manifest.host_permissions).toContain('https://chat.deepseek.com/*');
   });
 
   it('adapter.js is valid JS and exposes the expected surface', () => {

@@ -156,6 +156,24 @@ press **Run** on its code block to run it yourself: its result then goes back
 to the AI as usual. Commands you run yourself are never held. The rules are in
 [`src/bridge/safetyNet.js`](src/bridge/safetyNet.js).
 
+**Sandbox.** On by default. While it is on, a command the AI runs on its own
+may write only inside its chat's folder (the workspace from **Open folder**,
+or the default folder, `~\LLM2Shell\projects` unless you change it in
+Settings) and the temp folder. Reading is not limited. A command that writes
+elsewhere, installs packages for the whole computer (`npm -g`, `pip install`
+outside a virtual environment, `winget`, `choco`, `Install-Module`), or
+changes account settings (`setx`, `git config --global`, the registry) does
+not run: the AI gets a result that starts with "Not allowed: the sandbox is on"
+and why, so it can find a way inside the folder. The **lock** under the message
+box (dim yellow while on) and the switch in **Settings** turn it off; turning
+it off first explains what that allows, until you tick **Don't show this
+again**. The check reads the command text, so it catches the usual ways
+PowerShell, cmd and bash write files, not what a script it runs does inside.
+It is a guard rail, not a security boundary. The rules are in
+[`src/bridge/sandbox.js`](src/bridge/sandbox.js). A bridge started outside
+the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
+`AWT_SANDBOX_ROOT` to change its default folder.
+
 > **Be careful.** Commands run with your permissions and can change or delete
 > files, install software or send data online. Text the AI reads on web pages
 > or in files can steer what it writes. Use Agentic mode in a chat you are
@@ -184,7 +202,9 @@ every 30 minutes, when you come back to its window after 10 minutes, and when
 you click **Check for updates** under the bridge status. It downloads a
 new version in the background and shows **Update ready** above the bridge
 status (and on the setup screen while that is open). Click **Restart**, or it installs
-the next time you close WebLLM. After updating, it reloads the browser
+the next time you close WebLLM. After **Restart**, a small window follows the
+update (closing the old version, installing, starting the new one) and closes
+when the new WebLLM opens. After updating, it reloads the browser
 extension so it runs the new version (when the extension was added from the
 app's own folder, `%APPDATA%\WebLLM\browser-extension`). Version 0.3.0 has no
 updater: install a newer release once by hand.
@@ -476,10 +496,18 @@ as soon as it runs.
   sends the instructions for the chat's mode again. In Agentic mode every
   message you send also ends with a one-line reminder that the AI can run
   shell commands (hidden in the app's view of the chat).
-- **Close a chat's tab.** The **×** after the chat name closes its browser
-  tab; the conversation stays in the AI site's history.
-- **Add browser.** Sets up the extension in another browser, with the same
-  steps as the first-run setup.
+- **Close a chat's tab.** Hover a chat in the sidebar and click its **×** to
+  close its browser tab; the conversation stays in the AI site's history.
+- **Settings** (`Ctrl+,`): a card for this repository (stars, forks, open
+  issues, version, and links to report a problem or read release notes), the
+  **Sandbox** switch, the warnings switch, the **default folder** new chats
+  work in, the browsers with the extension connected plus **Add browser**
+  (the first-run setup steps for another browser), and the colour of **your
+  chat bubble** (ChatGPT greens, blues, neutrals, warm and pastel shades, plus
+  red, orange, yellow, lime, pink, rose, purple, indigo, brown and slate; the
+  text on it turns dark or light to stay readable).
+- **Typing.** A reply the AI is writing appears word by word behind a caret,
+  catching up with the text the site has sent.
 - **GitHub.** The icon next to the WebLLM name opens this repository.
 - **Chat / Agentic.** The two chips under the message box switch the chat's
   mode. Turning on **Agentic** asks for confirmation the first time, turns it

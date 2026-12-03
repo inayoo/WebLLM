@@ -16,6 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const cp = require('child_process');
+const os = require('os');
 const net = require('net');
 const { app, BrowserWindow, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
@@ -374,7 +375,30 @@ function syncExtension() {
   return target;
 }
 
-ipcMain.handle('app:info', () => ({ packaged: PACKAGED, version: app.getVersion(), platform: process.platform }));
+ipcMain.handle('app:info', () => ({ packaged: PACKAGED, version: app.getVersion(), platform: process.platform, home: os.homedir() }));
+
+// The GitHub card in Settings: public numbers for the repository. The page
+// cannot fetch (its Content-Security-Policy allows no connections).
+let repoCache = null;
+ipcMain.handle('app:repo', async () => {
+  if (repoCache && Date.now() - repoCache.at < 10 * 60 * 1000) return repoCache.info;
+  try {
+    const { net: electronNet } = require('electron');
+    const res = await electronNet.fetch('https://api.github.com/repos/inayoo/WebLLM', {
+      headers: { 'User-Agent': 'WebLLM-desktop', Accept: 'application/vnd.github+json' }
+    });
+    if (!res.ok) return { ok: false, message: 'GitHub answered ' + res.status };
+    const r = await res.json();
+    const info = {
+      ok: true, name: r.full_name, description: r.description || '', stars: r.stargazers_count, forks: r.forks_count,
+      issues: r.open_issues_count, watchers: r.subscribers_count, license: r.license && r.license.spdx_id, pushedAt: r.pushed_at, url: r.html_url
+    };
+    repoCache = { at: Date.now(), info };
+    return info;
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+});
 // Each browser with its own icon, read from its program file.
 ipcMain.handle('setup:browsers', async () => {
   const list = detectBrowsers();
@@ -468,10 +492,35 @@ ipcMain.handle('update:check', async () => {
   if (!checkForUpdates) return { state: 'unavailable', version: app.getVersion() };
   return { ...(await checkForUpdates()), version: updateState.version || app.getVersion() };
 });
+// While the installer replaces the app's files, a small window of its own
+// (desktop/update-window.ps1, copied to temp) shows the update and closes
+// when the new version's window is on screen.
+function showUpdateWindow(version) {
+  if (process.platform !== 'win32') return false;
+  try {
+    const source = fs.readFileSync(path.join(__dirname, 'update-window.ps1'), 'utf8');
+    const file = path.join(os.tmpdir(), 'webllm-update-window.ps1');
+    fs.writeFileSync(file, '﻿' + source, 'utf8');
+    const child = cp.spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file,
+      '-Version', String(version || ''), '-AppPid', String(process.pid),
+      '-LogFile', path.join(app.getPath('userData'), 'update.log')
+    ], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    return true;
+  } catch (error) {
+    logUpdate('update window failed ' + error.message);
+    return false;
+  }
+}
+
 ipcMain.handle('update:install', () => {
   if (!autoUpdater || updateState.state !== 'ready') return false;
-  // Silent install, then start the new version.
-  setImmediate(() => autoUpdater.quitAndInstall(true, true));
+  logUpdate('install ' + (updateState.version || ''));
+  showUpdateWindow(updateState.version);
+  // Silent install, then start the new version. A short pause lets the
+  // update window appear before this one goes.
+  setTimeout(() => autoUpdater.quitAndInstall(true, true), 600);
   return true;
 });
 

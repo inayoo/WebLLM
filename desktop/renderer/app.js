@@ -55,7 +55,10 @@
     pendingNew: null,      // a new chat being set up
     pinned: true,
     composerFiles: [],
-    sending: false
+    sending: false,
+    sandbox: store.get('llm2shell.sandbox') !== 'off', // the AI may write only in its folder and temp
+    bubble: store.get('llm2shell.bubble') || '',      // your chat bubble colour ('' = default)
+    home: ''
   };
 
   // ------------------------------------------------------------- helpers
@@ -268,9 +271,7 @@
     return api.pickFolder(workspaceOf(tab) || undefined).then(function (dir) {
       if (!dir) return false;
       if (!key) {
-        state.newWorkspace = dir;
-        store.set('llm2shell.workspace', dir);
-        renderAll();
+        setDefaultFolder(dir);
         toast('New chats open in ' + dir);
         return true;
       }
@@ -420,7 +421,7 @@
   function renderSidebar() {
     var list = $('tab-list');
     sidebarRows.forEach(function (row, key) {
-      if (!state.tabs.has(key)) { row.item.remove(); sidebarRows.delete(key); }
+      if (!state.tabs.has(key)) { row.wrap.remove(); sidebarRows.delete(key); }
     });
     state.order.forEach(function (key, index) {
       var tab = state.tabs.get(key);
@@ -439,6 +440,13 @@
         row.item.appendChild(row.unread);
         row.item.appendChild(row.agentic);
         row.item.onclick = function () { selectSession(key); };
+        // Each chat card has its own close button, shown on hover.
+        row.wrap = el('div', 'tab-row');
+        row.close = button('', 'tab-close');
+        row.close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10"/><path d="M17 7L7 17"/></svg>';
+        row.close.onclick = function (e) { e.stopPropagation(); closeChatTab(key); };
+        row.wrap.appendChild(row.item);
+        row.wrap.appendChild(row.close);
         sidebarRows.set(key, row);
       }
       var active = key === state.active;
@@ -456,7 +464,9 @@
       row.spin.hidden = !tab.busy;
       row.unread.hidden = Boolean(tab.busy || !(s && s.unread));
       row.agentic.hidden = !tab.agentic;
-      if (list.children[index] !== row.item) list.insertBefore(row.item, list.children[index] || null);
+      var closeTip = 'Close this chat’s tab in ' + (tab.browser || 'the browser') + ' (the chat stays in your ' + ai(tab) + ' history)';
+      if (row.close.title !== closeTip) { row.close.title = closeTip; row.close.setAttribute('aria-label', 'Close ' + title); }
+      if (list.children[index] !== row.wrap) list.insertBefore(row.wrap, list.children[index] || null);
     });
     $('btn-new').classList.toggle('on', !state.active);
     $('btn-terminal').classList.toggle('on', state.drawer && state.panel === 'terminal');
@@ -522,9 +532,6 @@
     $('btn-open-tab').hidden = !tab;
     $('btn-refresh').hidden = !tab;
     $('btn-refresh').disabled = !online();
-    var close = $('btn-close-tab');
-    close.hidden = !tab;
-    if (tab) close.title = 'Close this chat’s tab in ' + (tab.browser || 'the browser') + ' (the chat stays in your ' + ai(tab) + ' history)';
     $('btn-toggle-terminal').classList.toggle('on', state.drawer);
   }
 
@@ -550,10 +557,10 @@
     });
   }
 
-  // Close the active chat's browser tab. The conversation itself stays in
-  // the AI site's history; the chat leaves the sidebar with its tab.
-  function closeChatTab() {
-    var key = state.active;
+  // Close a chat's browser tab. The conversation itself stays in the AI
+  // site's history; the chat leaves the sidebar with its tab.
+  function closeChatTab(key) {
+    if (!key) key = state.active;
     var tab = key && state.tabs.get(key);
     if (!tab) return;
     var name = tab.title || 'this chat';
@@ -674,6 +681,7 @@
     input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step' : 'Ask ' + ai();
     renderQueued(tab);
     renderWorkspace();
+    renderSandbox();
 
     // Model picker
     var modelBtn = $('btn-model');
@@ -779,7 +787,8 @@
       body.appendChild(el('div', 'md'));
       node.appendChild(body);
       m.el = node;
-      m.shown = { markdown: null, typing: null, media: -1 };
+      // A reply that arrives while it is being written gets typed out.
+      m.shown = { markdown: null, typing: null, media: -1, reveal: m.done ? null : 0 };
       updateModelMessage(s, m);
       node.dataset.id = m.id;
       if (s.animateNew) node.classList.add('msg-enter');
@@ -795,21 +804,84 @@
     m.el = node;
   }
 
+  // Typing: a reply the AI is writing appears word by word behind a caret.
+  // The sites send text in bursts; the typer catches up at a pace that
+  // grows with how far behind it is, and finishes quickly once the reply is
+  // done. Replies that were already finished show at once.
+  var typers = new Map(); // message -> session
+  var typeTimer = null;
+  var REDUCED_MOTION = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function paintReply(m, markdown, caret) {
+    var text = m.el.querySelector('.msg-body > .md');
+    // Keep code blocks scrolled where the reader left them.
+    var scrolls = Array.prototype.map.call(text.querySelectorAll('pre'), function (pre) { return pre.scrollLeft; });
+    text.innerHTML = markdown ? md.render(markdown) : '';
+    Array.prototype.forEach.call(text.querySelectorAll('pre'), function (pre, i) { if (scrolls[i]) pre.scrollLeft = scrolls[i]; });
+    if (!caret) return;
+    // The caret sits at the end of the last line of text.
+    var at = text.lastElementChild;
+    while (at && at.lastElementChild && /^(UL|OL|LI|BLOCKQUOTE|DIV|TABLE|TBODY|TR)$/.test(at.tagName)) at = at.lastElementChild;
+    var mark = el('span', 'caret');
+    mark.setAttribute('aria-hidden', 'true');
+    if (at && !/^(PRE|HR|TABLE|IMG)$/.test(at.tagName)) at.appendChild(mark);
+    else text.appendChild(mark);
+  }
+  function finishTyping(m) {
+    typers.delete(m);
+    if (!m.shown) return;
+    m.shown.reveal = m.done ? null : (m.markdown || '').length;
+    if (m.el) paintReply(m, m.markdown || '', !m.done);
+  }
+  function typeStep() {
+    typeTimer = null;
+    typers.forEach(function (s, m) {
+      if (!m.el || !m.shown || m.shown.reveal == null) { typers.delete(m); return; }
+      var full = m.markdown || '';
+      var behind = full.length - m.shown.reveal;
+      if (behind <= 0) { finishTyping(m); return; }
+      var next = m.shown.reveal + Math.max(3, Math.ceil(behind / (m.done ? 3 : 9)));
+      // Stop at the end of a word, not inside it.
+      var space = full.slice(next).search(/\s/);
+      if (space > 0 && space < 24) next += space;
+      next = Math.min(full.length, next);
+      m.shown.reveal = next;
+      if (next >= full.length) { finishTyping(m); }
+      else paintReply(m, full.slice(0, next), true);
+      if (s === activeSession()) scrollToBottom();
+    });
+    if (typers.size && !typeTimer) typeTimer = setTimeout(typeStep, 40);
+  }
+
   // Touch only what changed: the streaming flag, the text, the files.
   function updateModelMessage(s, m) {
     var node = m.el;
-    var shown = m.shown || (m.shown = { markdown: null, typing: null, media: -1 });
+    var shown = m.shown || (m.shown = { markdown: null, typing: null, media: -1, reveal: null });
     node.classList.toggle('streaming', !m.done);
     var body = node.querySelector('.msg-body');
     var text = body.querySelector(':scope > .md');
     var typing = !m.done && !m.markdown;
-    if (shown.markdown !== m.markdown || shown.typing !== typing) {
-      // Keep code blocks scrolled where the reader left them.
-      var scrolls = Array.prototype.map.call(text.querySelectorAll('pre'), function (pre) { return pre.scrollLeft; });
-      text.innerHTML = typing ? '<span class="typing"><i></i><i></i><i></i></span>' : (m.markdown ? md.render(m.markdown) : '');
-      Array.prototype.forEach.call(text.querySelectorAll('pre'), function (pre, i) { if (scrolls[i]) pre.scrollLeft = scrolls[i]; });
+    if (typing) {
+      if (shown.typing !== true) {
+        text.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
+        shown.typing = true;
+        shown.markdown = null;
+      }
+    } else if (shown.markdown !== m.markdown || shown.typing || shown.done !== m.done) {
+      shown.typing = false;
       shown.markdown = m.markdown;
-      shown.typing = typing;
+      shown.done = m.done;
+      var full = m.markdown || '';
+      if (shown.reveal != null && shown.reveal > full.length) shown.reveal = full.length; // the site rewrote the reply
+      if (shown.reveal != null && !REDUCED_MOTION && shown.reveal < full.length) {
+        typers.set(m, s);
+        if (!typeTimer) typeTimer = setTimeout(typeStep, 16);
+      } else {
+        typers.delete(m);
+        if (m.done) shown.reveal = null;
+        else if (shown.reveal != null) shown.reveal = full.length;
+        paintReply(m, full, !m.done);
+      }
     }
     var files = s.messageMedia.get(m.id) || [];
     if (shown.media !== files.length) {
@@ -1312,6 +1384,341 @@
     if (!state.drawer || state.panel !== 'terminal') setDrawer(true, 'terminal');
   }
 
+  // ------------------------------------------------------------- sandbox
+  // While the sandbox is on, commands the AI runs on its own may write only
+  // inside the chat's folder and the temp folder. The bridge enforces it;
+  // the app keeps the user's choice and sends it whenever the bridge connects.
+  var DEFAULT_FOLDER_NAME = '\\LLM2Shell\\projects';
+  function defaultFolder() {
+    return state.newWorkspace || (state.home ? state.home + DEFAULT_FOLDER_NAME : '~' + DEFAULT_FOLDER_NAME);
+  }
+  function sendSandbox() {
+    if (!online()) return;
+    api.send({ type: 'sandbox.set', reqId: randomId('sb_'), enabled: state.sandbox, defaultRoot: state.newWorkspace || '' });
+  }
+  function setDefaultFolder(dir) {
+    state.newWorkspace = dir || '';
+    store.set('llm2shell.workspace', state.newWorkspace);
+    sendSandbox();
+    renderAll();
+    if (settingsOpen()) renderSettings();
+  }
+
+  function sandboxConsent() {
+    if (store.get('llm2shell.sandboxWarning') === 'hidden') return Promise.resolve(true);
+    var opts = { checkbox: 'Don’t show this again', wide: true };
+    return confirmDialog('Turn off the sandbox?', [
+      'The sandbox keeps the AI’s work in one place: in Agentic mode, its commands may only write inside the chat’s folder (' + defaultFolderLabel() + ' for chats without one) and the temp folder.',
+      'With the sandbox off, the AI’s commands can, with your Windows user’s permissions:',
+      ['Create, change, and delete files anywhere you can: Desktop, Documents, Downloads, other projects',
+        'Install programs and packages for the whole computer (winget, npm -g, pip)',
+        'Change your settings: environment variables, git settings, your part of the registry',
+        'Overwrite or remove work outside the project by mistake'],
+      'The safety net stays on: commands that touch Windows system folders, disks, or security settings are still held for you.'
+    ], 'Turn off', 'Keep it on', opts).then(function (yes) {
+      if (yes && opts.checked) store.set('llm2shell.sandboxWarning', 'hidden');
+      return yes;
+    });
+  }
+  function defaultFolderLabel() {
+    return state.newWorkspace ? folderName(state.newWorkspace) : 'LLM2Shell\\projects';
+  }
+
+  function setSandbox(on) {
+    if (on === state.sandbox) return Promise.resolve(true);
+    var ask = on ? Promise.resolve(true) : sandboxConsent();
+    return ask.then(function (yes) {
+      if (!yes) { renderSandbox(); if (settingsOpen()) renderSettings(); return false; }
+      state.sandbox = on;
+      store.set('llm2shell.sandbox', on ? 'on' : 'off');
+      sendSandbox();
+      // Briefed Agentic chats learn it with your next message.
+      state.sessions.forEach(function (s, key) {
+        var tab = state.tabs.get(key);
+        if (!tab || !tab.agentic || !hasBriefing(s)) return;
+        s.sandboxNote = on
+          ? 'WebLLM: the sandbox is on again. Your commands may only write inside the project folder and the temp folder.'
+          : 'WebLLM: I turned off the sandbox. Your commands may now write outside the project folder, but keep your work inside it unless I ask otherwise.';
+      });
+      renderSandbox();
+      if (settingsOpen()) renderSettings();
+      toast(on ? 'Sandbox on: the AI writes only in its folder and temp.' : 'Sandbox off: the AI can write anywhere you can.');
+      return true;
+    });
+  }
+
+  function renderSandbox() {
+    var b = $('btn-sandbox');
+    if (!b) return;
+    b.classList.toggle('on', state.sandbox);
+    b.setAttribute('aria-checked', String(state.sandbox));
+    $('sandbox-label').textContent = state.sandbox ? 'Sandbox' : 'Sandbox off';
+    var tab = activeTab();
+    var dir = tab ? (tab.workspace || '') : state.newWorkspace;
+    b.title = state.sandbox
+      ? 'Sandbox on: the AI’s commands may only write in ' + (dir || defaultFolder()) + ' and the temp folder. Click to turn it off.'
+      : 'Sandbox off: the AI’s commands can write anywhere you can. Click to turn it on.';
+  }
+
+  // --------------------------------------------------------- bubble colour
+  // Your messages' bubble. The text on it is dark or light, whichever reads.
+  var BUBBLE_GROUPS = [
+    { name: 'Classic green', colors: ['#10A37F', '#74AA9C'] },
+    { name: 'Mint & seafoam', colors: ['#36C9A7'] },
+    { name: 'Cool blues', colors: ['#00ACD2', '#2EB4EA', '#3EC2E2', '#3A8BCD'] },
+    { name: 'Muted neutrals', colors: ['#202123', '#343541', '#444654', '#ECECF1'] },
+    { name: 'Warm & pastel', colors: ['#EBA13A', '#D93A49', '#BAA5C3', '#F2EFE3'] },
+    { name: 'More colours', colors: ['#E5484D', '#F07F3C', '#F5C542', '#8CC63F', '#E85D9E', '#F4A6C0', '#8E6CEF', '#5B5BD6', '#A0785A', '#64748B'] }
+  ];
+  var COLOR_NAMES = {
+    '#10A37F': 'Green', '#74AA9C': 'Sage', '#36C9A7': 'Mint', '#00ACD2': 'Cyan', '#2EB4EA': 'Sky', '#3EC2E2': 'Aqua', '#3A8BCD': 'Blue',
+    '#202123': 'Ink', '#343541': 'Charcoal', '#444654': 'Graphite', '#ECECF1': 'Mist', '#EBA13A': 'Amber', '#D93A49': 'Crimson',
+    '#BAA5C3': 'Lilac', '#F2EFE3': 'Cream', '#E5484D': 'Red', '#F07F3C': 'Orange', '#F5C542': 'Yellow', '#8CC63F': 'Lime',
+    '#E85D9E': 'Pink', '#F4A6C0': 'Rose', '#8E6CEF': 'Purple', '#5B5BD6': 'Indigo', '#A0785A': 'Brown', '#64748B': 'Slate'
+  };
+  function luminance(hex) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+    if (!m) return 0;
+    var n = parseInt(m[1], 16);
+    return [n >> 16, (n >> 8) & 255, n & 255].map(function (c) {
+      c /= 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }).reduce(function (sum, c, i) { return sum + c * [0.2126, 0.7152, 0.0722][i]; }, 0);
+  }
+  function applyBubble(color) {
+    var root = document.documentElement.style;
+    if (!color) {
+      root.removeProperty('--bubble');
+      root.removeProperty('--bubble-text');
+      root.removeProperty('--bubble-code');
+      return;
+    }
+    var light = luminance(color) > 0.4;
+    root.setProperty('--bubble', color);
+    root.setProperty('--bubble-text', light ? '#1b1c1d' : '#ffffff');
+    root.setProperty('--bubble-code', light ? 'rgba(0, 0, 0, 0.08)' : 'rgba(0, 0, 0, 0.22)');
+  }
+  function setBubble(color) {
+    state.bubble = color || '';
+    store.set('llm2shell.bubble', state.bubble);
+    applyBubble(state.bubble);
+    if (settingsOpen()) renderSettings();
+  }
+
+  // -------------------------------------------------------------- settings
+  var settings = { repo: null, repoAsked: false };
+  function settingsOpen() { return !$('settings').hidden; }
+  function openSettings() {
+    var layer = $('settings');
+    if (!layer.hidden) return;
+    layer.hidden = false;
+    layer.classList.remove('closing');
+    renderSettings();
+    if (!settings.repoAsked && api.repoInfo) {
+      settings.repoAsked = true;
+      api.repoInfo().then(function (info) {
+        settings.repo = info;
+        settings.repoAsked = Boolean(info && info.ok);
+        if (settingsOpen()) renderSettings();
+      });
+    }
+    document.addEventListener('keydown', settingsKey, true);
+  }
+  function closeSettings() {
+    var layer = $('settings');
+    if (layer.hidden) return;
+    document.removeEventListener('keydown', settingsKey, true);
+    layer.classList.add('closing');
+    setTimeout(function () { layer.hidden = true; layer.classList.remove('closing'); layer.innerHTML = ''; }, 160);
+  }
+  function settingsKey(e) {
+    if (e.key === 'Escape' && $('modal').hidden) { e.preventDefault(); closeSettings(); }
+  }
+
+  function settingSwitch(on, label, onChange) {
+    var sw = button('', 'switch' + (on ? ' on' : ''));
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-checked', String(on));
+    sw.setAttribute('aria-label', label);
+    sw.appendChild(el('span', 'knob'));
+    sw.onclick = function () { onChange(!on); };
+    return sw;
+  }
+  function settingRow(title, note, control) {
+    var row = el('div', 'set-row');
+    var text = el('div', 'set-text');
+    text.appendChild(el('div', 'set-title', title));
+    if (note) text.appendChild(el('div', 'set-note', note));
+    row.appendChild(text);
+    if (control) row.appendChild(control);
+    return row;
+  }
+  function formatCount(n) {
+    if (n == null) return '–';
+    return n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n);
+  }
+
+  function githubCard() {
+    var card = el('div', 'gh-card');
+    var head = el('div', 'gh-head');
+    var mark = el('span', 'gh-mark');
+    mark.innerHTML = $('btn-github').innerHTML;
+    head.appendChild(mark);
+    var names = el('div', 'gh-names');
+    names.appendChild(el('div', 'gh-repo', 'inayoo / WebLLM'));
+    var info = settings.repo && settings.repo.ok ? settings.repo : null;
+    names.appendChild(el('div', 'gh-desc', info && info.description ? info.description
+      : 'Lets Gemini, ChatGPT and Claude run shell commands on your computer, with a desktop app to watch them work.'));
+    head.appendChild(names);
+    card.appendChild(head);
+    var stats = el('div', 'gh-stats');
+    [
+      ['<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>', info ? formatCount(info.stars) : '–', 'Stars'],
+      ['<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7"/><path d="M12 12v5"/></svg>', info ? formatCount(info.forks) : '–', 'Forks'],
+      ['<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="1.5"/></svg>', info ? formatCount(info.issues) : '–', 'Open issues'],
+      ['<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13.5l-7 7a2 2 0 0 1-2.8 0L3.5 13.3V3.5h9.8l7.2 7.2a2 2 0 0 1 0 2.8z"/><circle cx="8" cy="8" r="1.5"/></svg>', state.version || '–', 'Version']
+    ].forEach(function (s) {
+      var item = el('div', 'gh-stat');
+      var icon = el('span', 'gh-stat-icon');
+      icon.innerHTML = s[0];
+      item.appendChild(icon);
+      item.appendChild(el('span', 'gh-stat-value', s[1]));
+      item.appendChild(el('span', 'gh-stat-label', s[2]));
+      stats.appendChild(item);
+    });
+    card.appendChild(stats);
+    if (settings.repo && !settings.repo.ok) card.appendChild(el('div', 'gh-offline', 'Could not reach GitHub, so the numbers are missing.'));
+    var actions = el('div', 'gh-actions');
+    var open = button('Open on GitHub', 'btn primary');
+    open.onclick = function () { api.openExternal(GITHUB_URL); };
+    var issue = button('Report a problem', 'btn');
+    issue.onclick = function () { api.openExternal(GITHUB_URL + '/issues/new'); };
+    var releases = button('Release notes', 'btn');
+    releases.onclick = function () { api.openExternal(GITHUB_URL + '/releases'); };
+    actions.appendChild(open);
+    actions.appendChild(issue);
+    actions.appendChild(releases);
+    card.appendChild(actions);
+    return card;
+  }
+
+  function renderSettings() {
+    var layer = $('settings');
+    var scrollTop = layer.querySelector('.set-panel') ? layer.querySelector('.set-panel').scrollTop : 0;
+    layer.innerHTML = '';
+    layer.onclick = function (e) { if (e.target === layer) closeSettings(); };
+    var panel = el('div', 'set-panel');
+    var head = el('div', 'set-head');
+    head.appendChild(el('h2', '', 'Settings'));
+    var close = button('', 'icon-btn', 'Close (Esc)');
+    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
+    close.onclick = closeSettings;
+    head.appendChild(close);
+    panel.appendChild(head);
+
+    panel.appendChild(githubCard());
+
+    // Safety
+    var safety = el('section', 'set-section');
+    safety.appendChild(el('h3', '', 'Safety'));
+    safety.appendChild(settingRow('Sandbox',
+      'In Agentic mode, the AI’s commands may only write inside the chat’s folder and the temp folder. Reading is not limited.',
+      settingSwitch(state.sandbox, 'Sandbox', function (on) { setSandbox(on); })));
+    var agenticWarn = store.get('llm2shell.agenticWarning') !== 'hidden';
+    var sandboxWarn = store.get('llm2shell.sandboxWarning') !== 'hidden';
+    safety.appendChild(settingRow('Warn before risky switches',
+      'Explain what Agentic mode and turning off the sandbox allow, each time.',
+      settingSwitch(agenticWarn && sandboxWarn, 'Warn before risky switches', function (on) {
+        store.set('llm2shell.agenticWarning', on ? '' : 'hidden');
+        store.set('llm2shell.sandboxWarning', on ? '' : 'hidden');
+        renderSettings();
+      })));
+    panel.appendChild(safety);
+
+    // Folders
+    var folders = el('section', 'set-section');
+    folders.appendChild(el('h3', '', 'Default folder'));
+    var pathBox = el('div', 'set-path');
+    var pathIcon = el('span', 'set-path-icon');
+    pathIcon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+    pathBox.appendChild(pathIcon);
+    var pathText = el('div', 'set-path-text');
+    pathText.appendChild(el('div', 'set-path-value', defaultFolder()));
+    pathText.appendChild(el('div', 'set-note', state.newWorkspace
+      ? 'New chats open here, and the sandbox keeps the AI in it.'
+      : 'The built-in default. New chats without a folder put each project here.'));
+    pathBox.appendChild(pathText);
+    var change = button('Change', 'btn small');
+    change.disabled = !api.pickFolder;
+    change.onclick = function () {
+      api.pickFolder(defaultFolder()).then(function (dir) { if (dir) setDefaultFolder(dir); });
+    };
+    pathBox.appendChild(change);
+    if (state.newWorkspace) {
+      var reset = button('Reset', 'btn small ghost');
+      reset.onclick = function () { setDefaultFolder(''); };
+      pathBox.appendChild(reset);
+    }
+    folders.appendChild(pathBox);
+    panel.appendChild(folders);
+
+    // Browsers
+    var browsers = el('section', 'set-section');
+    browsers.appendChild(el('h3', '', 'Browsers'));
+    var list = el('div', 'set-browsers');
+    var connected = state.extensions || [];
+    if (!online()) list.appendChild(el('div', 'set-note', 'Turn on the bridge to see which browsers are connected.'));
+    else if (!connected.length) list.appendChild(el('div', 'set-note', 'No browser has the WebLLM extension connected yet.'));
+    connected.forEach(function (ext) {
+      var chip = el('div', 'set-browser');
+      chip.appendChild(el('span', 'dot-ok'));
+      chip.appendChild(el('span', '', ext.browser || 'Browser'));
+      list.appendChild(chip);
+    });
+    browsers.appendChild(list);
+    var add = button('', 'btn set-add');
+    add.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5s1.1-6.1 3.4-8.5z"/></svg><span>Add browser</span>';
+    add.title = 'Add the WebLLM extension to another browser';
+    add.onclick = function () { closeSettings(); openOnboarding(); };
+    browsers.appendChild(add);
+    panel.appendChild(browsers);
+
+    // Appearance
+    var look = el('section', 'set-section');
+    look.appendChild(el('h3', '', 'Your chat bubble'));
+    var preview = el('div', 'bubble-preview');
+    var sample = el('div', 'bubble', 'This is how your messages look.');
+    preview.appendChild(sample);
+    look.appendChild(preview);
+    var def = button('', 'swatch default' + (!state.bubble ? ' on' : ''), 'Default');
+    def.setAttribute('aria-label', 'Default colour');
+    def.onclick = function () { setBubble(''); };
+    var firstRow = el('div', 'swatch-group');
+    firstRow.appendChild(el('div', 'swatch-label', 'Default'));
+    var defRow = el('div', 'swatches');
+    defRow.appendChild(def);
+    firstRow.appendChild(defRow);
+    look.appendChild(firstRow);
+    BUBBLE_GROUPS.forEach(function (group) {
+      var g = el('div', 'swatch-group');
+      g.appendChild(el('div', 'swatch-label', group.name));
+      var row = el('div', 'swatches');
+      group.colors.forEach(function (c) {
+        var sw = button('', 'swatch' + (state.bubble.toUpperCase() === c ? ' on' : '') + (luminance(c) > 0.4 ? ' light' : ''), (COLOR_NAMES[c] || c) + ' ' + c);
+        sw.style.background = c;
+        sw.setAttribute('aria-label', (COLOR_NAMES[c] || 'Colour') + ' ' + c);
+        sw.onclick = function () { setBubble(c); };
+        row.appendChild(sw);
+      });
+      g.appendChild(row);
+      look.appendChild(g);
+    });
+    panel.appendChild(look);
+
+    layer.appendChild(panel);
+    panel.scrollTop = scrollTop;
+  }
+
   // ---------------------------------------------------------- Agentic mode
   // Every time Agentic is turned on, say what it does and what the AI can
   // do with it, unless the user chose not to see this again.
@@ -1744,7 +2151,7 @@
   // your next message (sent or queued).
   function withNote(key, text) {
     var s = state.sessions.get(key);
-    var note = s && s.workspaceNote;
+    var note = s ? [s.workspaceNote, s.sandboxNote].filter(Boolean).join('\n') : '';
     var tab = state.tabs.get(key);
     var out = note ? note + '\n\n' + text : text;
     if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + SHELL_REMINDER;
@@ -1752,7 +2159,9 @@
   }
   function noteDelivered(key, note) {
     var s = state.sessions.get(key);
-    if (s && note && s.workspaceNote === note) s.workspaceNote = '';
+    if (!s || !note) return;
+    if (s.workspaceNote && note.indexOf(s.workspaceNote) !== -1) s.workspaceNote = '';
+    if (s.sandboxNote && note.indexOf(s.sandboxNote) !== -1) s.sandboxNote = '';
   }
 
   function sendMessage(key, text, files) {
@@ -2321,6 +2730,7 @@
       });
     }
     autoStartBridge(status);
+    if (status.state === 'online' && was !== 'online') sendSandbox();
     if (status.state === 'online' && status.hello && status.hello.tabs) { setTabs(status.hello.tabs); return; }
     if (status.state !== 'online') state.tabs.forEach(function (t) { t.busy = false; });
     renderAll();
@@ -2378,22 +2788,23 @@
     $('btn-folder').onclick = pickWorkspace;
     document.querySelectorAll('.site-opt').forEach(function (b) { b.onclick = function () { setNewSite(b.dataset.site); }; });
     $('btn-workspace').onclick = pickWorkspace;
-    $('btn-workspace-clear').onclick = function () {
-      state.newWorkspace = '';
-      store.set('llm2shell.workspace', '');
-      renderAll();
-    };
+    $('btn-workspace-clear').onclick = function () { setDefaultFolder(''); };
     $('btn-terminal').onclick = function () { setDrawer(!(state.drawer && state.panel === 'terminal'), 'terminal'); };
     $('btn-media').onclick = function () { setDrawer(!(state.drawer && state.panel === 'media'), 'media'); };
     $('btn-toggle-terminal').onclick = function () { setDrawer(!state.drawer); };
     $('btn-close-drawer').onclick = function () { setDrawer(false); };
     $('btn-open-tab').onclick = function () { tabRequest('focus'); };
-    $('btn-close-tab').onclick = closeChatTab;
     $('btn-github').onclick = function () { api.openExternal(GITHUB_URL); };
     $('btn-refresh').onclick = refreshMemory;
-    $('btn-add-browser').onclick = openOnboarding;
+    $('btn-settings').onclick = openSettings;
+    $('btn-sandbox').onclick = function () { setSandbox(!state.sandbox); };
     $('btn-check-updates').onclick = checkUpdatesNow;
-    if (api.appInfo) api.appInfo().then(function (info) { if (info && info.version) $('version-text').textContent = 'WebLLM ' + info.version; });
+    if (api.appInfo) {
+      api.appInfo().then(function (info) {
+        if (info && info.version) { state.version = info.version; $('version-text').textContent = 'WebLLM ' + info.version; }
+        if (info && info.home) state.home = info.home;
+      });
+    }
     document.querySelectorAll('.seg-btn').forEach(function (b) { b.onclick = function () { setDrawer(true, b.dataset.panel); }; });
 
     var main = $('main');
@@ -2491,6 +2902,8 @@
         e.preventDefault(); selectSession(null);
       } else if (e.key.toLowerCase() === 'o') {
         e.preventDefault(); pickWorkspace();
+      } else if (e.key === ',') {
+        e.preventDefault(); openSettings();
       } else if (e.key.toLowerCase() === 'l') {
         e.preventDefault(); $('input').focus();
       }
@@ -2502,6 +2915,7 @@
   }
 
   function start() {
+    applyBubble(state.bubble);
     bind();
     renderAll();
     // A live status event wins over the answer to the startup query, which

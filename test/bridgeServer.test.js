@@ -236,6 +236,33 @@ describe('Bridge server (WebSocket integration)', () => {
       ws.send(JSON.stringify({ type: 'run', reqId: 'by-hand', command: isWin ? 'Write-Output (Test-Path C:\\Windows\\System32)' : 'echo /etc' }));
       const byHand = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'by-hand');
       expect(byHand.exitCode).toBe(0);
+
+      // The sandbox keeps the AI's writes inside the session's folder: a
+      // write outside comes back as a result that says it is not allowed.
+      const outside = isWin
+        ? 'Remove-Item -ErrorAction SilentlyContinue ..\\webllm-sandbox-missing.txt'
+        : 'rm -f ../webllm-sandbox-missing.txt';
+      ws.send(JSON.stringify({ type: 'run.any', reqId: 'sbx', command: outside }));
+      const blocked = await nextMessage(ws, (message) => message.reqId === 'sbx' && message.type === 'result');
+      expect(blocked).toMatchObject({ status: 'blocked', sandbox: true, exitCode: -1, sandboxRoot: process.cwd() });
+      expect(blocked.stderr).toMatch(/^Not allowed: the sandbox is on/);
+      expect(blocked.stderr).toMatch(/webllm-sandbox-missing\.txt, which is outside/);
+      // Run by hand, the same command runs.
+      ws.send(JSON.stringify({ type: 'run', reqId: 'sbx-hand', command: outside }));
+      expect((await nextMessage(ws, (message) => message.reqId === 'sbx-hand' && message.type === 'result')).status).not.toBe('blocked');
+
+      // Only the desktop app can turn it off.
+      ws.send(JSON.stringify({ type: 'sandbox.set', reqId: 'sbx-ext', enabled: false }));
+      expect(await nextMessage(ws, (message) => message.reqId === 'sbx-ext')).toMatchObject({ type: 'error' });
+      const desk = await open('ws://127.0.0.1:' + permissive.port);
+      desk.send(JSON.stringify({ type: 'hello', token: 'any-token', client: 'desktop' }));
+      const deskHello = await nextMessage(desk, (message) => message.type === 'hello.ok');
+      expect(deskHello.sandbox.enabled).toBe(true);
+      desk.send(JSON.stringify({ type: 'sandbox.set', reqId: 'sbx-off', enabled: false }));
+      expect(await nextMessage(desk, (message) => message.reqId === 'sbx-off')).toMatchObject({ type: 'sandbox', enabled: false });
+      ws.send(JSON.stringify({ type: 'run.any', reqId: 'sbx-free', command: outside }));
+      expect((await nextMessage(ws, (message) => message.reqId === 'sbx-free' && message.type === 'result')).status).not.toBe('blocked');
+      desk.close();
       ws.close();
     } finally {
       await permissive.close();

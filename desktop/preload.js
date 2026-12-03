@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
   stopBridge: () => ipcRenderer.invoke('app:stopBridge'),
   copyToken: () => ipcRenderer.invoke('app:copyToken'),
   appInfo: () => ipcRenderer.invoke('app:info'),
+  repoInfo: () => ipcRenderer.invoke('app:repo'),
   updateState: () => ipcRenderer.invoke('update:state'),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),

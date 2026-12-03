@@ -28,7 +28,8 @@ class SessionStore {
     // Injectable ~/.ssh/config resolver (tests pass a stub).
     this.sshConfigResolver = options.sshConfigResolver || null;
     // Always have one usable session.
-    this.create(options.defaultName || 'default', this.defaultCwd);
+    const first = this.create(options.defaultName || 'default', this.defaultCwd);
+    first.root = options.cwd || null;
   }
 
   create(name, cwd) {
@@ -38,6 +39,9 @@ class SessionStore {
       name: name || id,
       type: 'local',
       cwd: cwd || this.defaultCwd,
+      // A session opened on a folder is sandboxed to it; others use the
+      // bridge's default folder.
+      root: cwd || null,
       createdAt: new Date().toISOString()
     };
     this.sessions.set(id, session);

@@ -911,11 +911,13 @@
   function autoOutputFor(rec, limits) {
     limits = limits || { stdout: 10000, stderr: 4000 };
     var status;
-    if (rec.invalid) status = 'not executed (malformed syntax)';
+    if (rec.sandbox) status = 'not allowed (sandbox)';
+    else if (rec.invalid) status = 'not executed (malformed syntax)';
     else if (rec.timedOut) status = 'timed out';
     else status = rec.exitCode === 0 ? 'success' : 'failed';
 
     var lines = ['### LLM2Shell result', ''];
+    if (rec.sandbox) lines.push(sandboxNote(rec), '');
     lines.push('**Status:** ' + status + (rec.exitCode != null && !rec.invalid ? ' · **Exit code:** ' + rec.exitCode : ''));
     if (rec.command) lines.push('', '**Command**', mdFence(redact(rec.command)));
 
@@ -1142,7 +1144,16 @@
 
   var resultFileCount = 0;
 
+  // The sandbox refused a command: this goes first in the message the AI gets.
+  function sandboxNote(rec) {
+    return 'Not allowed: the sandbox is on' + (rec.sandboxRoot ? ', so you may only write inside ' + rec.sandboxRoot + ' and the temp folder' : '') +
+      '. ' + (rec.reason ? 'Your command was refused because ' + rec.reason + '. ' : '') + 'Nothing ran.';
+  }
+
   function resultSummary(rec, attached, failed) {
+    if (rec.sandbox) {
+      return sandboxNote(rec) + ' Details are in ' + attached[0] + '. Work inside that folder, or ask me to turn off the sandbox.';
+    }
     var status = rec.invalid ? 'not executed' : rec.timedOut ? 'timed out' : rec.exitCode === 0 ? 'success' : 'failed';
     var text = 'LLM2Shell result attached as ' + attached[0] + ' (' + status +
       (rec.exitCode != null && !rec.invalid ? ', exit code ' + rec.exitCode : '') + ')';
@@ -1918,7 +1929,10 @@
         state.lastResult = stored;
         state.history.push(stored);
         if (state.history.length > 50) state.history.shift();
-        if (p.invalid) {
+        if (p.sandbox) {
+          appendOut('[WebLLM] Not allowed: the sandbox is on.' + (p.reason ? ' It refused this command because ' + p.reason + '.' : '') + '\n', 'stderr');
+          quietRuntime({ type: 'awt:notice', level: 'warn', text: 'Sandbox: the AI tried to write outside its folder' + (p.reason ? ' (' + p.reason + ')' : '') + '. Nothing ran.' });
+        } else if (p.invalid) {
           appendOut('[LLM2Shell] Nothing was executed: the command is malformed.\n', 'stderr');
         } else if (p.timedOut) {
           appendOut(

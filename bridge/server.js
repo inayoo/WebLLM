@@ -26,6 +26,7 @@
  *                      session.list {reqId}
  *                      session.kill {reqId, sessionId}
  *                      ping {reqId}
+ *                      sandbox.set {reqId, enabled, defaultRoot}  (desktop app only)
  *   bridge -> client : hello.ok {version, sessions, allowAnyCommand}
  *                      run.started {reqId, sessionId, command, startTime}
  *                      output {reqId, sessionId, stream, data}
@@ -51,6 +52,7 @@ const FolderWrites = require('../src/bridge/folderWrites');
 const LocalTools = require('../src/bridge/tools');
 const MediaStore = require('../src/bridge/mediaStore');
 const safetyNet = require('../src/bridge/safetyNet');
+const sandbox = require('../src/bridge/sandbox');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8765;
@@ -146,6 +148,15 @@ function createBridgeServer(options = {}) {
   // Agentic mode lets the AI page run any command without a click. It is
   // opt-in on the bridge itself so the extension alone cannot turn it on.
   const allowAnyCommand = options.allowAnyCommand === true;
+  // Sandbox: commands the AI runs on its own may write only inside their
+  // chat's folder (or the default folder) and the temp folder. On unless
+  // turned off; the desktop app sends the user's choice.
+  const sandboxState = {
+    enabled: options.sandbox !== undefined ? options.sandbox !== false : process.env.AWT_SANDBOX !== '0',
+    defaultRoot: ''
+  };
+  const builtInRoot = options.sandboxRoot || process.env.AWT_SANDBOX_ROOT || path.join(os.homedir(), 'LLM2Shell', 'projects');
+  sandboxState.defaultRoot = builtInRoot;
 
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -207,7 +218,7 @@ function createBridgeServer(options = {}) {
           client.browser = String(msg.browser || '').slice(0, 40);
           clients.add(client);
           send({
-            type: 'hello.ok', version: VERSION, sessions: sessions.list(), allowAnyCommand, clientId: client.id,
+            type: 'hello.ok', version: VERSION, sessions: sessions.list(), allowAnyCommand, sandbox: { ...sandboxState }, clientId: client.id,
             ...(client.role === 'desktop' ? { tabs: tabList(), mediaDir: media.root, extensions: extensionList() } : {}),
             ...(client.role === 'extension' ? { desktops: desktops().length } : {})
           });
@@ -430,6 +441,17 @@ function createBridgeServer(options = {}) {
           return;
         }
 
+        case 'sandbox.set': {
+          if (client.role !== 'desktop') {
+            send({ type: 'error', reqId, message: 'Only the desktop app can change the sandbox.' });
+            return;
+          }
+          if (typeof msg.enabled === 'boolean') sandboxState.enabled = msg.enabled;
+          if (typeof msg.defaultRoot === 'string') sandboxState.defaultRoot = msg.defaultRoot.trim() ? path.resolve(msg.defaultRoot.trim()) : builtInRoot;
+          send({ type: 'sandbox', reqId, ...sandboxState });
+          return;
+        }
+
         case 'session.list':
           send({ type: 'sessions', reqId, sessions: sessions.list() });
           return;
@@ -487,6 +509,38 @@ function createBridgeServer(options = {}) {
           if (!automatic && !builtIn) sessions.applyCd(sessionId, command);
           const cwd = session && session.type === 'ssh' ? os.homedir() : sessions.resolveCwd(sessionId);
           const startTime = new Date().toISOString();
+
+          // Sandbox: a command the AI runs on its own that writes outside its
+          // folder does not run. The AI gets a result that says why.
+          if (msg.type !== 'run' && !builtIn && sandboxState.enabled && (!session || session.type === 'local')) {
+            const root = (session && session.root) || sandboxState.defaultRoot;
+            const hit = sandbox.check(command, { cwd, root });
+            if (hit) {
+              const why = hit.target
+                ? 'This command writes to ' + hit.target + ', which is outside.'
+                : 'This command ' + hit.reason.replace(/^it /, '') + '.';
+              const text = 'Not allowed: the sandbox is on, so commands may only write inside ' + root +
+                ' and the temp folder. ' + why +
+                ' Nothing ran. Work inside that folder, or ask the user to turn off the sandbox in WebLLM.\n';
+              const blockedResult = {
+                type: 'result', reqId, sessionId, command, exitCode: -1, stdout: '', stderr: text,
+                timedOut: false, invalid: false, status: 'blocked', sandbox: true, sandboxRoot: root,
+                reason: hit.reason, startTime, endTime: startTime
+              };
+              const key0 = client.role === 'desktop'
+                ? (typeof msg.key === 'string' ? msg.key : null)
+                : (Number.isInteger(msg.tabId) ? `${client.id}:${msg.tabId}` : null);
+              const src0 = msg.type === 'run.any' ? 'agentic' : 'auto';
+              if (client.role !== 'desktop') send(blockedResult);
+              const ev = (event) => {
+                if (key0) broadcastDesktops({ type: 'term', key: key0, source: src0, event: { ...event, reqId } });
+              };
+              ev({ type: 'run.started', reqId, sessionId, command, startTime, cwd });
+              ev({ type: 'output', reqId, sessionId, stream: 'stderr', data: text });
+              ev(blockedResult);
+              return;
+            }
+          }
 
           // The tab this run belongs to, so the desktop app can show it in
           // that session's terminal. `source` says who started it.

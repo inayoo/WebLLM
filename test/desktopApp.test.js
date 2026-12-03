@@ -52,7 +52,8 @@ function boot(options = {}) {
     bridgeInfo: () => Promise.resolve({ owned: options.owned === true }),
     stopBridge: () => { requests.push({ type: 'stopBridge' }); return Promise.resolve({ ok: true }); },
     copyToken: () => { requests.push({ type: 'copyToken' }); return Promise.resolve({ ok: true }); },
-    appInfo: () => Promise.resolve({ packaged: options.packaged === true, version: '0.3.0' }),
+    appInfo: () => Promise.resolve({ packaged: options.packaged === true, version: '0.3.0', home: 'C:\\Users\\me' }),
+    repoInfo: () => Promise.resolve({ ok: true, name: 'inayoo/WebLLM', description: 'Shell for AI chats', stars: 1234, forks: 56, issues: 7 }),
     browsers: () => Promise.resolve([
       { id: 'operagx', name: 'Opera GX', extensionsUrl: 'opera://extensions', icon: 'data:image/png;base64,iVBORw0KGgo=' },
       { id: 'edge', name: 'Microsoft Edge', extensionsUrl: 'edge://extensions' }
@@ -270,11 +271,14 @@ describe('desktop app renderer', () => {
     expect(app.sent.filter((m) => m.type === 'extension.reload')).toHaveLength(1);
   });
 
-  it('can set up another browser from the sidebar', async () => {
+  it('can set up another browser from Settings', async () => {
     const app = boot({ packaged: true });
     app.win.localStorage.setItem('webllm.onboarded', 'yes');
     app.status({ state: 'online', hello: { allowAnyCommand: true, tabs: [], extensions: [{ clientId: 1, browser: 'Opera GX' }], mediaDir: 'C:\\m' } });
-    app.$('#btn-add-browser').click();
+    app.$('#btn-settings').click();
+    expect(app.$('#settings').hidden).toBe(false);
+    expect([...app.doc.querySelectorAll('.set-browser')].map((b) => b.textContent)).toEqual(['Opera GX']);
+    app.$('.set-add').click();
     await app.until(() => !app.$('#onboarding').hidden);
     expect(app.$('.ob-title').textContent).toBe('Welcome to WebLLM');
   });
@@ -315,7 +319,7 @@ describe('desktop app renderer', () => {
     expect(app.requests[0]).toMatchObject({ type: 'tab.request', key: '1:10', action: 'history' });
   });
 
-  it('renders the mirrored chat, folds LLM2Shell notes, and updates a streaming reply', () => {
+  it('renders the mirrored chat, folds LLM2Shell notes, and updates a streaming reply', async () => {
     const app = boot();
     online(app);
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [
@@ -336,11 +340,33 @@ describe('desktop app renderer', () => {
     ] });
     const reply = view.querySelector('.msg-model');
     expect(reply.classList.contains('streaming')).toBe(false);
-    expect(reply.querySelector('.code [data-action="run"]')).not.toBeNull();
+    await app.until(() => reply.querySelector('.code [data-action="run"]'));
     expect(view.lastElementChild.querySelector('.tag').textContent).toBe('Result sent to Gemini');
   });
 
-  it('updates a streaming reply and the sidebar in place, so their animations do not restart', () => {
+  it('types a streaming reply out behind a caret, and shows finished replies at once', async () => {
+    const app = boot();
+    online(app);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [{ id: 'm0', role: 'model', markdown: '', done: false }] });
+    const text = 'Here is a longer reply that the site sent in one burst, so the app types it out word by word.';
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [{ id: 'm0', role: 'model', markdown: text, done: false }] });
+    const md = () => app.visible('.chat-view').querySelector('.msg-model .md');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(md().textContent.length).toBeLessThan(text.length);
+    expect(md().querySelector('.caret')).not.toBeNull();
+    await app.until(() => md().textContent === text);
+    expect(md().querySelector('.caret')).not.toBeNull(); // still writing
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm0', role: 'model', markdown: text + ' Done.', done: true }] });
+    await app.until(() => md().textContent === text + ' Done.');
+    expect(md().querySelector('.caret')).toBeNull();
+
+    const other = boot();
+    online(other);
+    other.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'm0', role: 'model', markdown: text, done: true }] });
+    expect(other.visible('.chat-view').querySelector('.msg-model .md').textContent).toBe(text);
+  });
+
+  it('updates a streaming reply and the sidebar in place, so their animations do not restart', async () => {
     const app = boot();
     online(app);
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [{ id: 'm0', role: 'model', markdown: '', done: false }] });
@@ -355,7 +381,7 @@ describe('desktop app renderer', () => {
     const after = app.visible('.chat-view').querySelector('.msg-model');
     expect(after).toBe(reply);
     expect(after.querySelector('.avatar')).toBe(avatar);
-    expect(after.querySelector('.md').textContent).toBe('Writing the command');
+    await app.until(() => after.querySelector('.md').textContent === 'Writing the command');
     expect(app.$$('.tab-item')[1]).toBe(row);
     expect(row.querySelector('.tab-spin')).toBe(spinner);
     expect(spinner.hidden).toBe(false);
@@ -421,13 +447,85 @@ describe('desktop app renderer', () => {
     expect(app.actions('prompt')[0]).toMatchObject({ key: '1:10' });
   });
 
-  it('closes the chat’s browser tab and opens the GitHub page', async () => {
+  it('keeps the sandbox on by default and warns before turning it off', async () => {
     const app = boot();
     online(app);
-    expect(app.$('#btn-close-tab').hidden).toBe(false);
-    app.$('#btn-close-tab').click();
+    await app.flush();
+    // The app tells the bridge on connect.
+    expect(app.sent.filter((m) => m.type === 'sandbox.set').at(-1)).toMatchObject({ enabled: true, defaultRoot: '' });
+    const lock = app.$('#btn-sandbox');
+    expect(lock.classList.contains('on')).toBe(true);
+    expect(lock.getAttribute('aria-checked')).toBe('true');
+    lock.click();
+    expect(app.$('#modal h2').textContent).toBe('Turn off the sandbox?');
+    expect(app.$('#modal').textContent).toMatch(/Install programs and packages for the whole computer/);
+    app.dialogButton('Keep it on').click();
+    await app.flush();
+    expect(lock.classList.contains('on')).toBe(true);
+    lock.click();
+    app.$('#modal .dialog-check input').checked = true;
+    app.dialogButton('Turn off').click();
+    await app.flush();
+    expect(lock.classList.contains('on')).toBe(false);
+    expect(app.$('#sandbox-label').textContent).toBe('Sandbox off');
+    expect(app.sent.filter((m) => m.type === 'sandbox.set').at(-1)).toMatchObject({ enabled: false });
+    expect(app.win.localStorage.getItem('llm2shell.sandbox')).toBe('off');
+    // On again, then off again without the warning (Don't show this again).
+    lock.click();
+    await app.flush();
+    expect(lock.classList.contains('on')).toBe(true);
+    lock.click();
+    await app.flush();
+    expect(app.$('#modal').hidden).toBe(true);
+    expect(lock.classList.contains('on')).toBe(false);
+  });
+
+  it('shows Settings with the GitHub card, sandbox, default folder, and bubble colours', async () => {
+    const app = boot({ folder: 'D:\\work' });
+    online(app);
+    await app.flush();
+    app.key(',');
+    await app.flush();
+    expect(app.$('#settings').hidden).toBe(false);
+    expect(app.$('.gh-repo').textContent).toBe('inayoo / WebLLM');
+    expect(app.$$('.gh-stat-value').map((v) => v.textContent)).toEqual(['1.2k', '56', '7', '0.3.0']);
+    expect(app.$('.set-path-value').textContent).toBe('C:\\Users\\me\\LLM2Shell\\projects');
+    // Default folder
+    [...app.doc.querySelectorAll('.set-path button')].find((b) => b.textContent === 'Change').click();
+    await app.flush();
+    expect(app.$('.set-path-value').textContent).toBe('D:\\work');
+    expect(app.sent.filter((m) => m.type === 'sandbox.set').at(-1)).toMatchObject({ defaultRoot: 'D:\\work' });
+    // Bubble colour: light colours get dark text.
+    const yellow = app.$$('.swatch').find((s) => s.title.includes('#F5C542'));
+    yellow.click();
+    const root = app.doc.documentElement.style;
+    expect(root.getPropertyValue('--bubble')).toBe('#F5C542');
+    expect(root.getPropertyValue('--bubble-text')).toBe('#1b1c1d');
+    app.$$('.swatch').find((s) => s.title.includes('#343541')).click();
+    expect(root.getPropertyValue('--bubble-text')).toBe('#ffffff');
+    expect(app.win.localStorage.getItem('llm2shell.bubble')).toBe('#343541');
+    expect(app.$$('.swatch').length).toBeGreaterThan(20);
+    // The sandbox switch in Settings is the same setting as the lock.
+    app.$('.set-row .switch').click();
+    app.dialogButton('Turn off').click();
+    await app.flush();
+    expect(app.$('#btn-sandbox').classList.contains('on')).toBe(false);
+    expect(app.$('.set-row .switch').classList.contains('on')).toBe(false);
+    app.doc.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Escape' }));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(app.$('#settings').hidden).toBe(true);
+  });
+
+  it('closes a chat’s browser tab from its card and opens the GitHub page', async () => {
+    const app = boot();
+    online(app);
+    expect(app.$('#btn-close-tab')).toBe(null);
+    const close = app.$('.tab-row .tab-close');
+    expect(close.getAttribute('aria-label')).toMatch(/^Close /);
+    close.click();
     await app.flush();
     expect(app.actions('close')[0]).toMatchObject({ key: '1:10' });
+    expect(app.actions('focus')).toHaveLength(0);
     app.$('#btn-github').click();
     expect(app.requests.at(-1)).toEqual({ type: 'openExternal', url: 'https://github.com/inayoo/WebLLM' });
   });

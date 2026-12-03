@@ -400,6 +400,17 @@ chrome.runtime.onInstalled.addListener((details) => {
 });
 chrome.runtime.onStartup.addListener(() => { ensureConnection(); });
 
+// The browser puts this worker to sleep about 30 seconds after the bridge
+// goes away (the desktop app closed), and its retry timer sleeps with it.
+// An alarm wakes it every 30 seconds to try again, so the app connects when
+// it opens even with no AI tab open. (Open AI tabs also nudge it.)
+try {
+  chrome.alarms.create('awt-reconnect', { periodInMinutes: 0.5 });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === 'awt-reconnect' && !connected) ensureConnection();
+  });
+} catch (_) { /* no alarms permission */ }
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
   if (message.type.startsWith('awt:folder.')) return handleFolderRequest(message, sender, sendResponse);

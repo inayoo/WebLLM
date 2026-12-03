@@ -206,6 +206,36 @@ describe('Bridge server (WebSocket integration)', () => {
     }
   });
 
+  it('starts chats without a folder in the default folder, and follows the one picked in Settings', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'webllm-default-'));
+    const first = path.join(base, 'LLM2Shell', 'projects');
+    const picked = path.join(base, 'work');
+    const sessions = new SessionStore(); // starts in the home folder
+    const b = await createBridgeServer({ host: '127.0.0.1', port: 0, token: 'folder-token', sandboxRoot: first, useDefaultFolder: true, sessions });
+    try {
+      expect(sessions.list()[0].cwd).toBe(first);
+      expect(fs.statSync(first).isDirectory()).toBe(true);
+      const desk = await open('ws://127.0.0.1:' + b.port);
+      desk.send(JSON.stringify({ type: 'hello', token: 'folder-token', client: 'desktop' }));
+      await nextMessage(desk, (m) => m.type === 'hello.ok');
+      desk.send(JSON.stringify({ type: 'sandbox.set', reqId: 'pick', defaultRoot: picked }));
+      await nextMessage(desk, (m) => m.reqId === 'pick');
+      expect(sessions.list()[0].cwd).toBe(picked);
+      // Back to the built-in default.
+      desk.send(JSON.stringify({ type: 'sandbox.set', reqId: 'reset', defaultRoot: '' }));
+      await nextMessage(desk, (m) => m.reqId === 'reset');
+      expect(sessions.list()[0].cwd).toBe(first);
+      desk.close();
+    } finally {
+      await b.close();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+    // A bridge embedded elsewhere keeps the folder it was given.
+    const kept = new SessionStore({ cwd: process.cwd() });
+    const c = await createBridgeServer({ host: '127.0.0.1', port: 0, token: 'x', sandboxRoot: first, useDefaultFolder: true, sessions: kept });
+    try { expect(kept.list()[0].cwd).toBe(process.cwd()); } finally { await c.close(); }
+  });
+
   it('runs any command through run.any when the bridge allows it', async () => {
     const permissive = await createBridgeServer({
       host: '127.0.0.1',

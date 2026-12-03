@@ -138,9 +138,13 @@ task is done.
 - **In the browser panel:** turn on **Agentic**, click **Prompt**, send it, then
   give the task.
 
-It needs a bridge started with Agentic allowed (see step 2). It stays on until
-you switch back to **Chat**, change chats or reload, and it keeps working while
-the AI tab is in the background.
+It needs a bridge started with Agentic allowed (see step 2). It stays on for
+that chat until you switch back to **Chat**: WebLLM saves it per chat, so it
+comes back after the page reloads, when you return to the chat, and when the
+bridge reconnects after the app was closed (it pauses while the bridge is
+away). It keeps working while the AI tab is in the background. Chats without a
+folder of their own work in the default folder, `~\LLM2Shell\projects` unless
+you pick another in Settings.
 
 Turning Agentic on shows what it does and what the AI can do with it, every
 time, until you tick **Don't show this again**.

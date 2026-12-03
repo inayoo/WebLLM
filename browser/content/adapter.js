@@ -884,14 +884,24 @@
       else setAutoSend(false);
     }
     if (state.autoRun && state.autoRun.url !== here) {
-      if (sameChat(state.autoRun.url, here)) state.autoRun.url = here;
-      else {
+      if (sameChat(state.autoRun.url, here)) {
+        state.autoRun.url = here;
+        // A new chat got its own address: save Agentic under it.
+        if (state.autoRun.unrestricted) rememberAgentic(true, here);
+      } else {
         var label = automationLabel(state.autoRun);
         var from = state.autoRun.url;
-        setAutoRun(false);
+        // Moving to another chat keeps Agentic saved for the one left.
+        setAutoRun(false, null, false, true);
         appendOut('[LLM2Shell] ' + label + ' turned off because the tab moved to another chat (' +
           pathOf(from) + ' to ' + pathOf(here) + ').\n', 'stderr');
       }
+    }
+    // Arriving at a chat that had Agentic on turns it back on.
+    if (state.lastChatUrl !== here) {
+      var arrived = state.lastChatUrl !== undefined && !sameChat(state.lastChatUrl, here);
+      state.lastChatUrl = here;
+      if (arrived) scheduleAgenticRestore();
     }
   }
 
@@ -1289,7 +1299,78 @@
 
   // folderScope and unrestricted are mutually exclusive: at most one
   // automation mode is active in a chat.
-  function setAutoRun(enabled, folderScope, unrestricted) {
+  // ------------------------------------------------- Agentic, saved per chat
+  // Agentic mode is saved for each chat's address, so it stays on when the
+  // page reloads (an extension update, Reload in the app) and when you come
+  // back to the chat. Turning it off forgets it; moving to another chat
+  // does not.
+  var AGENTIC_KEY = 'agenticChats';
+  var AGENTIC_KEEP = 200;
+  function chatKey(url) {
+    try {
+      var u = new URL(url || window.location.href);
+      var p = u.pathname.replace(/\/+$/, '');
+      if (!/\/(app|c|chat)\/[^/]+$/.test(p) || /\/local-[^/]*$/.test(p)) return '';
+      return u.origin + p;
+    } catch (e) {
+      return '';
+    }
+  }
+  function savedAgentic(done) {
+    try {
+      chrome.storage.local.get([AGENTIC_KEY], function (r) { done((r && r[AGENTIC_KEY]) || {}); });
+    } catch (e) {
+      done({});
+    }
+  }
+  function rememberAgentic(on, url) {
+    var key = chatKey(url);
+    if (!key) return;
+    savedAgentic(function (chats) {
+      if (on) chats[key] = Date.now();
+      else if (chats[key]) delete chats[key];
+      else return;
+      var keys = Object.keys(chats);
+      if (keys.length > AGENTIC_KEEP) {
+        keys.sort(function (a, b) { return chats[a] - chats[b]; });
+        keys.slice(0, keys.length - AGENTIC_KEEP).forEach(function (k) { delete chats[k]; });
+      }
+      var next = {};
+      next[AGENTIC_KEY] = chats;
+      try { chrome.storage.local.set(next); } catch (e) { /* not an extension */ }
+    });
+  }
+
+  // Turn Agentic back on for a chat that had it, once the page has finished
+  // drawing its earlier replies (so none of them runs again).
+  var agenticRestore = { timer: null, key: '' };
+  function scheduleAgenticRestore() {
+    clearTimeout(agenticRestore.timer);
+    var key = chatKey();
+    agenticRestore.key = key;
+    if (!key || !state.config.autoRun) return;
+    savedAgentic(function (chats) {
+      if (!chats[key] || agenticRestore.key !== key) return;
+      var started = Date.now();
+      var lastCount = -1;
+      function step() {
+        if (chatKey() !== key || (state.autoRun && state.autoRun.unrestricted)) return;
+        var count = document.querySelectorAll(state.config.autoRun.response).length;
+        var settling = Date.now() - started < 2500 || count !== lastCount || busyButton();
+        lastCount = count;
+        if (settling && Date.now() - started < 30000) { agenticRestore.timer = setTimeout(step, 700); return; }
+        setAgenticFromDesktop(true, function (reply) {
+          if (reply && reply.ok) { agenticRestore.key = ''; reportTabState(true); }
+          // Not connected yet: try again when the bridge connects.
+        }, 'restore');
+      }
+      agenticRestore.timer = setTimeout(step, 700);
+    });
+  }
+
+  function setAutoRun(enabled, folderScope, unrestricted, keepSaved) {
+    var before = state.autoRun;
+    if (before && before.unrestricted && !keepSaved && !(enabled && unrestricted)) rememberAgentic(false, before.url);
     if (state.autoRun) clearInterval(state.autoRun.timer);
     state.autoRun = null;
     if (enabled) {
@@ -1305,6 +1386,7 @@
         remaining: limit,
         timer: setInterval(checkForAutomaticCommand, 350)
       };
+      if (state.autoRun.unrestricted) rememberAgentic(true, state.autoRun.url);
     }
     var active = state.autoRun;
     state.panel.querySelector('[data-awt="autorun"]')?.setAttribute('aria-pressed', String(isReadOnlyAutoRun(active)));
@@ -1985,19 +2067,23 @@
           if (state.autoSend) state.autoSend.pending = null;
           if (state.autoRun) {
             var label = automationLabel(state.autoRun);
-            setAutoRun(false);
-            appendOut('[LLM2Shell] ' + label + ' paused because the local bridge disconnected.\n', 'stderr');
+            // Paused, not forgotten: Agentic comes back when the bridge does.
+            setAutoRun(false, null, false, true);
+            appendOut('[LLM2Shell] ' + label + ' paused because the local bridge disconnected.' +
+              (label === 'Agentic mode' ? ' It turns back on when the bridge is back.' : '') + '\n', 'stderr');
           }
         }
         if (typeof p.desktops === 'number') { state.desktops = p.desktops; updateTicks(); }
         if (typeof p.allowAnyCommand === 'boolean') {
           state.allowAnyCommand = p.allowAnyCommand;
           if (!p.allowAnyCommand && state.autoRun?.unrestricted) {
-            setAutoRun(false);
-            appendOut('[LLM2Shell] Agentic mode is off because the bridge no longer allows it.\n', 'stderr');
+            setAutoRun(false, null, false, true);
+            appendOut('[LLM2Shell] Agentic mode is paused because the bridge does not allow it right now.\n', 'stderr');
           }
         }
+        var cameBack = p.connected && !state.connected;
         setConnected(p.connected);
+        if (cameBack || (p.connected && p.allowAnyCommand === true && !(state.autoRun && state.autoRun.unrestricted))) scheduleAgenticRestore();
         break;
       default:
         break;
@@ -2993,7 +3079,7 @@
     });
   }
 
-  function setAgenticFromDesktop(on, respond) {
+  function setAgenticFromDesktop(on, respond, why) {
     if (!on) {
       if (state.autoRun && state.autoRun.unrestricted) {
         setAutoRun(false);
@@ -3015,7 +3101,9 @@
       }
       setAutoRun(true, null, true);
       if (state.config.autoSend && !state.autoSend) setAutoSend(true);
-      appendOut('[LLM2Shell] Agentic mode and Auto-send output were turned on from the desktop app.\n', 'stderr');
+      appendOut(why === 'restore'
+        ? '[WebLLM] Agentic mode is back on for this chat, as you left it.\n'
+        : '[LLM2Shell] Agentic mode and Auto-send output were turned on from the desktop app.\n', 'stderr');
       respond({ ok: true });
     });
   }
@@ -3154,6 +3242,18 @@
         if (r && typeof r.desktops === 'number') state.desktops = r.desktops;
       });
       sendRuntime({ type: 'awt:sessions' });
+      // While the bridge is away, nudge the extension every few seconds: the
+      // browser puts its background worker to sleep, and a message wakes it
+      // to try the bridge again, so the desktop app connects soon after it
+      // opens.
+      setInterval(function () {
+        if (state.connected) return;
+        sendRuntime({ type: 'awt:status' }, function (r) {
+          if (r && typeof r.connected === 'boolean' && r.connected !== state.connected) setConnected(r.connected);
+        });
+      }, 4000);
+      state.lastChatUrl = window.location.href;
+      scheduleAgenticRestore();
     } catch (e) {
       // Not running as an extension (e.g. manual injection): stay usable but
       // without a Bridge connection.

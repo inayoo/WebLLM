@@ -158,6 +158,23 @@ function createBridgeServer(options = {}) {
   const builtInRoot = options.sandboxRoot || process.env.AWT_SANDBOX_ROOT || path.join(os.homedir(), 'LLM2Shell', 'projects');
   sandboxState.defaultRoot = builtInRoot;
 
+  // Chats without a folder of their own share the first session. With
+  // `useDefaultFolder` (the bridge the app or npm starts) it starts in the
+  // default folder instead of the home folder, and follows it when the
+  // user picks another one in Settings.
+  const sharedSession = sessions.list()[0] ? sessions.get(sessions.list()[0].id) : null;
+  function moveSharedSession(dir, from) {
+    if (!options.useDefaultFolder || !sharedSession || sharedSession.type !== 'local') return;
+    const was = path.resolve(sharedSession.cwd || '');
+    const movable = [os.homedir(), from].filter(Boolean).map((p) => path.resolve(p).toLowerCase());
+    if (movable.indexOf(was.toLowerCase()) === -1) return; // it was moved on purpose (cd)
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      sharedSession.cwd = dir;
+    } catch (_) { /* keep where it was */ }
+  }
+  moveSharedSession(builtInRoot, null);
+
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(`LLM2Shell bridge ${VERSION}\nStatus: running\nSessions: ${sessions.list().length}\n`);
@@ -447,7 +464,11 @@ function createBridgeServer(options = {}) {
             return;
           }
           if (typeof msg.enabled === 'boolean') sandboxState.enabled = msg.enabled;
-          if (typeof msg.defaultRoot === 'string') sandboxState.defaultRoot = msg.defaultRoot.trim() ? path.resolve(msg.defaultRoot.trim()) : builtInRoot;
+          if (typeof msg.defaultRoot === 'string') {
+            const before = sandboxState.defaultRoot;
+            sandboxState.defaultRoot = msg.defaultRoot.trim() ? path.resolve(msg.defaultRoot.trim()) : builtInRoot;
+            if (sandboxState.defaultRoot !== before) moveSharedSession(sandboxState.defaultRoot, before);
+          }
           send({ type: 'sandbox', reqId, ...sandboxState });
           return;
         }
@@ -664,7 +685,7 @@ if (require.main === module) {
   const allowAnyCommand =
     process.argv.includes('--agentic') || process.argv.includes('--allow-any-command') ||
     process.env.AWT_AGENTIC === '1' || process.env.AWT_ALLOW_ANY_COMMAND === '1';
-  const bridge = createBridgeServer({ port, allowAnyCommand });
+  const bridge = createBridgeServer({ port, allowAnyCommand, useDefaultFolder: true });
   // Stop MCP servers with the bridge.
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {

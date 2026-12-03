@@ -495,32 +495,53 @@ ipcMain.handle('update:check', async () => {
 // While the installer replaces the app's files, a small window of its own
 // (desktop/update-window.ps1, copied to temp) shows the update and closes
 // when the new version's window is on screen.
+//
+// It is started through WMI (Win32_Process.Create), not as a child: Node
+// puts its children in a job that ends with the app, and a detached
+// PowerShell has no console and exits before running anything. A process
+// WMI creates belongs to neither, so it outlives the app. The short-lived
+// launcher is a child; the window is not.
+function updateWindowCommand(version, file, log) {
+  const quote = (s) => '"' + String(s).replace(/"/g, '') + '"';
+  const line = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ' + quote(file) +
+    ' -Version ' + quote(version || '') + ' -AppPid ' + process.pid + ' -LogFile ' + quote(log);
+  const ps = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+  return [
+    '$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }',
+    '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ' + ps(line) + '; ProcessStartupInformation = $si }',
+    'Write-Output ("rc=" + $r.ReturnValue + " pid=" + $r.ProcessId)'
+  ].join('; ');
+}
+
 function showUpdateWindow(version) {
-  if (process.platform !== 'win32') return false;
-  try {
-    const source = fs.readFileSync(path.join(__dirname, 'update-window.ps1'), 'utf8');
-    const file = path.join(os.tmpdir(), 'webllm-update-window.ps1');
-    fs.writeFileSync(file, '﻿' + source, 'utf8');
-    const child = cp.spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file,
-      '-Version', String(version || ''), '-AppPid', String(process.pid),
-      '-LogFile', path.join(app.getPath('userData'), 'update.log')
-    ], { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref();
-    return true;
-  } catch (error) {
-    logUpdate('update window failed ' + error.message);
-    return false;
-  }
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const source = fs.readFileSync(path.join(__dirname, 'update-window.ps1'), 'utf8');
+      const file = path.join(os.tmpdir(), 'webllm-update-window.ps1');
+      fs.writeFileSync(file, '﻿' + source, 'utf8');
+      const log = path.join(app.getPath('userData'), 'update.log');
+      cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', updateWindowCommand(version, file, log)],
+        { windowsHide: true, timeout: 8000 }, (error, stdout) => {
+          const out = String(stdout || '').trim();
+          logUpdate('update window ' + (error ? 'failed ' + error.message : out));
+          resolve(!error && /rc=0/.test(out));
+        });
+    } catch (error) {
+      logUpdate('update window failed ' + error.message);
+      resolve(false);
+    }
+  });
 }
 
 ipcMain.handle('update:install', () => {
   if (!autoUpdater || updateState.state !== 'ready') return false;
   logUpdate('install ' + (updateState.version || ''));
-  showUpdateWindow(updateState.version);
-  // Silent install, then start the new version. A short pause lets the
-  // update window appear before this one goes.
-  setTimeout(() => autoUpdater.quitAndInstall(true, true), 600);
+  // Silent install, then start the new version, once the update window is
+  // up (or could not start).
+  showUpdateWindow(updateState.version).then(() => {
+    setTimeout(() => autoUpdater.quitAndInstall(true, true), 400);
+  });
   return true;
 });
 

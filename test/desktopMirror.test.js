@@ -58,8 +58,8 @@ function fakeModelMenu(doc, win) {
   return button;
 }
 
-function setup({ allowAny = true, page = PAGE, realTimers = false } = {}) {
-  const win = new JSDOM(page, { url: 'https://gemini.google.com/app/chat42' }).window;
+function setup({ allowAny = true, page = PAGE, realTimers = false, stored = null, url = 'https://gemini.google.com/app/chat42', connected = true } = {}) {
+  const win = new JSDOM(page, { url }).window;
   const doc = win.document;
   doc.title = 'Fix the login test - Google Gemini';
   const composer = doc.querySelector('input-area-v2');
@@ -80,12 +80,14 @@ function setup({ allowAny = true, page = PAGE, realTimers = false } = {}) {
       sendMessage: (msg, cb) => {
         calls.push(msg);
         if (typeof cb !== 'function') return;
-        if (msg.type === 'awt:status') cb({ connected: true, allowAnyCommand: allowAny });
+        if (msg.type === 'awt:status') cb({ connected: typeof connected === 'function' ? connected() : connected, allowAnyCommand: allowAny });
         else cb({ ok: true, reqId: 'r' + calls.length });
       },
       lastError: undefined
     },
-    storage: { local: { get: (d, cb) => cb(d), set() {} } }
+    storage: stored
+      ? { local: { get: (d, cb) => cb(JSON.parse(JSON.stringify(stored))), set: (o) => Object.assign(stored, JSON.parse(JSON.stringify(o))) } }
+      : { local: { get: (d, cb) => cb(d), set() {} } }
   };
   new Function('window', sources.prompt)(win);
   new Function('window', sources.autoCommands)(win);
@@ -435,5 +437,56 @@ describe('desktop mirror in the Gemini tab', () => {
   it('refuses unknown requests', async () => {
     const page = setup();
     await expect(page.request('selfDestruct')).resolves.toMatchObject({ ok: false });
+  });
+
+  describe('Agentic mode saved per chat', () => {
+    const KEY = 'https://gemini.google.com/app/chat42';
+    const agentic = (page) => page.calls.filter((c) => c.type === 'awt:tab.state').at(-1).state.agentic;
+    afterEach(() => vi.useRealTimers());
+
+    it('stays on after the page reloads, once its earlier replies are drawn', async () => {
+      const stored = {};
+      const page = setup({ stored });
+      await page.request('agentic', { on: true });
+      expect(Object.keys(stored.agenticChats)).toEqual([KEY]);
+
+      vi.useFakeTimers();
+      const reloaded = setup({ stored });
+      expect(agentic(reloaded)).toBe(false);
+      // Not before the page has settled.
+      vi.advanceTimersByTime(1500);
+      expect(agentic(reloaded)).toBe(false);
+      vi.advanceTimersByTime(4000);
+      expect(agentic(reloaded)).toBe(true);
+      // The reply already on the page counts as seen: nothing runs.
+      reloaded.tick();
+      expect(reloaded.calls.filter((c) => c.type === 'awt:run.any')).toHaveLength(0);
+    });
+
+    it('pauses while the bridge is away and comes back with it', async () => {
+      const stored = {};
+      const page = setup({ stored });
+      await page.request('agentic', { on: true });
+      page.status({ connected: false });
+      expect(agentic(page)).toBe(false);
+      expect(stored.agenticChats[KEY]).toBeTruthy();
+      vi.useFakeTimers();
+      page.status({ connected: true, allowAnyCommand: true });
+      vi.advanceTimersByTime(5000);
+      expect(agentic(page)).toBe(true);
+    });
+
+    it('forgets it when you turn it off, and leaves other chats alone', async () => {
+      const stored = {};
+      const page = setup({ stored });
+      await page.request('agentic', { on: true });
+      await page.request('agentic', { on: false });
+      expect(stored.agenticChats[KEY]).toBeUndefined();
+
+      vi.useFakeTimers();
+      const other = setup({ stored, url: 'https://gemini.google.com/app/other' });
+      vi.advanceTimersByTime(6000);
+      expect(agentic(other)).toBe(false);
+    });
   });
 });

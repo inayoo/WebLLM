@@ -165,9 +165,10 @@ All features are described in [Desktop app](#desktop-app) below.
 
 ### Updating
 
-**Installed app: automatic.** WebLLM checks GitHub Releases when it starts and
-every few hours, downloads a new version in the background, and shows
-**Update ready** above the bridge status. Click **Restart**, or it installs
+**Installed app: automatic.** WebLLM checks GitHub Releases when it starts,
+every hour, and when you come back to its window after a while. It downloads a
+new version in the background and shows **Update ready** above the bridge
+status (and on the setup screen while that is open). Click **Restart**, or it installs
 the next time you close WebLLM. After updating, it reloads the browser
 extension so it runs the new version (when the extension was added from the
 app's own folder, `%APPDATA%\WebLLM\browser-extension`). Version 0.3.0 has no

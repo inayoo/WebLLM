@@ -239,6 +239,18 @@ describe('desktop app renderer', () => {
     expect(app.$('#update').hidden).toBe(true);
   });
 
+  it('shows the update on the setup screen too, which covers the sidebar', async () => {
+    const app = boot({ packaged: true });
+    await app.until(() => app.$('#onboarding') && !app.$('#onboarding').hidden && app.$('.ob-update'));
+    expect(app.$('.ob-update').hidden).toBe(true);
+    app.update({ state: 'ready', version: '0.3.9' });
+    expect(app.$('.ob-update').hidden).toBe(false);
+    expect(app.$('.ob-update').textContent).toContain('WebLLM 0.3.9 installs when you restart.');
+    app.$('.ob-update .update-btn').click();
+    await app.flush();
+    expect(app.requests.at(-1)).toEqual({ type: 'installUpdate' });
+  });
+
   it('reloads the browser extension once after the installed app was updated', async () => {
     const app = boot({ packaged: true });
     app.win.localStorage.setItem('webllm.onboarded', 'yes');

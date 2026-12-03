@@ -1928,6 +1928,12 @@
     var card = el('div', 'ob-card' + (onboarding.shownStep !== onboarding.step ? ' ob-enter' : ''));
     onboarding.shownStep = onboarding.step;
     layer.appendChild(card);
+    // An update shows here too: the setup screen hides the sidebar.
+    var updateSlot = el('div', 'update-card ob-update');
+    updateSlot.setAttribute('role', 'status');
+    card.appendChild(updateSlot);
+    onboarding.ui = { update: updateSlot };
+    paintUpdate(updateSlot);
     var mark = el('div', 'ob-mark');
     mark.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l6 6-6 6" stroke="url(#mark-gradient)"/><path d="M13.5 18h6" stroke="url(#mark-gradient)"/></svg>';
     card.appendChild(mark);
@@ -2040,7 +2046,8 @@
     done.onclick = finishOnboarding;
     row.appendChild(done);
     card.appendChild(row);
-    onboarding.ui = { status: status, done: done };
+    onboarding.ui.status = status;
+    onboarding.ui.done = done;
     updateOnboardingStatus();
   }
 
@@ -2089,10 +2096,14 @@
   // The installed app downloads updates by itself; this card shows progress
   // and offers the restart once the new version is ready.
   function renderUpdate(update) {
-    var card = $('update');
-    if (!card) return;
     state.update = update || state.update || { state: 'idle' };
-    var u = state.update;
+    // In the sidebar, and on the setup screen, which covers the sidebar.
+    paintUpdate($('update'));
+    if (onboarding.open && onboarding.ui && onboarding.ui.update) paintUpdate(onboarding.ui.update);
+  }
+  function paintUpdate(card) {
+    if (!card) return;
+    var u = state.update || { state: 'idle' };
     card.innerHTML = '';
     card.hidden = !(u.state === 'downloading' || u.state === 'ready');
     if (card.hidden) return;

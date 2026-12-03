@@ -408,6 +408,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .update-fill { display: block; height: 100%; background: var(--blue); border-radius: 2px; transition: width 300ms ease; }
 .btn.update-btn { height: 30px; padding: 0 14px; font-size: 12.5px; background: var(--blue); color: #062e6f; flex: none; }
 .btn.update-btn:hover:not(:disabled) { background: #c2d7fb; }
+.update-card.ob-update { margin: 0 0 22px; }
 
 /* ----------------------------------------------------------- onboarding */
 .onboarding { position: fixed; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; padding: 48px 24px 24px; overflow-y: auto; background: var(--bg); }

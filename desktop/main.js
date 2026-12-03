@@ -444,9 +444,17 @@ function setupUpdates() {
   autoUpdater.on('download-progress', (progress) => setUpdateState({ state: 'downloading', percent: Math.round(progress.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => setUpdateState({ state: 'ready', version: info.version }));
   autoUpdater.on('error', (error) => setUpdateState({ state: 'error', message: String(error && error.message || error).slice(0, 300) }));
-  const check = () => { autoUpdater.checkForUpdates().catch(() => {}); };
+  // At start, every hour, and when the window comes back to the front after
+  // half an hour, so a new release reaches an app that stays open.
+  let lastCheck = 0;
+  const check = () => {
+    if (updateState.state === 'ready' || updateState.state === 'downloading') return;
+    lastCheck = Date.now();
+    autoUpdater.checkForUpdates().catch(() => {});
+  };
   setTimeout(check, 8000);
-  setInterval(check, 4 * 60 * 60 * 1000);
+  setInterval(check, 60 * 60 * 1000);
+  app.on('browser-window-focus', () => { if (Date.now() - lastCheck > 30 * 60 * 1000) check(); });
 }
 ipcMain.handle('update:state', () => updateState);
 ipcMain.handle('update:install', () => {

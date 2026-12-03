@@ -3246,12 +3246,16 @@
       // browser puts its background worker to sleep, and a message wakes it
       // to try the bridge again, so the desktop app connects soon after it
       // opens.
-      setInterval(function () {
+      var nudge = function () {
         if (state.connected) return;
         sendRuntime({ type: 'awt:status' }, function (r) {
           if (r && typeof r.connected === 'boolean' && r.connected !== state.connected) setConnected(r.connected);
         });
-      }, 4000);
+      };
+      setInterval(nudge, 1500);
+      // Coming back to the tab or the window nudges at once.
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) nudge(); });
+      window.addEventListener('focus', nudge);
       state.lastChatUrl = window.location.href;
       scheduleAgenticRestore();
     } catch (e) {

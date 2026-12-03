@@ -36,12 +36,15 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   const removed = [];
   const updates = [];
   const created = [];
+  const woken = [];
+  const pings = [];
   const chrome = {
     runtime: {
       lastError: null,
       onInstalled: { addListener() {} },
       onStartup: { addListener() {} },
-      onMessage: { addListener: (listener) => handlers.push(listener) }
+      onMessage: { addListener: (listener) => handlers.push(listener) },
+      getPlatformInfo: (callback) => { pings.push(1); callback({}); }
     },
     storage: { local: {
       get: (_, callback) => callback({ ...stored }),
@@ -50,6 +53,8 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
     tabs: {
       query: (_, callback) => callback([]),
       onRemoved: { addListener: (listener) => removed.push(listener) },
+      onActivated: { addListener: (listener) => woken.push(() => listener({ tabId: 1 })) },
+      onUpdated: { addListener: (listener) => woken.push(() => listener(1, { status: 'complete' })) },
       sendMessage: (tabId, message, callback) => {
         tabMessages.push({ tabId, message });
         if (callback) callback({ ok: true, echo: message.action });
@@ -59,7 +64,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
       update: (tabId, options, callback) => { updates.push({ tabId, options }); callback({ id: tabId, windowId: 3 }); },
       remove: (tabId, callback) => callback()
     },
-    windows: { update: (windowId, options, callback) => callback() }
+    windows: { update: (windowId, options, callback) => callback(), onFocusChanged: { addListener: (listener) => woken.push(() => listener(1)) } }
   };
   new Function('chrome', 'WebSocket', 'setTimeout', 'clearTimeout', source)(
     chrome, Socket,
@@ -68,7 +73,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   );
 
   const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
-  return { messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), flush };
+  return { messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
 }
 
 async function connectedWorker() {
@@ -147,7 +152,6 @@ describe('bridge token from the toolbar popup', () => {
     const first = worker.sockets[0];
     first.readyState = 3;
     first.onclose();
-    expect(worker.timers.size).toBe(1);
     worker.flush(); // the next port is tried at once (250 ms), not after 3 s
     await settle();
     const second = worker.sockets.at(-1);
@@ -177,6 +181,58 @@ describe('bridge token from the toolbar popup', () => {
   });
 });
 
+describe('reconnecting when the desktop app opens', () => {
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  it('stays awake and keeps trying while the app is closed, then rests once connected', async () => {
+    const worker = coldWorker();
+    // The worker starts with a keep-awake beat and nothing else.
+    expect(worker.timers.size).toBe(1);
+    const beat = [...worker.timers][0];
+    worker.timers.delete(beat);
+    beat();
+    await settle();
+    // It counts as activity for the browser, tries the bridge, and beats again.
+    expect(worker.pings).toHaveLength(1);
+    expect(worker.sockets).toHaveLength(1);
+    expect(worker.timers.size).toBe(1);
+    // Connected: the next beat does nothing and schedules no more.
+    worker.sockets[0].open();
+    worker.sockets[0].receive({ type: 'hello.ok' });
+    const next = [...worker.timers][0];
+    worker.timers.delete(next);
+    next();
+    expect(worker.pings).toHaveLength(1);
+    expect(worker.timers.size).toBe(0);
+  });
+
+  it('tries the bridge at once on tab or window activity, not on the next timer', async () => {
+    const worker = coldWorker();
+    // A tab switch wakes the sleeping worker: it connects right away.
+    worker.wake(0);
+    await settle();
+    expect(worker.sockets).toHaveLength(1);
+    // The bridge is not up yet: the socket closes and a retry is scheduled.
+    const first = worker.sockets[0];
+    first.readyState = 3;
+    first.onclose();
+    // A page finishing loading tries again now instead of waiting.
+    worker.wake(1);
+    await settle();
+    expect(worker.sockets).toHaveLength(2);
+    // While that attempt is under way, focusing the window does not stack another.
+    worker.wake(2);
+    await settle();
+    expect(worker.sockets).toHaveLength(2);
+    // Once connected, activity does nothing.
+    worker.sockets[1].open();
+    worker.sockets[1].receive({ type: 'hello.ok', allowAnyCommand: true });
+    worker.wake(0);
+    await settle();
+    expect(worker.sockets).toHaveLength(2);
+  });
+});
+
 describe('auto-run bridge preparation', () => {
   it('wakes a cold worker socket and reports readiness only after authentication', async () => {
     const worker = coldWorker();
@@ -201,7 +257,8 @@ describe('auto-run bridge preparation', () => {
     const replies = [];
     worker.request({ type: 'awt:status', waitForBridge: true }, {}, (reply) => replies.push(reply));
     await Promise.resolve();
-    const [timeout] = worker.timers;
+    // The readiness timeout is the newest timer (the keep-awake beat is older).
+    const timeout = [...worker.timers].at(-1);
     timeout();
     const [socket] = worker.sockets;
     socket.open();

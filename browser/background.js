@@ -150,6 +150,7 @@ function connect(cfg) {
       finish({ ok: false, message: 'The local bridge disconnected.' });
     }
     broadcastStatus('closed');
+    keepAwake();
     // Nothing there, or a bridge that would not pair: try the next port
     // soon; after a full round, wait as usual.
     if (!cfg.custom && (!opened || socket.denied)) {
@@ -189,7 +190,9 @@ function respondWhenBridgeReady(sendResponse) {
   return true;
 }
 
-function scheduleReconnect(delay = 3000) {
+// While this worker is awake it retries every second, so the bridge is found
+// right after the desktop app starts it.
+function scheduleReconnect(delay = 1000) {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
@@ -407,9 +410,45 @@ chrome.runtime.onStartup.addListener(() => { ensureConnection(); });
 try {
   chrome.alarms.create('awt-reconnect', { periodInMinutes: 0.5 });
   chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm && alarm.name === 'awt-reconnect' && !connected) ensureConnection();
+    if (alarm && alarm.name === 'awt-reconnect' && !connected) wakeAndConnect();
   });
 } catch (_) { /* no alarms permission */ }
+
+// While the bridge is away, keep this worker awake so it keeps retrying
+// every second and connects about a second after the desktop app starts.
+// The browser stops a worker after 30 seconds without extension activity; a
+// cheap extension call every 20 seconds counts as activity. Once connected,
+// it lets the worker rest as usual.
+const KEEP_AWAKE_MS = 20000;
+let keepAwakeTimer = null;
+function keepAwake() {
+  if (keepAwakeTimer) return;
+  keepAwakeTimer = setTimeout(function beat() {
+    keepAwakeTimer = null;
+    if (connected) return;
+    try { chrome.runtime.getPlatformInfo(() => void chrome.runtime.lastError); } catch (_) { /* not available */ }
+    if (!reconnectTimer && !(ws && ws.readyState === WebSocket.CONNECTING)) ensureConnection();
+    keepAwake();
+  }, KEEP_AWAKE_MS);
+}
+keepAwake();
+
+// Any tab or window activity in the browser wakes this worker too: switching
+// tabs, a page finishing loading, focusing the window. Each one tries the
+// bridge at once, so the app connects as soon as you use the browser after
+// opening it, without waiting for the alarm.
+function wakeAndConnect() {
+  if (connected) return;
+  if (ws && ws.readyState === WebSocket.CONNECTING) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  ensureConnection();
+}
+try {
+  chrome.tabs.onActivated.addListener(() => wakeAndConnect());
+  chrome.tabs.onUpdated.addListener((tabId, info) => { if (info && info.status === 'complete') wakeAndConnect(); });
+  if (chrome.windows && chrome.windows.onFocusChanged) chrome.windows.onFocusChanged.addListener(() => wakeAndConnect());
+} catch (_) { /* older browsers */ }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;

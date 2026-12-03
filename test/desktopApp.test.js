@@ -605,6 +605,36 @@ describe('desktop app renderer', () => {
     expect(app.actions('run')[0]).toMatchObject({ key: '1:10', payload: { command: 'Get-ChildItem C:\\Windows\\System32', lang: 'powershell' } });
   });
 
+  it('shows a shell block as one gray line with icons, typed line by line, rippling while it runs', async () => {
+    const app = boot();
+    online(app, [{ ...TABS[0], agentic: true }]);
+    const script = 'cd C:\\work\nnpm install\nnpm test';
+    // Being written: the newest line shows, rippling.
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [{ id: 'm0', role: 'model', markdown: '', done: false }] });
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [{ id: 'm0', role: 'model', markdown: 'Next:\n\n```powershell\ncd C:\\work\nnpm install', done: false }] });
+    const block = () => app.visible('.chat-view').querySelector('.code.shell');
+    await app.until(() => block() && block().querySelectorAll('.shell-line').length === 2);
+    expect(block().classList.contains('writing')).toBe(true);
+    expect(block().querySelector('.shell-lines').style.getPropertyValue('--i')).toBe('1');
+    // Done: first line, plain gray; copy, run and expand are icons.
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm0', role: 'model', markdown: 'Next:\n\n```powershell\n' + script + '\n```', files: [], done: true }] });
+    await app.until(() => block() && block().querySelectorAll('.shell-line').length === 3 && !block().classList.contains('writing'));
+    expect(block().querySelector('.shell-lines').style.getPropertyValue('--i')).toBe('0');
+    expect([...block().querySelectorAll('.code-actions button')].map((b) => b.dataset.action)).toEqual(['copy', 'run', 'expand']);
+    expect(block().querySelector('.code-actions').textContent.trim()).toBe('');
+    // Expand shows the whole command.
+    const expand = block().querySelector('[data-action="expand"]');
+    expect(expand.title).toBe('Show the whole command (3 lines)');
+    expand.click();
+    expect(block().classList.contains('open')).toBe(true);
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    // Running: the block with that command ripples until its result.
+    app.event({ type: 'term', key: '1:10', source: 'agentic', event: { type: 'run.started', reqId: 'q1', command: script + '\n' } });
+    expect(block().classList.contains('running')).toBe(true);
+    app.event({ type: 'term', key: '1:10', source: 'agentic', event: { type: 'result', reqId: 'q1', command: script, exitCode: 0 } });
+    expect(block().classList.contains('running')).toBe(false);
+  });
+
   it('checks for updates on request and says what it found', async () => {
     const app = boot();
     app.win.llm2shell.checkUpdates = () => Promise.resolve({ state: 'current', version: '0.3.9' });

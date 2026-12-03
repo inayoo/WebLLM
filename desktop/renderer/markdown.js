@@ -56,11 +56,36 @@
   }
 
   // ----------------------------------------------------------------- block
+  var ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>';
+  var ICON_RUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
+  var ICON_EXPAND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>';
+  var TICKER_LINES = 60;
+
+  // Shell blocks are one quiet line: the command in gray, fading out toward
+  // icon buttons for copy, run and expand. While the reply is written or the
+  // command runs, the app steps through its lines with a ripple of light.
+  function shellBlock(code, label) {
+    var lines = code.split('\n').filter(function (line) { return line.trim(); });
+    if (!lines.length) lines = [''];
+    var shown = lines.slice(0, TICKER_LINES).map(function (line) {
+      return '<span class="shell-line">' + esc(line) + '</span>';
+    }).join('');
+    var count = lines.length;
+    return '<div class="code shell" data-lang="' + esc(label) + '" data-lines="' + count + '">' +
+      '<div class="shell-row"><span class="shell-lang">' + esc(label) + '</span><div class="shell-ticker" title="' + esc(label) + '"><div class="shell-lines">' + shown + '</div></div>' +
+      '<span class="code-actions">' +
+      '<button type="button" class="ico" data-action="copy" title="Copy" aria-label="Copy">' + ICON_COPY + '</button>' +
+      '<button type="button" class="ico run" data-action="run" title="Run in this session\'s terminal" aria-label="Run">' + ICON_RUN + '</button>' +
+      '<button type="button" class="ico expand" data-action="expand" aria-expanded="false" title="Show the whole command' +
+      (count > 1 ? ' (' + count + ' lines)' : '') + '" aria-label="Show the whole command">' + ICON_EXPAND + '</button>' +
+      '</span></div><pre><code>' + esc(code) + '</code></pre></div>';
+  }
+
   function codeBlock(code, lang) {
     var label = (lang || 'text').toLowerCase();
-    var run = SHELL.test(label) ? '<button type="button" data-action="run" title="Run in this session\'s terminal">RUN</button>' : '';
+    if (SHELL.test(label)) return shellBlock(code, label);
     return '<div class="code" data-lang="' + esc(label) + '"><div class="code-head"><span class="code-lang">' +
-      esc(label) + '</span><span class="code-actions"><button type="button" data-action="copy">COPY</button>' + run +
+      esc(label) + '</span><span class="code-actions"><button type="button" data-action="copy">COPY</button>' +
       '</span></div><pre><code>' + esc(code) + '</code></pre></div>';
   }
 

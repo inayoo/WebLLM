@@ -199,6 +199,10 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
 
 - **Chats** in the sidebar, one per AI tab, with the site's logo. `Ctrl+1`…`Ctrl+9` switch.
 - **Send messages and files** to any chat, and watch replies stream in.
+- **Shell commands stay compact**: each one is a single gray line that fades
+  out toward its copy, run and expand icons. While the AI writes it, the line
+  shows each new line of the command; while it runs, it steps through the
+  command's lines with a slow ripple of light. Expand shows the whole command.
 - **Stop** an answer, or **Queue** a message that goes in with the next step.
 - **Open folder** gives a chat its own workspace folder; its terminal and
   Agentic commands run there.

@@ -816,8 +816,17 @@
     var text = m.el.querySelector('.msg-body > .md');
     // Keep code blocks scrolled where the reader left them.
     var scrolls = Array.prototype.map.call(text.querySelectorAll('pre'), function (pre) { return pre.scrollLeft; });
+    // Keep the shell blocks the reader expanded open.
+    var opened = Array.prototype.map.call(text.querySelectorAll('.code.shell'), function (b) { return b.classList.contains('open'); });
     text.innerHTML = markdown ? md.render(markdown) : '';
     Array.prototype.forEach.call(text.querySelectorAll('pre'), function (pre, i) { if (scrolls[i]) pre.scrollLeft = scrolls[i]; });
+    Array.prototype.forEach.call(text.querySelectorAll('.code.shell'), function (b, i) {
+      if (!opened[i]) return;
+      b.classList.add('open');
+      var toggle = b.querySelector('[data-action="expand"]');
+      if (toggle) toggle.setAttribute('aria-expanded', 'true');
+    });
+    markWritingBlocks(m, caret);
     if (!caret) return;
     // The caret sits at the end of the last line of text.
     var at = text.lastElementChild;
@@ -827,6 +836,62 @@
     if (at && !/^(PRE|HR|TABLE|IMG)$/.test(at.tagName)) at.appendChild(mark);
     else text.appendChild(mark);
   }
+  // --------------------------------------------------- shell block progress
+  // A shell block in a reply being written shows its newest line, rippling;
+  // a block whose command is running steps through its lines, rippling; a
+  // block at rest shows its first line in plain gray.
+  var SHELL_STEP_MS = 1500;
+  function shellLines(block) { return block.querySelectorAll('.shell-line').length; }
+  function showShellLine(block, i) {
+    var n = shellLines(block);
+    var at = n ? ((i % n) + n) % n : 0;
+    block.dataset.step = String(at);
+    var lines = block.querySelector('.shell-lines');
+    if (lines) lines.style.setProperty('--i', String(at));
+  }
+  function markWritingBlocks(m, writing) {
+    var blocks = m.el ? m.el.querySelectorAll('.code.shell') : [];
+    Array.prototype.forEach.call(blocks, function (block, index) {
+      // Only the block still being written is in progress.
+      var last = index === blocks.length - 1;
+      block.classList.toggle('writing', Boolean(writing && last));
+      showShellLine(block, writing && last ? shellLines(block) - 1 : 0);
+    });
+  }
+  function sameCommand(a, b) {
+    var clean = function (t) { return String(t || '').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim(); };
+    return clean(a) === clean(b);
+  }
+  // The newest block with this command in the chat is the one running.
+  function markRunningBlock(s, command, reqId, running) {
+    if (!running) {
+      Array.prototype.forEach.call(s.chatEl.querySelectorAll('.code.shell.running'), function (block) {
+        if (block.dataset.run !== reqId) return;
+        block.classList.remove('running');
+        delete block.dataset.run;
+        showShellLine(block, 0);
+      });
+      return;
+    }
+    var blocks = s.chatEl.querySelectorAll('.code.shell');
+    for (var i = blocks.length - 1; i >= 0; i--) {
+      var code = blocks[i].querySelector('pre code');
+      if (code && sameCommand(code.textContent, command)) {
+        blocks[i].classList.add('running');
+        blocks[i].dataset.run = reqId;
+        showShellLine(blocks[i], 0);
+        return;
+      }
+    }
+  }
+  setInterval(function () {
+    var s = activeSession();
+    if (!s) return;
+    Array.prototype.forEach.call(s.chatEl.querySelectorAll('.code.shell.running'), function (block) {
+      if (shellLines(block) > 1) showShellLine(block, Number(block.dataset.step || 0) + 1);
+    });
+  }, SHELL_STEP_MS);
+
   function finishTyping(m) {
     typers.delete(m);
     if (!m.shown) return;
@@ -1278,6 +1343,7 @@
       s.termEl.appendChild(node);
       run = { el: node, out: out, foot: foot, chars: 0 };
       s.runs.set(ev.reqId, run);
+      markRunningBlock(s, ev.command, ev.reqId, true);
       while (s.termEl.children.length > MAX_RUNS) s.termEl.firstChild.remove();
       if (s.key === state.active) renderDrawer();
     } else if (ev.type === 'output' && run) {
@@ -1299,6 +1365,7 @@
         run.foot.textContent = (ev.timedOut ? 'timed out · ' : '') + (ev.invalid ? 'not run · ' : '') + 'exit ' + ev.exitCode;
         s.runs.delete(ev.reqId);
       }
+      markRunningBlock(s, ev.command, ev.reqId, false);
       if (ev.shown && ev.shown.length) addCard(s, 'shown', ev.shown, ev.command, msg.source);
       if (ev.media && ev.media.length) addCard(s, 'media', ev.media, ev.command, msg.source);
     }
@@ -2826,15 +2893,32 @@
       if (link) { e.preventDefault(); api.openExternal(link.getAttribute('href')); return; }
       var action = e.target.closest('.code-actions button');
       if (!action) return;
-      var code = action.closest('.code').querySelector('pre code').textContent;
+      var block = action.closest('.code');
+      var code = block.querySelector('pre code').textContent;
+      if (action.dataset.action === 'expand') {
+        var open = !block.classList.contains('open');
+        block.classList.toggle('open', open);
+        action.setAttribute('aria-expanded', String(open));
+        action.title = open ? 'Hide the whole command' : 'Show the whole command' + (Number(block.dataset.lines) > 1 ? ' (' + block.dataset.lines + ' lines)' : '');
+        return;
+      }
       if (action.dataset.action === 'copy') {
-        navigator.clipboard.writeText(code).then(function () { action.textContent = 'Copied'; setTimeout(function () { action.textContent = 'Copy'; }, 1200); });
+        navigator.clipboard.writeText(code).then(function () {
+          if (action.classList.contains('ico')) {
+            action.classList.add('done');
+            action.title = 'Copied';
+            setTimeout(function () { action.classList.remove('done'); action.title = 'Copy'; }, 1200);
+          } else {
+            action.textContent = 'Copied';
+            setTimeout(function () { action.textContent = 'Copy'; }, 1200);
+          }
+        });
       } else if (action.dataset.action === 'run') {
         // In an Agentic chat, run it through the browser tab so its result
         // goes back to the AI (as for a command the safety net held).
         var tab = activeTab();
         if (tab && tab.agentic) {
-          var lang = (action.closest('.code').querySelector('.code-lang') || {}).textContent || '';
+          var lang = block.dataset.lang || ((block.querySelector('.code-lang') || {}).textContent || '');
           req(state.active, 'run', { command: code, lang: lang }).then(function (reply) {
             if (!reply.ok) { toast(reply.message || 'Could not run it in the browser tab.', true); return; }
             if (!state.drawer || state.panel !== 'terminal') setDrawer(true, 'terminal');

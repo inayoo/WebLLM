@@ -642,6 +642,23 @@ describe('desktop app renderer', () => {
     online(again);
     again.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [{ id: 'm0', role: 'model', markdown: 'Taking a screenshot.', done: true }] });
     expect(again.visible('.chat-view').querySelector('.artifact img')).not.toBeNull();
+
+    // After a reload the same position (m0) can hold a newer reply: the old
+    // screenshot must not appear under it, and must find its own reply.
+    const later = boot();
+    later.win.localStorage.setItem('llm2shell.cards.c10', saved);
+    online(later);
+    later.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [
+      { id: 'm0', role: 'model', markdown: 'Your X: drive has 406 GB free.', done: true }
+    ] });
+    expect(later.visible('.chat-view').querySelector('.artifact')).toBeNull();
+    later.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [
+      { id: 'm0', role: 'model', markdown: 'Your X: drive has 406 GB free.', done: true },
+      { id: 'm1', role: 'user', markdown: 'and a screenshot?', done: true },
+      { id: 'm2', role: 'model', markdown: 'Taking a screenshot.', done: true }
+    ] });
+    const moved = later.visible('.chat-view').querySelector('.artifact');
+    expect(moved.previousElementSibling.querySelector('.md').textContent).toBe('Taking a screenshot.');
   });
 
   it('shows Gemini’s generated images and live pages inside its reply', () => {

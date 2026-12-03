@@ -115,6 +115,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
     '## 5. Verify, show, and improve',
     '- Check the software, not just the code: for any app, website, game, or other UI you build or change, start it and take a screenshot of it (`llm2shell screenshot <app or window title>`, or the whole screen). Look at the screenshot before saying it works: layout, text, colors, and any error on screen. If something is off, fix it and take a new screenshot.',
     '- Show me what you verified: your screenshots appear under your reply in my LLM2Shell desktop app. For a file or image you made, use `llm2shell show <path>`. When you finish, say which screenshot shows the finished result.',
+    '- Take a screenshot only to check software you built or changed, or when I ask for one. Never for other tasks (files, disk space, settings, questions), and never again for a step you already checked.',
     '- For a web page, open it in a browser window before the screenshot (for example with `start <url>` on Windows), wait a few seconds for it to load, then capture that window.',
     '- Improve as you go: when a step fails, find the cause before retrying, and say in one line what you will do differently. Do not repeat the same mistake in this conversation.',
     '- Keep lessons: in every project, keep `docs/NOTES.md` with decisions, mistakes and their fixes, and commands that work there. Read it before starting work on an existing project, and add to it when you learn something.',

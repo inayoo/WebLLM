@@ -277,6 +277,25 @@ describe('Claude profile on claude.ai markup', () => {
     expect(messages).toEqual([{ files: ['note.md'], text: 'Read this' }]);
   });
 
+  it('starts the panel minimized, and opens it only for a command run on the page', async () => {
+    const page = setup();
+    page.tick();
+    const panel = page.doc.getElementById('awt-panel');
+    const toggle = panel.querySelector('button[data-awt="collapse"]');
+    expect(panel.classList.contains('awt-collapsed')).toBe(true);
+    expect(toggle.textContent).toBe('+');
+
+    // A run from the desktop app leaves it minimized.
+    await expect(page.request('run', { command: 'Get-Date', lang: 'powershell' })).resolves.toMatchObject({ ok: true });
+    expect(panel.classList.contains('awt-collapsed')).toBe(true);
+
+    // Run on a code block here opens it.
+    const run = [...page.doc.querySelectorAll('.awt-toolbar button')].find((b) => b.textContent === 'Run');
+    run.click();
+    expect(panel.classList.contains('awt-collapsed')).toBe(false);
+    expect(toggle.textContent).toBe('–');
+  });
+
   it('only reports the model: it is changed in the browser', async () => {
     const page = setup();
     await expect(page.request('models')).resolves.toMatchObject({ ok: true, current: 'Opus 5.5 · Medium', models: [] });

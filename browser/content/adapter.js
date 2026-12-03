@@ -576,6 +576,10 @@
         cb.title = collapsed ? 'Expand' : 'Collapse';
       }
     }
+    state.setCollapsed = setCollapsed;
+    // The panel starts minimized on every page; it opens when you use it here
+    // (Run on a block, Prompt, SSH) or with its + button.
+    setCollapsed(true);
 
     panel.addEventListener('click', function (e) {
       var btn = e.target.closest ? e.target.closest('button[data-awt]') : null;
@@ -657,7 +661,9 @@
   }
 
   function expandPanel() {
-    if (state.panel) state.panel.classList.remove('awt-collapsed');
+    if (!state.panel || !state.panel.classList.contains('awt-collapsed')) return;
+    if (state.setCollapsed) state.setCollapsed(false);
+    else state.panel.classList.remove('awt-collapsed');
   }
 
   function setSessions(sessions) {
@@ -1735,13 +1741,16 @@
     return bar;
   }
 
-  function runCommand(command, lang, fromCodeBlock, autoRun) {
+  // fromDesktop: run from the desktop app, which shows the output itself.
+  function runCommand(command, lang, fromCodeBlock, autoRun, fromDesktop) {
     if (!command || !String(command).trim()) return;
     if (state.autoRun?.folderScope) {
       appendOut('[LLM2Shell] Turn off Folder writes to use the terminal in this chat.\n', 'stderr');
       return;
     }
-    expandPanel();
+    // Open the panel for a command you ran here; automatic steps (Agentic,
+    // Auto-run) and runs from the desktop app leave it as it is.
+    if (!autoRun && !fromDesktop) expandPanel();
     // The panel is a transcript: previous commands and their output stay, each
     // new one is introduced by its own `$ command` header. Clear it manually
     // with the Clear button.
@@ -1897,7 +1906,6 @@
     var p = message.payload || {};
     switch (message.type) {
       case 'awt:run.started':
-        expandPanel();
         break;
       case 'awt:output':
         appendOut(p.data || '', p.stream);
@@ -3060,7 +3068,7 @@
       case 'run': {
         var command = String(payload.command || '');
         if (!command.trim()) { done({ ok: false, message: 'Nothing to run.' }); return; }
-        runCommand(command, String(payload.lang || ''), true);
+        runCommand(command, String(payload.lang || ''), true, null, true);
         done({ ok: true });
         return;
       }

@@ -1036,6 +1036,7 @@ describe('Gemini command automation', () => {
       expect(windows).toContain('take a screenshot of it (`llm2shell screenshot <app or window title>`');
       expect(windows).toContain('your screenshots appear under your reply');
       expect(windows).toContain('keep `docs/NOTES.md`');
+      expect(windows).toContain('Take a screenshot only to check software you built or changed, or when I ask for one.');
       expect(windows).toContain('## 6. Boundaries');
       expect(windows).toContain('Safety net: LLM2Shell does not run a command that touches a critical part of the computer');
       expect(windows).toContain('Never try to get around the hold.');

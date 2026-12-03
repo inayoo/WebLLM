@@ -1035,7 +1035,7 @@
   function saveCards(s) {
     if (!s.chatId || s.chatId === 'new') return;
     var list = s.cards.slice(-CARD_LIMIT).map(function (c) {
-      return { id: c.id, after: c.after, kind: c.kind, command: c.command, source: c.source, ts: c.ts,
+      return { id: c.id, after: c.after, afterSig: c.afterSig, kind: c.kind, command: c.command, source: c.source, ts: c.ts,
         files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, path: f.path, preview: f.preview ? f.preview.slice(0, 20000) : undefined }; }) };
     });
     store.set(cardStoreKey(s.chatId), JSON.stringify(list));
@@ -1046,8 +1046,17 @@
     s.messages.forEach(function (m) { var i = messageIndex(m.id); if (i > best) { best = i; last = m.id; } });
     return last;
   }
+  // A message's fingerprint: its role and the start of its text. Message ids
+  // are positions, which change after a reload or when the site drops and
+  // re-adds messages, so cards find their message by this instead.
+  function messageSig(m) {
+    if (!m) return '';
+    return m.role + ':' + String(m.markdown || '').replace(SHELL_REMINDER_RE, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
   function addCard(s, kind, files, command, source) {
-    var card = { id: randomId('c'), after: lastMessageId(s), kind: kind, files: files, command: command, source: source, ts: Date.now() };
+    var lastId = lastMessageId(s);
+    var anchor = lastId ? s.messages.get(lastId) : null;
+    var card = { id: randomId('c'), after: lastId, afterSig: messageSig(anchor), kind: kind, files: files, command: command, source: source, ts: Date.now() };
     var stick = s.key === state.active && isNearBottom();
     s.cards.push(card);
     saveCards(s);
@@ -1056,13 +1065,35 @@
     if (s.key === state.active) newContent(stick);
   }
   // A card sits right after the message that was last when it arrived, so a
-  // screenshot appears under the Gemini reply that asked for it.
+  // screenshot appears under the reply that asked for it. It finds that
+  // message by its text; when the message is not on the page, the card stays
+  // out of the chat (it is still in Media) instead of landing under another.
+  function cardAnchor(s, card) {
+    if (!card.afterSig) return null;
+    var found = null;
+    s.messages.forEach(function (m) { if (!found && messageSig(m) === card.afterSig) found = m; });
+    return found;
+  }
+  // Whether a card already follows its message (other cards may sit between).
+  function placedAfter(cardEl, anchorEl) {
+    var node = cardEl.previousElementSibling;
+    while (node && node.classList.contains('artifact')) node = node.previousElementSibling;
+    return node === anchorEl;
+  }
   function placeCards(s) {
     s.cards.forEach(function (card) {
-      if (card.el && card.el.isConnected) return;
-      if (card.after && !s.messages.has(card.after)) return;
-      card.el = renderCard(card, s);
-      s.chatEl.insertBefore(card.el, nextMessageEl(s, card.after ? messageIndex(card.after) : -1));
+      var anchor = cardAnchor(s, card);
+      if (card.el && card.el.isConnected) {
+        if (anchor && anchor.el && placedAfter(card.el, anchor.el)) return;
+        // Its message left the page or moved: take the card out.
+        card.el.remove();
+      }
+      if (!anchor || !anchor.el) return;
+      if (!card.el) card.el = renderCard(card, s);
+      // After the message and any cards already there, in arrival order.
+      var at = anchor.el;
+      while (at.nextElementSibling && at.nextElementSibling.classList.contains('artifact')) at = at.nextElementSibling;
+      at.after(card.el);
     });
   }
   function renderCard(card, s) {

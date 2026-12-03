@@ -21,7 +21,11 @@
   var BRIEFING_TIMEOUT = 90000;
 
   var AGENT_PROMPT = /^LLM2Shell (Agentic mode|Auto-run any|manual command mode|read-only Auto-run|Folder writes mode) is active/;
-  var RESULT_NOTE = /^LLM2Shell result attached as (\S+)/;
+  // Messages the extension sends to the AI on its own: a result note, the
+  // sandbox refusing a write, a reply with more than one shell block, or the
+  // plain-text report when a file could not be attached. A message you
+  // queued goes in front of them, so they can start after a blank line.
+  var AUTO_NOTE = /(^|\n\n)(?=LLM2Shell result attached as |Not allowed: the sandbox is on|Not executed: your reply had \d+ shell blocks|### LLM2Shell result\b)/;
   // In Agentic mode every message ends with this, because over a long chat
   // the AI can forget that it runs commands. The app hides it in its view.
   var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you.)';
@@ -848,10 +852,59 @@
     return next;
   }
 
+  // The part of a message the extension wrote on its own, and what you
+  // wrote in front of it, or null for a message that is all yours.
+  function autoNote(text) {
+    var match = AUTO_NOTE.exec(text || '');
+    if (!match) return null;
+    var auto = text.slice(match.index + match[1].length);
+    var file = (auto.match(/(?:attached as|Details are in) (\S+?\.md)\b/) || [])[1] || '';
+    return {
+      mine: text.slice(0, match.index).trim(),
+      text: auto,
+      kind: /^Not allowed: the sandbox/.test(auto) ? 'sandbox' : /^Not executed: your reply had/.test(auto) ? 'multiple' : 'result',
+      file: file
+    };
+  }
+
+  // A folded line in the chat, with Show for the full text.
+  function sysLine(tag, extra, detail) {
+    var line = el('div', 'sys');
+    line.appendChild(el('span', 'tag', tag));
+    if (extra) line.appendChild(el('span', '', extra));
+    if (detail) {
+      var more = button('Show', '');
+      more.onclick = function () {
+        var next = line.nextElementSibling;
+        if (next && next.classList.contains('sys-detail')) { next.remove(); more.textContent = 'Show'; return; }
+        line.after(el('div', 'sys-detail', detail));
+        more.textContent = 'Hide';
+      };
+      line.appendChild(more);
+    }
+    return line;
+  }
+
+  function userBubble(m, markdown, files) {
+    var node = el('div', 'msg-user');
+    if (files && files.length) {
+      var chips = el('div', 'chips');
+      files.forEach(function (f) { chips.appendChild(el('span', 'chip', f === 'image' ? 'Image' : f)); });
+      node.appendChild(chips);
+    }
+    var shown = (markdown || '').replace(SHELL_REMINDER_RE, '');
+    if (shown) {
+      var bubble = el('div', 'bubble md');
+      bubble.innerHTML = md.render(shown);
+      node.appendChild(bubble);
+    }
+    return node;
+  }
+
   function renderMessage(s, m) {
     var node;
     if (m.role === 'user') {
-      var note = (m.markdown || '').match(RESULT_NOTE);
+      var note = autoNote(m.markdown);
       if (AGENT_PROMPT.test(m.markdown || '')) {
         node = el('div', 'sys');
         node.appendChild(el('span', 'tag', 'Agent briefing sent'));
@@ -864,22 +917,21 @@
         };
         node.appendChild(more);
       } else if (note) {
-        node = el('div', 'sys');
-        node.appendChild(el('span', 'tag', 'Result sent to ' + ai(state.tabs.get(s.key))));
-        node.appendChild(el('span', '', (m.files && m.files.length ? m.files.join(', ') : note[1])));
+        var name = ai(state.tabs.get(s.key));
+        var files = m.files && m.files.length ? m.files.join(', ') : note.file;
+        var line = note.kind === 'sandbox' ? sysLine('Sandbox refused a command · ' + name + ' was told', '', note.text)
+          : note.kind === 'multiple' ? sysLine('More than one shell block · ' + name + ' was told', '', note.text)
+            : sysLine('Result sent to ' + name, files, /^### LLM2Shell result/.test(note.text) ? note.text : '');
+        // Your own text that went with it stays a message of yours.
+        if (note.mine) {
+          node = el('div', 'msg-group');
+          node.appendChild(userBubble(m, note.mine, []));
+          node.appendChild(line);
+        } else {
+          node = line;
+        }
       } else {
-        node = el('div', 'msg-user');
-        if (m.files && m.files.length) {
-          var chips = el('div', 'chips');
-          m.files.forEach(function (f) { chips.appendChild(el('span', 'chip', f === 'image' ? 'Image' : f)); });
-          node.appendChild(chips);
-        }
-        var shown = (m.markdown || '').replace(SHELL_REMINDER_RE, '');
-        if (shown) {
-          var bubble = el('div', 'bubble md');
-          bubble.innerHTML = md.render(shown);
-          node.appendChild(bubble);
-        }
+        node = userBubble(m, m.markdown, m.files);
       }
     } else {
       // A reply that is still being written is updated in place, so its

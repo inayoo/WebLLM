@@ -164,6 +164,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 @keyframes dot { 30% { transform: translateY(-4px); background: var(--text-2); } }
 
 .sys { align-self: center; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+/* A queued message of yours and the result it went out with. */
+.msg-group { display: contents; }
 .sys .tag { padding: 3px 10px; border-radius: 12px; background: var(--surface); border: 1px solid #2c2d2f; color: var(--text-2); }
 .sys button { color: var(--blue); font-size: 12.5px; }
 .sys-detail { align-self: stretch; max-height: 280px; overflow: auto; white-space: pre-wrap; font: 12.5px/1.55 var(--mono); background: var(--surface); border-radius: 12px; padding: 12px 14px; color: var(--text-2); }

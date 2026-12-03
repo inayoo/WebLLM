@@ -11,8 +11,8 @@ const sources = { prompt: read('prompt'), markdown: read('markdown'), adapter: r
 const PAGE = fs.readFileSync(path.join(__dirname, 'fixtures', 'deepseek-page.html'), 'utf8');
 const STOP_PATH = 'M2 4.88C2 3.68009 2 3.08013 2.';
 
-function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8' } = {}) {
-  const win = new JSDOM(PAGE, { url }).window;
+function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8', page = PAGE } = {}) {
+  const win = new JSDOM(page, { url }).window;
   const doc = win.document;
   const composer = doc.querySelector('._77cefa5');
   const input = composer.querySelector('textarea');
@@ -119,6 +119,17 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     expect(messages[1].markdown).not.toMatch(/Copy|Download/);
     expect(messages[3].markdown).toContain('```bash\nls -la\n```');
     expect(messages[3].markdown).not.toMatch(/We need a bash block|rm -rf/);
+  });
+
+  it('tells your messages from DeepSeek’s in a chat loaded from history, where keys only count up', () => {
+    // Opened later, DeepSeek numbers the same messages 1, 2, 3, 4.
+    const history = PAGE.replace('"-2"', '"1"').replace('"2"', '"2"').replace('"-4"', '"3"');
+    const page = setup({ page: history });
+    page.tick();
+    const { messages } = page.updates()[0];
+    expect(messages.map((m) => m.role)).toEqual(['user', 'model', 'user', 'model']);
+    expect(messages[2].markdown).toBe('Think briefly, then write a bash code block that lists files.');
+    expect(messages[3].markdown).toContain('ls -la');
   });
 
   it('flips DeepThink and Search from the desktop app', async () => {

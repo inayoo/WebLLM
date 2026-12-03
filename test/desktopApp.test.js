@@ -355,6 +355,33 @@ describe('desktop app renderer', () => {
     expect(view.lastElementChild.querySelector('.tag').textContent).toBe('Result sent to Gemini');
   });
 
+  it('folds every message the extension sends on its own, keeping text you queued in front of one', () => {
+    const app = boot();
+    online(app);
+    const sandbox = 'Not allowed: the sandbox is on, so you may only write inside C:\\Users\\me\\LLM2Shell\\projects and the temp folder. ' +
+      'Your command was refused because it writes to C:\\Users\\me\\Desktop\\x.txt. Nothing ran. Details are in llm2shell-result-2.md. Work inside that folder, or ask me to turn off the sandbox.';
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [
+      { id: 'u0', role: 'user', markdown: sandbox, files: ['llm2shell-result-2.md'], done: true },
+      { id: 'u1', role: 'user', markdown: 'Not executed: your reply had 2 shell blocks, and WebLLM runs only one shell block per reply. None of them ran. Send the step again as a single shell block. Details are in llm2shell-result-3.md.', files: [], done: true },
+      { id: 'u2', role: 'user', markdown: '### LLM2Shell result\n\n**Status:** success · **Exit code:** 0', files: [], done: true },
+      { id: 'u3', role: 'user', markdown: 'Also check the logs\n\nLLM2Shell result attached as llm2shell-result-4.md (success, exit code 0). Read the file and continue.', files: ['llm2shell-result-4.md'], done: true }
+    ] });
+    const view = app.visible('.chat-view');
+    expect(view.querySelectorAll('.sys .tag').length).toBe(4);
+    expect([...view.querySelectorAll('.sys .tag')].map((t) => t.textContent)).toEqual([
+      'Sandbox refused a command · Gemini was told',
+      'More than one shell block · Gemini was told',
+      'Result sent to Gemini',
+      'Result sent to Gemini'
+    ]);
+    // Only the text you queued is a message of yours.
+    expect([...view.querySelectorAll('.msg-user .bubble')].map((b) => b.textContent.trim())).toEqual(['Also check the logs']);
+    expect(view.textContent).not.toContain('Not allowed: the sandbox is on');
+    const show = view.querySelector('.sys button');
+    show.click();
+    expect(view.querySelector('.sys-detail').textContent).toBe(sandbox);
+  });
+
   it('types a streaming reply out behind a caret, and shows finished replies at once', async () => {
     const app = boot();
     online(app);

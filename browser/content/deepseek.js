@@ -37,11 +37,14 @@
       ]
     },
     // Mirror of the conversation for the desktop app. Messages are items of a
-    // virtual list: yours have negative keys ("-2"), DeepSeek's positive ones
-    // ("2"), and items far from view leave the page.
+    // virtual list, and items far from view leave the page. Keys do not say
+    // whose a message is (a new one is "-2" and its reply "2"; a chat loaded
+    // from history counts 1, 2, 3...): yours holds your text, or only a
+    // picture, and never DeepSeek's reply or reasoning.
     mirror: {
       turn: '[data-virtual-list-item-key]',
-      user: '[data-virtual-list-item-key^="-"]',
+      user: '[data-virtual-list-item-key]:has(.ds-collapsible-text):not(:has(.ds-markdown, .ds-think-content)), ' +
+        '[data-virtual-list-item-key]:has(.ds-message img):not(:has(.ds-markdown, .ds-think-content))',
       key: 'data-virtual-list-item-key',
       userText: '.ds-collapsible-text',
       userFiles: '.ds-message [class*="file-name"], .ds-message .ds-file-name',

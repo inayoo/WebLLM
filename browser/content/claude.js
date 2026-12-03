@@ -32,7 +32,9 @@ window.LLM2Shell.install({
     // too, in case the wrapper goes away.
     turn: '[data-cds="UserMessage"], [data-testid="user-message"]:not([data-cds="UserMessage"] *), [data-testid="assistant-message"]',
     user: '[data-cds="UserMessage"], [data-testid="user-message"]:not([data-cds="UserMessage"] *)',
-    userText: ':scope[data-testid="user-message"] > div, [data-testid="user-message"] > div',
+    // The whole user-message element: a long message has an extra wrapper
+    // inside it, so the text is not always one level down.
+    userText: ':scope[data-testid="user-message"], [data-testid="user-message"]',
     userFiles: '[data-testid="file-thumbnail"] [data-cds="CardLink"]',
     userImages: '[data-testid="file-thumbnail"] img',
     responseBody: '[data-transcript-engine-root], [data-transcript-live]',

@@ -111,6 +111,21 @@ describe('Claude profile on claude.ai markup', () => {
     expect(fresh.state()).toMatchObject({ chatId: 'new', title: 'New chat' });
   });
 
+  it('mirrors a long message, which Claude wraps once more, such as the Agentic briefing', () => {
+    const page = setup();
+    page.tick();
+    const main = page.doc.querySelector('main');
+    const row = page.doc.createElement('div');
+    // Claude's markup for a long message: user-message > span > div > p.
+    row.innerHTML = '<div data-transcript-row=""><div data-user-scope=""><div data-cds="UserMessage"><div><div data-cds-folded=""><div>' +
+      '<div data-testid="user-message"><span><div><p>LLM2Shell Agentic mode is active. For the rest of this conversation, act as an agent.</p>' +
+      '<p>Use <code>llm2shell screenshot</code> to check.</p></div></span></div></div></div></div></div></div>';
+    main.appendChild(row);
+    page.tick();
+    const turn = page.updates().at(-1).messages.find((m) => m.role === 'user' && m.id !== 'u0');
+    expect(turn.markdown).toBe('LLM2Shell Agentic mode is active. For the rest of this conversation, act as an agent.\n\nUse `llm2shell screenshot` to check.');
+  });
+
   it('mirrors both turns as Markdown without Claude’s hidden labels', () => {
     const page = setup();
     page.tick();

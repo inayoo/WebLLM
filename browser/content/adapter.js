@@ -1332,7 +1332,10 @@
           'delete files, install software, or send data off this machine. ' + ai() + ' can also take ' +
           'screenshots, attach your files to the chat, and call your MCP tools.\n\n' +
           'Text ' + ai() + ' reads from web pages or files can steer what it writes. Turn this on only ' +
-          'in a chat you are watching.\n\nTurn on Agentic mode?'
+          'in a chat you are watching.\n\n' +
+          'Safety net: commands that touch Windows system folders (such as System32), machine-wide ' +
+          'registry, disks, boot or security settings, or need administrator rights are held instead of ' +
+          'run. The panel says why; press Run on the block to run one yourself.\n\nTurn on Agentic mode?'
       );
       if (!confirmed || !sameChat(url, window.location.href) || state.autoRun !== previous) return;
       setAutoRun(true, null, true);
@@ -1924,6 +1927,15 @@
         finishAutomaticCommand(p.reqId);
         if (p.reqId && state.autoSend && state.autoSend.pending && state.autoSend.pending.reqId === p.reqId) {
           state.autoSend.pending = null;
+        }
+        if (p.held) {
+          // The safety net held a command: say what and why, here and in the
+          // desktop app. Agentic mode stays on; running it by hand sends its
+          // result back as usual.
+          appendOut('\n[WebLLM] Held for you: ' + (p.command || '').split('\n')[0].slice(0, 160) + '\n' +
+            '[WebLLM] ' + p.message + '\n', 'stderr');
+          quietRuntime({ type: 'awt:notice', level: 'warn', text: p.message });
+          break;
         }
         appendOut('\n[error] ' + (p.message || 'unknown') + '\n', 'stderr');
         break;
@@ -3043,6 +3055,15 @@
       case 'prompt':
         sendFromDesktop(promptText(), [], done);
         return;
+      // Run from the desktop app on a code block, as if Run were pressed on it
+      // here: you run it, and with Auto-send on its result goes back to the AI.
+      case 'run': {
+        var command = String(payload.command || '');
+        if (!command.trim()) { done({ ok: false, message: 'Nothing to run.' }); return; }
+        runCommand(command, String(payload.lang || ''), true);
+        done({ ok: true });
+        return;
+      }
       case 'queue': {
         var text = String(payload.text || '');
         var files = Array.isArray(payload.files) ? payload.files : [];

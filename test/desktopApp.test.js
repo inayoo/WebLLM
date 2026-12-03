@@ -27,7 +27,7 @@ function boot(options = {}) {
   const dom = new JSDOM(html.replace(/<script[\s\S]*?<\/script>/g, ''),
     { url: 'http://desktop.test/index.html', pretendToBeVisual: true, runScripts: 'outside-only' });
   const win = dom.window;
-  if (options.consent) win.localStorage.setItem('llm2shell.agenticConsent', 'yes');
+  if (options.consent) win.localStorage.setItem('llm2shell.agenticWarning', 'hidden');
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
   const listeners = { status: [], event: [], update: [] };
   const sent = [];
@@ -461,18 +461,23 @@ describe('desktop app renderer', () => {
     expect(app.$('.toast.bad').textContent).toBe('Gemini is still answering.');
   });
 
-  it('turns Agentic on from the mode chip, asking once, and briefs Gemini', async () => {
+  it('turns Agentic on from the mode chip, warning each time until told not to, and briefs Gemini', async () => {
     const app = boot();
     online(app);
     app.$('.mode[data-mode="agentic"]').click();
     await app.flush();
     expect(app.$('#modal h2').textContent).toBe('Turn on Agentic mode?');
+    // What it does, what the AI can do, and the safety net.
+    const text = app.$('#modal').textContent;
+    expect(text).toContain('Every shell command it writes runs on this computer right away, without asking you');
+    expect([...app.$$('#modal .dialog-list li')].map((li) => li.textContent)).toContain('Read, create, change, and delete your files');
+    expect(text).toContain('Safety net: a command that touches a critical part of the computer is held instead of run');
+    expect(app.$('#modal .dialog-check').textContent).toBe('Don’t show this again');
     app.dialogButton('Turn on').click();
     await app.until(() => app.actions('prompt').length === 1);
     expect(app.actions('agentic')[0]).toMatchObject({ key: '1:10', payload: { on: true } });
-    expect(app.win.localStorage.getItem('llm2shell.agenticConsent')).toBe('yes');
 
-    // Back to Chat turns it off; switching on again does not ask twice.
+    // Back to Chat turns it off; switching on again warns again.
     app.event({ type: 'tabs', tabs: [{ ...TABS[0], agentic: true }, TABS[1]] });
     const chatChip = app.$('.mode[data-mode="chat"]');
     expect({ disabled: chatChip.disabled, on: chatChip.classList.contains('on') }).toEqual({ disabled: false, on: false });
@@ -480,8 +485,37 @@ describe('desktop app renderer', () => {
     expect(app.actions('agentic')[1]).toMatchObject({ payload: { on: false } });
     app.event({ type: 'tabs', tabs: [TABS[0], TABS[1]] });
     app.$('.mode[data-mode="agentic"]').click();
+    await app.flush();
+    expect(app.$('#modal h2').textContent).toBe('Turn on Agentic mode?');
+    // "Don't show this again", then it no longer asks.
+    app.$('#modal .dialog-check input').checked = true;
+    app.dialogButton('Turn on').click();
     await app.until(() => app.actions('agentic').length === 3);
+    expect(app.win.localStorage.getItem('llm2shell.agenticWarning')).toBe('hidden');
+    app.event({ type: 'tabs', tabs: [TABS[0], TABS[1]] });
+    app.$('.mode[data-mode="agentic"]').click();
+    await app.until(() => app.actions('agentic').length === 4);
     expect(app.$('#modal').hidden).toBe(true);
+  });
+
+  it('runs a code block through the browser tab in an Agentic chat, so the result goes back to the AI', async () => {
+    const app = boot();
+    online(app, [{ ...TABS[0], agentic: true }]);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'm0', role: 'model', markdown: '```powershell\nGet-ChildItem C:\\Windows\\System32\n```', files: [], done: true }] });
+    app.$('.code-actions button[data-action="run"]').click();
+    await app.flush();
+    expect(app.actions('run')[0]).toMatchObject({ key: '1:10', payload: { command: 'Get-ChildItem C:\\Windows\\System32', lang: 'powershell' } });
+  });
+
+  it('checks for updates on request and says what it found', async () => {
+    const app = boot();
+    app.win.llm2shell.checkUpdates = () => Promise.resolve({ state: 'current', version: '0.3.9' });
+    await app.flush();
+    app.$('#btn-check-updates').click();
+    expect(app.$('#btn-check-updates').textContent).toBe('Checking…');
+    await app.flush();
+    expect(app.$('#toasts').textContent).toContain('You have the latest version (WebLLM 0.3.9).');
+    expect(app.$('#btn-check-updates').textContent).toBe('Check for updates');
   });
 
   it('restarts its own bridge to allow Agentic mode, and explains when it cannot', async () => {

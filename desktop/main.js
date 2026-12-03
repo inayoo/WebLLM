@@ -420,6 +420,8 @@ ipcMain.on('setup:dragExtension', (event) => {
 // A source copy never updates itself.
 let autoUpdater = null;
 let updateState = { state: 'idle' };
+let checkForUpdates = null; // set up when the installed app runs
+let lastUpdateCheck = 0;
 function logUpdate(text) {
   try { fs.appendFileSync(path.join(app.getPath('userData'), 'update.log'), new Date().toISOString() + ' ' + text + '\n'); } catch (_) {}
 }
@@ -444,19 +446,28 @@ function setupUpdates() {
   autoUpdater.on('download-progress', (progress) => setUpdateState({ state: 'downloading', percent: Math.round(progress.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => setUpdateState({ state: 'ready', version: info.version }));
   autoUpdater.on('error', (error) => setUpdateState({ state: 'error', message: String(error && error.message || error).slice(0, 300) }));
-  // At start, every hour, and when the window comes back to the front after
-  // half an hour, so a new release reaches an app that stays open.
-  let lastCheck = 0;
-  const check = () => {
-    if (updateState.state === 'ready' || updateState.state === 'downloading') return;
-    lastCheck = Date.now();
-    autoUpdater.checkForUpdates().catch(() => {});
+  // At start, every 30 minutes, when the window comes back to the front after
+  // 10 minutes, and when the user asks, so a new release reaches an app that
+  // stays open.
+  checkForUpdates = () => {
+    if (updateState.state === 'ready' || updateState.state === 'downloading') return Promise.resolve(updateState);
+    lastUpdateCheck = Date.now();
+    return autoUpdater.checkForUpdates().then(() => updateState, (error) => {
+      setUpdateState({ state: 'error', message: String(error && error.message || error).slice(0, 300) });
+      return updateState;
+    });
   };
-  setTimeout(check, 8000);
-  setInterval(check, 60 * 60 * 1000);
-  app.on('browser-window-focus', () => { if (Date.now() - lastCheck > 30 * 60 * 1000) check(); });
+  setTimeout(checkForUpdates, 8000);
+  setInterval(checkForUpdates, 30 * 60 * 1000);
+  app.on('browser-window-focus', () => { if (Date.now() - lastUpdateCheck > 10 * 60 * 1000) checkForUpdates(); });
 }
 ipcMain.handle('update:state', () => updateState);
+// "Check for updates": the result as a state (current, downloading, ready,
+// error), or unavailable in a copy run from source.
+ipcMain.handle('update:check', async () => {
+  if (!checkForUpdates) return { state: 'unavailable', version: app.getVersion() };
+  return { ...(await checkForUpdates()), version: updateState.version || app.getVersion() };
+});
 ipcMain.handle('update:install', () => {
   if (!autoUpdater || updateState.state !== 'ready') return false;
   // Silent install, then start the new version.

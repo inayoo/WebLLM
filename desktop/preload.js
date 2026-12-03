@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
   copyToken: () => ipcRenderer.invoke('app:copyToken'),
   appInfo: () => ipcRenderer.invoke('app:info'),
   updateState: () => ipcRenderer.invoke('update:state'),
+  checkUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdate: (listener) => ipcRenderer.on('update:state', (_event, state) => listener(state)),
   browsers: () => ipcRenderer.invoke('setup:browsers'),

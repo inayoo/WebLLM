@@ -226,6 +226,16 @@ describe('Bridge server (WebSocket integration)', () => {
       const result = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'any-on');
       expect(result.exitCode).toBe(0);
       expect(result.stdout.replace(/\r/g, '')).toBe(isWin ? 'one\ntwo\n' : 'one\nTWO\n');
+
+      // The safety net holds a critical command the AI would run on its own,
+      // says why, and runs nothing; the same command run by hand is allowed.
+      ws.send(JSON.stringify({ type: 'run.any', reqId: 'any-held', command: 'Get-ChildItem C:\\Windows\\System32 | Select-Object -First 1' }));
+      const held = await nextMessage(ws, (message) => message.reqId === 'any-held');
+      expect(held).toMatchObject({ type: 'error', held: true, reason: 'it touches C:\\Windows\\System32, a critical Windows system folder' });
+      expect(held.message).toMatch(/held this command instead of running it, because it touches C:\\Windows\\System32.*press Run on its code block/);
+      ws.send(JSON.stringify({ type: 'run', reqId: 'by-hand', command: isWin ? 'Write-Output (Test-Path C:\\Windows\\System32)' : 'echo /etc' }));
+      const byHand = await nextMessage(ws, (message) => message.type === 'result' && message.reqId === 'by-hand');
+      expect(byHand.exitCode).toBe(0);
       ws.close();
     } finally {
       await permissive.close();

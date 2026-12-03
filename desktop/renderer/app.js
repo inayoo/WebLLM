@@ -141,13 +141,33 @@
     setTimeout(function () { t.remove(); }, bad ? 7000 : 3500);
   }
 
-  function confirmDialog(title, paragraphs, yes, no) {
+  // opts.checkbox: a label for a checkbox under the text; its state is left
+  // in opts.checked when the dialog closes. opts.wide: a wider dialog.
+  function confirmDialog(title, paragraphs, yes, no, opts) {
+    opts = opts || {};
     return new Promise(function (resolve) {
       var modal = $('modal');
       modal.innerHTML = '';
-      var dialog = el('div', 'dialog');
+      var dialog = el('div', 'dialog' + (opts.wide ? ' wide' : ''));
       dialog.appendChild(el('h2', '', title));
-      paragraphs.forEach(function (p) { dialog.appendChild(el('p', '', p)); });
+      paragraphs.forEach(function (p) {
+        if (Array.isArray(p)) {
+          var list = el('ul', 'dialog-list');
+          p.forEach(function (item) { list.appendChild(el('li', '', item)); });
+          dialog.appendChild(list);
+        } else {
+          dialog.appendChild(el('p', '', p));
+        }
+      });
+      var box = null;
+      if (opts.checkbox) {
+        var label = el('label', 'dialog-check');
+        box = el('input');
+        box.type = 'checkbox';
+        label.appendChild(box);
+        label.appendChild(el('span', '', opts.checkbox));
+        dialog.appendChild(label);
+      }
       var actions = el('div', 'dialog-actions');
       var noBtn = button(no || 'Cancel', 'btn');
       var yesBtn = button(yes || 'OK', 'btn');
@@ -157,6 +177,7 @@
       modal.appendChild(dialog);
       modal.hidden = false;
       function close(answer) {
+        if (box) opts.checked = box.checked;
         modal.hidden = true;
         modal.innerHTML = '';
         document.removeEventListener('keydown', onKey, true);
@@ -1261,13 +1282,24 @@
   }
 
   // ---------------------------------------------------------- Agentic mode
+  // Every time Agentic is turned on, say what it does and what the AI can
+  // do with it, unless the user chose not to see this again.
   function agenticConsent() {
-    if (store.get('llm2shell.agenticConsent') === 'yes') return Promise.resolve(true);
+    if (store.get('llm2shell.agenticWarning') === 'hidden') return Promise.resolve(true);
+    var name = ai();
+    var opts = { checkbox: 'Don’t show this again', wide: true };
     return confirmDialog('Turn on Agentic mode?', [
-      'In Agentic mode, every shell block ' + ai() + ' writes runs on this computer without asking, until you switch back to Chat. That includes commands that change or delete files, install software, or send data online.',
-      'Text ' + ai() + ' reads from web pages or files can steer what it writes, so keep an eye on the terminal. LLM2Shell sends ' + ai() + ' its instructions, which tell it to ask before risky steps.'
-    ], 'Turn on', 'Cancel').then(function (yes) {
-      if (yes) store.set('llm2shell.agenticConsent', 'yes');
+      'In Agentic mode ' + name + ' works on its own. Every shell command it writes runs on this computer right away, without asking you, and the result goes back to ' + name + ' so it can take the next step. This goes on until you switch back to Chat.',
+      'With your Windows user’s permissions, ' + name + ' can:',
+      ['Read, create, change, and delete your files',
+        'Install and run software',
+        'Use the internet and send data to online services',
+        'Take screenshots of your screen and windows',
+        'Attach your files to the chat, and use your MCP tools'],
+      'Text ' + name + ' reads on web pages or in files can steer what it writes. Keep an eye on the terminal, and give it a workspace folder (Open folder) to keep its work in one place.',
+      'Safety net: a command that touches a critical part of the computer is held instead of run: Windows system folders such as System32, machine-wide registry, disks and boot settings, security settings, administrator rights, shutting down, or deleting a whole drive or your home folder. WebLLM tells you why, and you press Run yourself if you want it.'
+    ], 'Turn on', 'Cancel', opts).then(function (yes) {
+      if (yes && opts.checked) store.set('llm2shell.agenticWarning', 'hidden');
       return yes;
     });
   }
@@ -2196,6 +2228,28 @@
     }
   }
 
+  // "Check for updates" under the bridge status: the app also checks by
+  // itself at start, every 30 minutes, and when you come back to it.
+  function checkUpdatesNow() {
+    var btn = $('btn-check-updates');
+    if (!api.checkUpdates || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = 'Checking…';
+    api.checkUpdates().then(function (result) {
+      var r = result || {};
+      if (r.state === 'current') toast('You have the latest version (WebLLM ' + (r.version || '') + ').');
+      else if (r.state === 'unavailable') toast('Updates come with the installed app. This copy runs from source: use git pull.');
+      else if (r.state === 'error') toast('Could not check for updates: ' + (r.message || 'unknown error') + '.', true);
+      else if (r.state === 'downloading' || r.state === 'checking') toast('A new version is downloading. It shows above when it is ready.');
+      if (r.state === 'ready' || r.state === 'downloading') renderUpdate(r);
+    }, function () {
+      toast('Could not check for updates.', true);
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = 'Check for updates';
+    });
+  }
+
   // After an update, reload the extension in connected browsers once, so they
   // run the new version that came with it.
   function reloadExtensionAfterUpdate() {
@@ -2307,6 +2361,8 @@
     $('btn-github').onclick = function () { api.openExternal(GITHUB_URL); };
     $('btn-refresh').onclick = refreshMemory;
     $('btn-add-browser').onclick = openOnboarding;
+    $('btn-check-updates').onclick = checkUpdatesNow;
+    if (api.appInfo) api.appInfo().then(function (info) { if (info && info.version) $('version-text').textContent = 'WebLLM ' + info.version; });
     document.querySelectorAll('.seg-btn').forEach(function (b) { b.onclick = function () { setDrawer(true, b.dataset.panel); }; });
 
     var main = $('main');
@@ -2332,7 +2388,18 @@
       if (action.dataset.action === 'copy') {
         navigator.clipboard.writeText(code).then(function () { action.textContent = 'Copied'; setTimeout(function () { action.textContent = 'Copy'; }, 1200); });
       } else if (action.dataset.action === 'run') {
-        runInTerminal(code);
+        // In an Agentic chat, run it through the browser tab so its result
+        // goes back to the AI (as for a command the safety net held).
+        var tab = activeTab();
+        if (tab && tab.agentic) {
+          var lang = (action.closest('.code').querySelector('.code-lang') || {}).textContent || '';
+          req(state.active, 'run', { command: code, lang: lang }).then(function (reply) {
+            if (!reply.ok) { toast(reply.message || 'Could not run it in the browser tab.', true); return; }
+            if (!state.drawer || state.panel !== 'terminal') setDrawer(true, 'terminal');
+          });
+        } else {
+          runInTerminal(code);
+        }
       }
     });
 

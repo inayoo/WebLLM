@@ -1037,6 +1037,8 @@ describe('Gemini command automation', () => {
       expect(windows).toContain('your screenshots appear under your reply');
       expect(windows).toContain('keep `docs/NOTES.md`');
       expect(windows).toContain('## 6. Boundaries');
+      expect(windows).toContain('Safety net: LLM2Shell does not run a command that touches a critical part of the computer');
+      expect(windows).toContain('Never try to get around the hold.');
       const remote = build({ remote: true });
       expect(remote).toContain('a remote host that I connected over SSH');
       expect(remote).toContain('tagged `bash`');

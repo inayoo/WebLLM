@@ -50,6 +50,7 @@ const SessionStore = require('../src/bridge/sessionStore');
 const FolderWrites = require('../src/bridge/folderWrites');
 const LocalTools = require('../src/bridge/tools');
 const MediaStore = require('../src/bridge/mediaStore');
+const safetyNet = require('../src/bridge/safetyNet');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8765;
@@ -454,6 +455,19 @@ function createBridgeServer(options = {}) {
           if (!command.trim()) {
             send({ type: 'error', reqId, message: 'empty command' });
             return;
+          }
+          // Safety net: a command the AI would run on its own that touches a
+          // critical part of the computer is held for the user to run by hand.
+          if (msg.type !== 'run') {
+            const held = safetyNet.check(command);
+            if (held) {
+              send({
+                type: 'error', reqId, held: true, reason: held.reason, command,
+                message: 'WebLLM held this command instead of running it, because ' + held.reason + '. Nothing ran. ' +
+                  'Check it in the chat, and press Run on its code block to run it yourself.'
+              });
+              return;
+            }
           }
 
           let sessionId = msg.sessionId;

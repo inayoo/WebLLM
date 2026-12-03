@@ -142,6 +142,20 @@ It needs a bridge started with Agentic allowed (see step 2). It stays on until
 you switch back to **Chat**, change chats or reload, and it keeps working while
 the AI tab is in the background.
 
+Turning Agentic on shows what it does and what the AI can do with it, every
+time, until you tick **Don't show this again**.
+
+**Safety net.** A command the AI would run on its own is held instead of run
+when it touches a critical part of the computer: Windows system folders such
+as System32, machine-wide registry (HKLM), disks, partitions and boot
+settings, security settings (execution policy, Defender, firewall),
+administrator rights (`sudo`, RunAs), shutting down, changing installed
+programs, or deleting a whole drive or your home folder. WebLLM says which
+rule held it, in the panel and the app; nothing runs. Read the command, and
+press **Run** on its code block to run it yourself: its result then goes back
+to the AI as usual. Commands you run yourself are never held. The rules are in
+[`src/bridge/safetyNet.js`](src/bridge/safetyNet.js).
+
 > **Be careful.** Commands run with your permissions and can change or delete
 > files, install software or send data online. Text the AI reads on web pages
 > or in files can steer what it writes. Use Agentic mode in a chat you are
@@ -166,7 +180,8 @@ All features are described in [Desktop app](#desktop-app) below.
 ### Updating
 
 **Installed app: automatic.** WebLLM checks GitHub Releases when it starts,
-every hour, and when you come back to its window after a while. It downloads a
+every 30 minutes, when you come back to its window after 10 minutes, and when
+you click **Check for updates** under the bridge status. It downloads a
 new version in the background and shows **Update ready** above the bridge
 status (and on the setup screen while that is open). Click **Restart**, or it installs
 the next time you close WebLLM. After updating, it reloads the browser

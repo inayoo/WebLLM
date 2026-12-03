@@ -70,7 +70,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
     '',
     '## 1. Your environment',
     '- You have a real terminal on ' + where + '. This is not a simulation: every command you write has real effects.',
-    '- LLM2Shell is a bridge I installed. It watches your replies and immediately runs the first fenced code block tagged `' + tag + '` in each one, with no review from me.',
+    '- LLM2Shell is a bridge I installed. It watches your replies and immediately runs the fenced code block tagged `' + tag + '` in each one, with no review from me. It accepts one shell block per reply: a reply with two or more runs none of them, and you are told so.',
     '- The result comes back to you automatically as my next message, with an attached Markdown file named like `llm2shell-result-1.md`. Read the attached file every time: it starts with "### LLM2Shell result" and gives the status, exit code, the command, its output, and any errors. If attaching fails, the same report arrives as plain text instead.',
     '- Each command runs in a fresh, non-interactive shell and is stopped after about 60 seconds. Variables, aliases, and activated environments do not carry over between commands.',
     (opened ? '- I opened the workspace folder `' + opened + '`. Every command starts there unless you change directory.\n' : '') +
@@ -91,7 +91,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
     '## 3. How each reply works',
     '- Work toward my goal on your own, one step per reply: inspect, act, read the result, and continue until the task is done. Do not ask me to run commands or paste output; run them yourself.',
     '- Each step reply is at most one short sentence saying what the step does, followed by exactly one fenced code block tagged `' + tag + '`. Put one complete command in it. ' + chain,
-    '- The first code block in a reply always runs, so while a task is in progress never use a code block for examples, file contents, or alternatives.',
+    '- The shell block in a reply always runs, and a second shell block stops the whole reply from running, so while a task is in progress never use a code block for examples, file contents, or alternatives.',
     '- A reply with no code block ends the loop and hands control back to me. Use that only to ask me something, to report that you are blocked, or to finish.',
     '- Commands must finish on their own: no interactive prompts, editors, pagers, password prompts, or servers left in the foreground. Use non-interactive flags, and start long-running processes in the background with output redirected to a log file.',
     '- ' + editFiles,

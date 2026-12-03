@@ -52,6 +52,9 @@
     newWorkspace: store.get('llm2shell.workspace') || '', // folder new chats open in
     modelCaches: {},       // site -> last model list read from a tab of that site
     newSite: /^(chatgpt|claude)$/.test(store.get('llm2shell.newSite') || '') ? store.get('llm2shell.newSite') : 'gemini', // where New chat opens
+    newSitePicked: false,  // a new chat needs its AI chosen under Models first
+    needModel: false,      // Send was pressed before choosing one
+    sidebar: store.get('llm2shell.sidebar') !== 'closed',
     pendingNew: null,      // a new chat being set up
     pinned: true,
     composerFiles: [],
@@ -105,17 +108,27 @@
   var SITES = {
     gemini: {
       name: 'Gemini',
-      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c.7 5.1 4.4 8.8 9.5 9.5-5.1.7-8.8 4.4-9.5 9.5-.7-5.1-4.4-8.8-9.5-9.5 5.1-.7 8.8-4.4 9.5-9.5z"/></svg>'
+      icon: '<img src="icons/gemini.svg" alt="" draggable="false">',
+      host: 'gemini.google.com'
     },
     chatgpt: {
       name: 'ChatGPT',
-      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + OPENAI_PATH + '"/></svg>'
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + OPENAI_PATH + '"/></svg>',
+      host: 'chatgpt.com'
     },
     claude: {
       name: 'Claude',
-      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + CLAUDE_PATH + '"/></svg>'
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + CLAUDE_PATH + '"/></svg>',
+      host: 'claude.ai'
     }
   };
+  // While a chat works its icon moves: Gemini's star turns its colours and
+  // spins, Claude walks. ChatGPT keeps the spinner beside its title.
+  var WORKING_ICONS = {
+    gemini: '<img src="icons/gemini-working.svg" alt="" draggable="false">',
+    claude: '<img src="icons/claude-working.svg" alt="" draggable="false">'
+  };
+  function isWorking(tab) { return Boolean(tab && (tab.busy || tab.working)); }
   function siteOf(tab) { return tab && SITES[tab.site] ? tab.site : (tab ? 'gemini' : state.newSite); }
   // The name of the AI a chat talks to: the given tab, else the open chat,
   // else the one a new chat would open in.
@@ -123,9 +136,10 @@
     if (tab === undefined) tab = activeTab();
     return SITES[siteOf(tab)].name;
   }
-  function siteIcon(site) {
-    var span = el('span', 'site-icon ' + site);
-    span.innerHTML = SITES[site] ? SITES[site].icon : '';
+  function siteIcon(site, working) {
+    var moving = Boolean(working && WORKING_ICONS[site]);
+    var span = el('span', 'site-icon ' + site + (moving ? ' working' : ''));
+    span.innerHTML = moving ? WORKING_ICONS[site] : SITES[site] ? SITES[site].icon : '';
     span.title = SITES[site] ? SITES[site].name : '';
     return span;
   }
@@ -328,6 +342,7 @@
   function renderWorkspace() {
     var tab = activeTab();
     var dir = workspaceOf(tab);
+    if (!tab && !dir && currentMode() === 'agentic') dir = defaultFolder();
     var box = $('workspace');
     box.hidden = !dir;
     $('workspace-name').textContent = dir ? folderName(dir) : '';
@@ -336,7 +351,6 @@
     btn.disabled = !online() || Boolean(state.pendingNew);
     // Forgetting the folder applies to new chats only.
     $('btn-workspace-clear').hidden = Boolean(tab) || !state.newWorkspace;
-    $('btn-folder').disabled = !online() || Boolean(state.pendingNew);
   }
 
   // ------------------------------------------------------------ sessions
@@ -413,6 +427,7 @@
 
   // ---------------------------------------------------------------- render
   function renderAll() {
+    renderSidebarShown();
     renderSidebar();
     renderStatus();
     renderTop();
@@ -425,6 +440,9 @@
   // turning smoothly while Gemini works.
   var sidebarRows = new Map(); // key -> { item, title, spin, unread, agentic }
 
+  // The icon a chat card shows: its site, and whether it moves.
+  function iconKey(tab) { return siteOf(tab) + (isWorking(tab) && WORKING_ICONS[siteOf(tab)] ? ':working' : ''); }
+
   function renderSidebar() {
     var list = $('tab-list');
     sidebarRows.forEach(function (row, key) {
@@ -436,11 +454,11 @@
       var row = sidebarRows.get(key);
       if (!row) {
         row = { item: el('button', 'tab-item'), title: el('span', 'tab-title'), spin: el('span', 'tab-spin'),
-          unread: el('span', 'tab-dot unread'), agentic: el('span', 'tab-dot agentic'), warn: el('span', 'tab-warn', '!'), site: siteOf(tab) };
+          unread: el('span', 'tab-dot unread'), agentic: el('span', 'tab-dot agentic'), warn: el('span', 'tab-warn', '!'), site: iconKey(tab) };
         row.item.type = 'button';
         row.item.setAttribute('role', 'option');
         row.agentic.title = 'Agentic mode is on';
-        row.icon = siteIcon(row.site);
+        row.icon = siteIcon(siteOf(tab), isWorking(tab));
         row.item.appendChild(row.icon);
         row.item.appendChild(row.title);
         row.item.appendChild(row.spin);
@@ -462,14 +480,15 @@
       row.item.setAttribute('aria-selected', String(active));
       var title = tab.title || 'New chat';
       if (row.title.textContent !== title) row.title.textContent = title;
-      if (row.site !== siteOf(tab)) {
-        row.site = siteOf(tab);
-        var icon = siteIcon(row.site);
+      if (row.site !== iconKey(tab)) {
+        row.site = iconKey(tab);
+        var icon = siteIcon(siteOf(tab), isWorking(tab));
         row.item.replaceChild(icon, row.icon);
         row.icon = icon;
       }
       row.item.title = title + ' · ' + ai(tab) + ' in ' + (tab.browser || 'browser') + (index < 9 ? ' (Ctrl+' + (index + 1) + ')' : '');
-      row.spin.hidden = !tab.busy;
+      // An icon that moves already says the chat is working.
+      row.spin.hidden = !tab.busy || Boolean(WORKING_ICONS[siteOf(tab)]);
       row.unread.hidden = Boolean(tab.busy || !(s && s.unread));
       row.agentic.hidden = !tab.agentic;
       var trouble = s && s.problem;
@@ -533,9 +552,11 @@
   function renderTop() {
     var tab = activeTab();
     var title = $('top-title');
-    title.innerHTML = '';
-    if (tab) {
-      title.appendChild(siteIcon(siteOf(tab)));
+    var sig = tab ? [tab.key, iconKey(tab), tab.title, tab.browser, tab.url].join('|') : '';
+    if (title.dataset.sig === sig) sig = null;
+    else { title.dataset.sig = sig; title.innerHTML = ''; }
+    if (tab && sig !== null) {
+      title.appendChild(siteIcon(siteOf(tab), isWorking(tab)));
       title.appendChild(document.createTextNode(tab.title || 'New chat'));
       title.appendChild(el('span', 'sub', ai(tab) + (tab.browser ? ' · ' + tab.browser : '')));
       title.title = tab.url || '';
@@ -594,7 +615,6 @@
     var actions = $('welcome-actions');
     note.innerHTML = '';
     actions.innerHTML = '';
-    renderSitePicker(!s && online());
     if (!online()) {
       title.textContent = state.status.state === 'connecting' ? 'Connecting…' : 'WebLLM is offline';
       note.innerHTML = 'Turn the bridge on here or with the switch at the bottom left, or run <code>npm.cmd run start:agentic</code> in the project folder. A bridge turned on here stops when you close the app and starts again when you open it.';
@@ -627,34 +647,9 @@
       actions.appendChild(setup);
       return;
     }
-    if (!state.order.length) note.textContent = 'Your message opens a new ' + ai() + ' chat in the browser with the WebLLM extension.';
-  }
-
-  // New chat screen: open the chat in Gemini or ChatGPT.
-  function renderSitePicker(show) {
-    var picker = $('site-picker');
-    picker.hidden = !show;
-    if (!show) return;
-    picker.querySelectorAll('.site-opt').forEach(function (b) {
-      var site = b.dataset.site;
-      if (!b.firstChild) {
-        b.appendChild(siteIcon(site));
-        b.appendChild(el('span', '', SITES[site].name));
-      }
-      var on = site === state.newSite;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-checked', String(on));
-      b.disabled = Boolean(state.pendingNew);
-      b.title = 'New chats open in ' + SITES[site].name;
-    });
-  }
-
-  function setNewSite(site) {
-    if (!SITES[site] || state.pendingNew || site === state.newSite) return;
-    state.newSite = site;
-    state.newModel = null; // models differ per site
-    store.set('llm2shell.newSite', site);
-    renderAll();
+    if (!state.order.length) note.textContent = state.newSitePicked
+      ? 'Your message opens a new ' + ai() + ' chat in the browser with the WebLLM extension.'
+      : 'Choose an AI under Models, then your message opens a new chat in the browser with the WebLLM extension.';
   }
 
   function currentMode() {
@@ -677,7 +672,8 @@
     var mode = queueing ? (hasContent ? 'queue' : 'stop') : 'send';
     state.buttonMode = mode;
     send.disabled = mode === 'stop' ? !online() : (!canType || !hasContent);
-    send.classList.toggle('ready', mode === 'send' && !send.disabled);
+    // A new chat needs its AI first: Send stays gray until one is chosen.
+    send.classList.toggle('ready', mode === 'send' && !send.disabled && Boolean(tab || state.newSitePicked));
     send.classList.toggle('queue', mode === 'queue' && !send.disabled);
     send.classList.toggle('stop', mode === 'stop');
     send.title = mode === 'stop' ? 'Stop ' + ai() : mode === 'queue' ? 'Queue: sent with ' + ai() + '’s next step (Enter)' : 'Send (Enter)';
@@ -690,14 +686,19 @@
           ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11"/><path d="M4 12h11"/><path d="M4 17h7"/><path d="M17 14l3 3-3 3"/></svg>'
           : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>';
     }
-    input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step' : 'Ask ' + ai();
+    input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step'
+      : !tab && !state.newSitePicked ? 'Ask anything' : 'Ask ' + ai();
     renderQueued(tab);
     renderWorkspace();
     renderSandbox();
     renderTabCheck();
 
-    // Model picker
+    // Model picker. On the new chat screen it is Models: the AI, then its model.
     var modelBtn = $('btn-model');
+    var newIcon = modelBtn.querySelector('.site-icon');
+    if (newIcon) newIcon.remove();
+    modelBtn.classList.toggle('models', !tab);
+    if (!tab) { renderNewModels(modelBtn); return renderModes(); }
     var readOnly = modelReadOnly(tab);
     modelBtn.classList.toggle('readonly', readOnly);
     if (readOnly) {
@@ -721,6 +722,23 @@
     modelBtn.title = modelCache().length && unlocked.length <= 1
       ? 'Only Auto is available on this ' + ai() + ' plan' : 'Choose a model';
     renderModes();
+  }
+
+  function renderNewModels(btn) {
+    btn.classList.remove('readonly', 'locked');
+    btn.removeAttribute('aria-label');
+    btn.disabled = !online() || Boolean(state.pendingNew);
+    if (!state.newSitePicked) {
+      $('model-name').textContent = 'Models';
+      btn.title = 'Choose the AI for this chat';
+      return;
+    }
+    var site = state.newSite;
+    btn.insertBefore(siteIcon(site), $('model-name'));
+    var model = modelReadOnly(null, site) ? '' : state.newModel ? state.newModel.label
+      : pickLabel(modelCache().filter(function (m) { return m.selected; }));
+    $('model-name').textContent = SITES[site].name + (model ? ' · ' + model : '');
+    btn.title = modelReadOnly(null, site) ? modelHint(null) : 'Change the AI or its model';
   }
 
   function renderModes() {
@@ -1586,6 +1604,18 @@
     if (/^Auto-send (skipped|stopped)|did not accept/.test(msg.text)) noteTabTrouble(msg.key, msg.text);
   }
 
+  // The sidebar folds away with its own button; the same spot in the top
+  // bar brings it back.
+  function setSidebar(open) {
+    state.sidebar = open;
+    store.set('llm2shell.sidebar', open ? 'open' : 'closed');
+    renderSidebarShown();
+  }
+  function renderSidebarShown() {
+    $('app').classList.toggle('sidebar-closed', !state.sidebar);
+    $('btn-show-sidebar').hidden = state.sidebar;
+  }
+
   function setDrawer(open, panel) {
     if (panel) state.panel = panel;
     state.drawer = open;
@@ -2137,6 +2167,7 @@
     var menu = $('model-menu');
     if (!menu.hidden) { menu.hidden = true; return; }
     var tab = activeTab();
+    if (!tab) { fillNewModelsMenu(menu); return; }
     if (modelReadOnly(tab)) { toast(modelHint(tab)); return; }
     menu.innerHTML = '';
     menu.appendChild(el('div', 'menu-note', 'Reading ' + ai() + '’s models…'));
@@ -2164,8 +2195,72 @@
     }).join(' · ');
   }
 
-  function fillModelMenu(menu, models, current) {
+  function checkIcon() {
+    var check = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    check.setAttribute('viewBox', '0 0 24 24');
+    check.setAttribute('class', 'check');
+    check.innerHTML = '<path d="M5 12l5 5 9-10"/>';
+    return check;
+  }
+
+  // New chat: Models lists the AIs, then the chosen one's models where
+  // WebLLM can set them (Gemini). ChatGPT and Claude use their last pick.
+  function fillNewModelsMenu(menu) {
     menu.innerHTML = '';
+    menu.hidden = false;
+    menu.classList.add('models-menu');
+    var room = $('btn-model').getBoundingClientRect().top - 24;
+    menu.style.maxHeight = room > 120 ? room + 'px' : '';
+    menu.appendChild(el('div', 'menu-group', 'Models'));
+    Object.keys(SITES).forEach(function (site) {
+      var on = state.newSitePicked && site === state.newSite;
+      var item = el('button', 'menu-item site-item' + (on ? ' selected' : ''));
+      item.type = 'button';
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(on));
+      item.appendChild(siteIcon(site));
+      var text = el('span', 'm-text');
+      text.appendChild(el('span', 'm-label', SITES[site].name));
+      text.appendChild(el('span', 'm-detail', SITES[site].host));
+      item.appendChild(text);
+      item.appendChild(checkIcon());
+      item.onclick = function () { pickNewSite(site); };
+      menu.appendChild(item);
+    });
+    if (!state.newSitePicked) return;
+    var name = SITES[state.newSite].name;
+    if (modelReadOnly(null, state.newSite)) {
+      menu.appendChild(el('div', 'menu-note', 'New ' + name + ' chats use the model last picked in ' + name + '.'));
+      return;
+    }
+    var models = modelCache();
+    if (!models.length) {
+      menu.appendChild(el('div', 'menu-note', 'New ' + name + ' chats start on its default model. Open a ' + name + ' chat once to choose others here.'));
+      return;
+    }
+    menu.appendChild(el('div', 'menu-sep'));
+    menu.appendChild(el('div', 'menu-group', name + ' model'));
+    fillModelMenu(menu, models, state.newModel && state.newModel.label, true);
+  }
+
+  function pickNewSite(site) {
+    if (!SITES[site] || state.pendingNew) return;
+    if (site !== state.newSite) {
+      state.newSite = site;
+      state.newModel = null; // models differ per site
+      store.set('llm2shell.newSite', site);
+    }
+    state.newSitePicked = true;
+    state.needModel = false;
+    renderAll();
+    // Gemini's own models follow in the same menu; otherwise it is done.
+    if (!modelReadOnly(null, site) && modelCache().length) fillNewModelsMenu($('model-menu'));
+    else $('model-menu').hidden = true;
+    $('input').focus();
+  }
+
+  function fillModelMenu(menu, models, current, append) {
+    if (!append) { menu.innerHTML = ''; menu.classList.remove('models-menu'); }
     var available = models.filter(function (m) { return !m.locked; });
     var locked = models.length - available.length;
     // ChatGPT's paid plans send two groups: Model and Thinking effort. Each
@@ -2185,11 +2280,7 @@
       text.appendChild(el('span', 'm-label', m.label));
       if (m.detail) text.appendChild(el('span', 'm-detail', m.detail));
       item.appendChild(text);
-      var check = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      check.setAttribute('viewBox', '0 0 24 24');
-      check.setAttribute('class', 'check');
-      check.innerHTML = '<path d="M5 12l5 5 9-10"/>';
-      item.appendChild(check);
+      item.appendChild(checkIcon());
       item.onclick = function () { chooseModel(m); };
       menu.appendChild(item);
     });
@@ -2262,7 +2353,12 @@
     state.tabs.forEach(function (tab, key) {
       if (!p.key && tab.tabId === p.tabId && tab.connected !== false) p.key = key;
     });
-    if (p.key) selectSession(p.key);
+    if (p.key) {
+      // The next new chat asks for its AI again.
+      state.newSitePicked = false;
+      state.needModel = false;
+      selectSession(p.key);
+    }
   }
 
   // Retry while the new tab's page is still loading its composer.
@@ -2515,6 +2611,12 @@
     var text = input.value;
     if (state.sending || state.pendingNew || !online() || (!text.trim() && !state.composerFiles.length)) return;
     var tab = activeTab();
+    if (!tab && !state.newSitePicked) {
+      state.needModel = true;
+      renderComposer();
+      fillNewModelsMenu($('model-menu'));
+      return;
+    }
     var files = state.composerFiles.map(function (f) { return { file: f }; });
     if (tab && shouldQueue(tab)) {
       input.value = '';
@@ -3051,14 +3153,13 @@
     document.querySelectorAll('.mode').forEach(function (chip) { chip.onclick = function () { setMode(chip.dataset.mode); }; });
 
     $('btn-new').onclick = function () { selectSession(null); };
-    $('btn-folder').onclick = pickWorkspace;
-    document.querySelectorAll('.site-opt').forEach(function (b) { b.onclick = function () { setNewSite(b.dataset.site); }; });
     $('btn-workspace').onclick = pickWorkspace;
     $('btn-workspace-clear').onclick = function () { setDefaultFolder(''); };
     $('btn-terminal').onclick = function () { setDrawer(!(state.drawer && state.panel === 'terminal'), 'terminal'); };
     $('btn-media').onclick = function () { setDrawer(!(state.drawer && state.panel === 'media'), 'media'); };
     $('btn-toggle-terminal').onclick = function () { setDrawer(!state.drawer); };
-    $('btn-close-drawer').onclick = function () { setDrawer(false); };
+    $('btn-sidebar').onclick = function () { setSidebar(false); };
+    $('btn-show-sidebar').onclick = function () { setSidebar(true); };
     $('btn-open-tab').onclick = function () { tabRequest('focus'); };
     $('btn-github').onclick = function () { api.openExternal(GITHUB_URL); };
     $('btn-refresh').onclick = refreshMemory;

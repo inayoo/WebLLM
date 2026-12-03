@@ -171,7 +171,7 @@ Commands you run yourself are never held. The rules are in
 [`src/bridge/safetyNet.js`](src/bridge/safetyNet.js).
 
 **Sandbox.** On by default. While it is on, a command the AI runs on its own
-may write only inside its chat's folder (the workspace from **Open folder**,
+may write only inside its chat's folder (the workspace from the folder chip,
 or the default folder, `~\LLM2Shell\projects` unless you change it in
 Settings) and the temp folder. Reading is not limited. A command that writes
 elsewhere, installs packages for the whole computer (`npm -g`, `pip install`
@@ -191,7 +191,7 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
 > **Be careful.** Commands run with your permissions and can change or delete
 > files, install software or send data online. Text the AI reads on web pages
 > or in files can steer what it writes. Use Agentic mode in a chat you are
-> watching, ideally in a workspace folder (**Open folder** in the desktop app).
+> watching, ideally in a workspace folder (the folder chip in the desktop app).
 
 ### 6. The desktop app
 
@@ -223,8 +223,8 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
   the sidebar gets a **!**, and you get a notification when you are looking
   elsewhere.
 - **Stop** an answer, or **Queue** a message that goes in with the next step.
-- **Open folder** gives a chat its own workspace folder; its terminal and
-  Agentic commands run there.
+- The **folder chip** under the message box gives a chat its own workspace
+  folder; its terminal and Agentic commands run there.
 - **Terminal** and **Media** side panels show each chat's commands and the
   screenshots and files it produced.
 - **Models**: Gemini's model is picked in the app; for ChatGPT and Claude the
@@ -483,17 +483,21 @@ as soon as it runs.
   the popup of the LLM2Shell button in your browser's toolbar.
 
 - **Chats.** Each Gemini, ChatGPT or Claude tab (claude.ai) with the extension (in any browser you
-  loaded it in) is a chat in the sidebar, marked with its site's icon, with a
-  spinner while the AI answers, an amber
+  loaded it in) is a chat in the sidebar, marked with its site's icon. While
+  the AI answers, Gemini's star turns its colours and spins, Claude's mark
+  becomes a walking Claude, and ChatGPT shows a spinner. An amber
   dot in Agentic mode, and a blue dot for an unread reply. `Ctrl+1`…`Ctrl+9`
   switch chats. A Windows notification appears when a reply finishes in a chat
   you are not looking at.
-- **New chat.** **New chat** (`Ctrl+N`) shows an empty screen with a
-  **Gemini / ChatGPT / Claude** switch above the greeting (your last choice is
-  remembered). Your first message opens a tab on that site, switches it to the
-  model you picked, and, in **Agentic** mode, turns Agentic on, sends the agent
-  briefing, waits for the AI's "Ready.", and then sends your message. In **Chat** mode it
-  just sends the message.
+- **New chat.** **New chat** (`Ctrl+N`) shows an empty screen. Choose the AI
+  under **Models**, next to the send button: it lists Gemini, ChatGPT and
+  Claude, then, for Gemini, its models. Choosing is required for every new
+  chat: until you do, Send stays gray and pressing it opens the list. Your
+  first message opens a tab on that site, switches it to the model you picked,
+  and, in **Agentic** mode, turns Agentic on, sends the agent briefing, waits
+  for the AI's "Ready.", and then sends your message. In **Chat** mode it just
+  sends the message. In Agentic mode the folder the chat will work in shows
+  next to the mode switch.
 - **Messages.** Press Enter to send; Gemini's reply streams in as it is
   written. Add files with **+**, by dropping them on the window, or by pasting
   an image, which shows as a thumbnail (up to 10 files, 30 MB). The briefing
@@ -508,8 +512,8 @@ as soon as it runs.
   goes in front of the next result LLM2Shell sends back, so Gemini reads it
   with that step. If Gemini finishes without running anything else, the queued
   message is sent on its own once Gemini is idle.
-- **Open folder (workspace).** **Open folder** (`Ctrl+O`) in the sidebar, or the
-  folder chip next to the mode chips, picks a folder as the chat's workspace.
+- **Workspace folder.** The folder chip next to the mode chips (or `Ctrl+O`)
+  picks a folder as the chat's workspace.
   The chat gets its own terminal session that starts in that folder, so the
   terminal, Run buttons, and Agentic commands all run there, and other chats
   keep their own folder. The Agentic briefing names the folder and tells Gemini
@@ -570,7 +574,10 @@ as soon as it runs.
   extension in every connected browser and refreshes its Gemini, ChatGPT and Claude tabs, for
   after you update LLM2Shell. Agentic mode turns off in those tabs.
 - **Terminal.** The terminal is a side panel you can hide (`Ctrl+``, the
-  sidebar's **Terminal**, or the panel button at the top right). Each chat has
+  sidebar's **Terminal**, or the panel button at the top right).
+- **Hide the sidebar.** The panel button next to the GitHub icon folds the
+  sidebar away; the same button at the top left brings it back. The choice is
+  remembered, and so are the window's size, place and maximized state. Each chat has
   its own, with every command its tab runs as it streams, labelled by who
   started it. Type a command to run it in that chat's shell, or press **Run**
   on a shell code block in a reply.
@@ -587,7 +594,8 @@ The panel's **Prompt** button inserts rules for the active mode. Manual mode
 asks for one shell-tagged block per step. Read-only Auto-run asks for one
 allowlisted command in one Bash block. Agentic mode briefs Gemini as an
 autonomous local agent: it names your OS and shell (or the SSH host), explains
-that the first block in each reply runs at once and the Markdown result comes
+that the shell block in each reply runs at once (a reply with more than one
+runs none of them, and the AI is told why) and the Markdown result comes
 back automatically, lists the `llm2shell` tools, and sets the working rules and
 the steps that need your go-ahead. Folder writes asks for one JSON object
 in one JSON block. Each prompt uses plain text for clarification and final results.

@@ -37,6 +37,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0; height: 100vh; position: relative; }
 .app.drawer-open { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--drawer-w); }
+.app.sidebar-closed { grid-template-columns: 0 minmax(0, 1fr) 0; }
+.app.sidebar-closed.drawer-open { grid-template-columns: 0 minmax(0, 1fr) var(--drawer-w); }
+.app.sidebar-closed .sidebar { visibility: hidden; overflow: hidden; padding: 0; }
 .titlebar { position: absolute; inset: 0 0 auto 0; height: 40px; -webkit-app-region: drag; z-index: 0; }
 
 .icon-btn { width: 36px; height: 36px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--text-2); }
@@ -105,6 +108,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .brand-btn svg { width: 18px; height: 18px; }
 .brand-btn svg .fill { fill: currentColor; stroke: none; }
 .brand-btn:hover:not(:disabled) { color: var(--text); }
+.brand .side-btn { margin-left: 0; }
+#btn-show-sidebar { width: 32px; height: 32px; margin-left: -8px; -webkit-app-region: no-drag; color: var(--muted); }
+#btn-show-sidebar[hidden] { display: none; }
+#btn-show-sidebar:hover { color: var(--text); }
+#btn-show-sidebar svg { width: 18px; height: 18px; }
 .top-title .sub { color: var(--muted); font-size: 13px; margin-left: 10px; }
 .top-actions { display: flex; gap: 4px; -webkit-app-region: no-drag; }
 
@@ -252,7 +260,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .site-opt:disabled { opacity: 0.5; }
 /* Site marks: simple glyphs that tell Gemini and ChatGPT chats apart. */
 .site-icon { width: 18px; height: 18px; flex: none; display: inline-block; }
-.site-icon svg { width: 100%; height: 100%; display: block; }
+.site-icon svg, .site-icon img { width: 100%; height: 100%; display: block; }
+/* Gemini's star spins while it works, easing in and out between turns. */
+.site-icon.gemini.working img { animation: star-turn 2.4s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+@keyframes star-turn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+/* The Models button on the new chat screen is plain text. */
+.model-btn.models { gap: 6px; }
+.model-btn.models .site-icon { width: 16px; height: 16px; }
+.menu-sep { height: 1px; margin: 6px 0; background: var(--border); }
+.menu-item.site-item .site-icon { width: 18px; height: 18px; }
 .site-icon.gemini path { fill: url(#site-gemini-gradient); stroke: none; }
 .site-icon.chatgpt path { fill: #e3e3e3; stroke: none; }
 .site-icon.claude path { fill: #d97757; stroke: none; }
@@ -382,6 +398,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .drawer-tools .small:hover { background: var(--surface-2); color: var(--text); }
 .drawer-body { flex: 1; min-height: 0; display: flex; }
 .term-views, .media-views { flex: 1; min-width: 0; overflow: auto; user-select: text; }
+.term-views { background: #24282e; margin: 0 12px; border-radius: 12px; }
 .term-views[hidden], .media-views[hidden], .term-view[hidden], .media-view[hidden] { display: none; }
 .term-view { padding: 4px 0 16px; font: 12.5px/1.55 var(--mono); }
 .term-empty { color: var(--muted); padding: 18px; font: 13.5px/1.5 var(--font); }
@@ -524,7 +541,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .sandbox-btn.on .lock-shut { display: block; }
 .sandbox-btn:hover { color: var(--text-2); background: var(--surface-2); }
 /* On: a dim yellow, like a lamp turned low. */
-.sandbox-btn.on { color: #d9bf6a; background: rgba(217, 191, 106, 0.08); box-shadow: inset 0 0 0 1px rgba(217, 191, 106, 0.3); }
+.sandbox-btn.on { color: #d9bf6a; background: rgba(217, 191, 106, 0.08); }
 .sandbox-btn.on:hover { color: #e6cd7a; background: rgba(217, 191, 106, 0.13); }
 .sandbox-btn.on .lock-shut { animation: lock-in 320ms cubic-bezier(0.3, 0.7, 0.2, 1); }
 @keyframes lock-in { 0% { transform: translateY(-2px) scale(0.9); } 60% { transform: translateY(1px); } }

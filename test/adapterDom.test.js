@@ -966,6 +966,23 @@ describe('Gemini command automation', () => {
       expect(runRequests('awt:run.any').at(-1).command).toBe('Get-ChildItem | Select-Object Name');
     });
 
+    it('runs none of a reply with more than one shell block, and tells the AI', () => {
+      allowAny();
+      pressed(anyToggle);
+      addResponse(['mkdir build', ['Get-ChildItem', 'powershell']]);
+      advanceAutoRun();
+      expect(runRequests('awt:run.any')).toEqual([]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('your reply had 2 shell blocks, and WebLLM runs only one shell block per reply');
+      expect(sent[0]).toContain('None of them ran');
+      expect(doc.querySelector('.awt-out').textContent).toContain('only one is accepted');
+
+      // The next reply with a single block runs as usual.
+      addResponse(['mkdir build']);
+      advanceAutoRun();
+      expect(runRequests('awt:run.any').at(-1).command).toBe('mkdir build');
+    });
+
     it('switches cleanly between read-only Auto-run and Agentic mode', () => {
       allowAny();
       pressed(runToggle);

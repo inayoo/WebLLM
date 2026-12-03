@@ -18,8 +18,9 @@ const fs = require('fs');
 const cp = require('child_process');
 const os = require('os');
 const net = require('net');
-const { app, BrowserWindow, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
+const windowState = require('./windowState');
 
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 const APP_ID = 'com.webllm.app';
@@ -56,11 +57,18 @@ function toRenderer(channel, payload) {
 }
 
 function createWindow() {
+  // The window opens at the size and place it had when it last closed.
+  const stateFile = path.join(app.getPath('userData'), 'window-state.json');
+  let areas = [];
+  try { areas = screen.getAllDisplays().map((d) => d.workArea); } catch (_) {}
+  const bounds = windowState.restore(windowState.read(stateFile), areas);
   win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 980,
-    minHeight: 620,
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    minWidth: windowState.MIN.width,
+    minHeight: windowState.MIN.height,
     title: 'WebLLM',
     backgroundColor: '#131314',
     icon: fs.existsSync(ICON) ? nativeImage.createFromPath(ICON) : undefined,
@@ -75,7 +83,11 @@ function createWindow() {
       spellcheck: true
     }
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    if (bounds.maximized) win.maximize();
+    win.show();
+  });
+  windowState.track(win, stateFile);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   // Links from Gemini's replies open in the default browser, never in-app.

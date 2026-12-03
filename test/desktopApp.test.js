@@ -97,6 +97,13 @@ function boot(options = {}) {
   return app;
 }
 
+// New chats need their AI chosen under Models first.
+function pickSite(app, site) {
+  app.$('#btn-model').click();
+  const item = app.$$('#model-menu .site-item').find((b) => b.querySelector('.m-label').textContent.toLowerCase() === site);
+  item.click();
+}
+
 function online(app, tabs = TABS, allowAnyCommand = true) {
   app.status({ state: 'online', hello: { allowAnyCommand, tabs, mediaDir: 'C:\\Temp\\LLM2Shell\\media' } });
 }
@@ -312,7 +319,10 @@ describe('desktop app renderer', () => {
     const items = app.$$('.tab-item');
     expect(items.map((i) => i.querySelector('.tab-title').textContent)).toEqual(['Fix login', 'Trip ideas']);
     expect(items[0].classList.contains('active')).toBe(true);
-    expect(items[1].querySelector('.tab-spin:not([hidden])')).not.toBeNull();
+    // A working Gemini chat's star moves instead of a spinner.
+    expect(items[1].querySelector('.site-icon.gemini.working img').getAttribute('src')).toBe('icons/gemini-working.svg');
+    expect(items[1].querySelector('.tab-spin').hidden).toBe(true);
+    expect(items[0].querySelector('.site-icon.gemini:not(.working) img').getAttribute('src')).toBe('icons/gemini.svg');
     expect(items[1].querySelector('.tab-dot.agentic:not([hidden])')).not.toBeNull();
     expect(app.$('#top-title').textContent).toContain('Fix login');
     expect(app.$('#model-name').textContent).toBe('Hydrogen');
@@ -374,7 +384,7 @@ describe('desktop app renderer', () => {
     const reply = app.visible('.chat-view').querySelector('.msg-model');
     const avatar = reply.querySelector('.avatar');
     const row = app.$$('.tab-item')[1];
-    const spinner = row.querySelector('.tab-spin');
+    const spinner = row.querySelector('.site-icon.working');
     for (const text of ['Writing', 'Writing the', 'Writing the command']) {
       app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [{ id: 'm0', role: 'model', markdown: text, done: false }] });
       app.event({ type: 'tabs', tabs: TABS });
@@ -384,8 +394,7 @@ describe('desktop app renderer', () => {
     expect(after.querySelector('.avatar')).toBe(avatar);
     await app.until(() => after.querySelector('.md').textContent === 'Writing the command');
     expect(app.$$('.tab-item')[1]).toBe(row);
-    expect(row.querySelector('.tab-spin')).toBe(spinner);
-    expect(spinner.hidden).toBe(false);
+    expect(row.querySelector('.site-icon.working')).toBe(spinner);
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm0', role: 'model', markdown: 'Done', done: true }] });
     expect(reply.classList.contains('streaming')).toBe(false);
   });
@@ -793,6 +802,16 @@ describe('desktop app renderer', () => {
     app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 50 } : { ok: true }));
     const input = app.$('#input');
     input.value = 'Build a todo app';
+    // Sending before choosing an AI opens Models and sends nothing.
+    expect(app.$('#model-name').textContent).toBe('Models');
+    expect(app.$('#btn-send').classList.contains('ready')).toBe(false);
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    expect(app.$('#model-menu').hidden).toBe(false);
+    expect(app.$('#input').value).toBe('Build a todo app');
+    expect(app.requests.some((r) => r.type === 'browser.request')).toBe(false);
+    pickSite(app, 'gemini');
+    expect(app.$('#model-name').textContent).toBe('Gemini');
+    expect(app.$('#btn-send').classList.contains('ready')).toBe(true);
     app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
     await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
     expect(app.$('#input').disabled).toBe(true);
@@ -810,6 +829,9 @@ describe('desktop app renderer', () => {
     await app.until(() => app.actions('send').length === 1, 4000);
     expect(app.actions('send')[0]).toMatchObject({ key: '1:50', payload: { text: 'Build a todo app' } });
     expect(app.$('.tab-item.active .tab-title').textContent).toBe('New chat');
+    // The next new chat asks for its AI again.
+    app.$('#btn-new').click();
+    expect(app.$('#model-name').textContent).toBe('Models');
   });
 
   it('shows pasted images as thumbnails in the message box', () => {
@@ -840,8 +862,22 @@ describe('desktop app renderer', () => {
     app.$('#btn-media').click();
     expect(app.$('#app').classList.contains('drawer-open')).toBe(true);
     expect(app.$('#media-views').hidden).toBe(false);
-    app.$('#btn-close-drawer').click();
+    expect(app.$('#btn-close-drawer')).toBeNull(); // the top bar's panel button hides it
+    app.$('#btn-toggle-terminal').click();
     expect(app.$('#app').classList.contains('drawer-open')).toBe(false);
+  });
+
+  it('folds the sidebar away and back, remembering the choice', () => {
+    const app = boot();
+    online(app);
+    expect(app.$('#btn-show-sidebar').hidden).toBe(true);
+    app.$('#btn-sidebar').click();
+    expect(app.$('#app').classList.contains('sidebar-closed')).toBe(true);
+    expect(app.$('#btn-show-sidebar').hidden).toBe(false);
+    expect(app.win.localStorage.getItem('llm2shell.sidebar')).toBe('closed');
+    app.$('#btn-show-sidebar').click();
+    expect(app.$('#app').classList.contains('sidebar-closed')).toBe(false);
+    expect(app.$('#btn-folder')).toBeNull(); // the folder chip opens folders
   });
 
   it('shows the chat’s runs in its terminal and Gemini’s files under the reply', () => {
@@ -1043,7 +1079,7 @@ describe('desktop app renderer', () => {
       { id: 'u0', role: 'user', markdown: BRIEFING, files: [], done: true },
       { id: 'm1', role: 'model', markdown: 'Ready.', files: [], done: true }
     ] });
-    app.$('#btn-folder').click();
+    app.key('o');
     await answerCreate(app, 'C:\\code\\shop');
     await app.until(() => app.actions('session').length === 1);
     expect(app.actions('session')[0]).toMatchObject({ key: '1:10', payload: {
@@ -1076,7 +1112,7 @@ describe('desktop app renderer', () => {
   it('reports a folder the bridge refuses and keeps the chat as it was', async () => {
     const app = boot({ folder: 'C:\\gone' });
     online(app);
-    app.$('#btn-folder').click();
+    app.key('o');
     await app.until(() => app.sent.some((m) => m.type === 'session.create'));
     const create = app.sent.find((m) => m.type === 'session.create');
     app.event({ type: 'error', reqId: create.reqId, message: 'That folder does not exist: C:\\gone' });
@@ -1088,13 +1124,16 @@ describe('desktop app renderer', () => {
   it('remembers a folder for new chats and opens it before the briefing', async () => {
     const app = boot({ consent: true, folder: 'C:\\code\\game' });
     online(app, []);
-    app.$('#btn-folder').click();
-    await app.until(() => !app.$('#workspace').hidden);
-    expect(app.$('#workspace-name').textContent).toBe('game');
+    // In Agentic mode a new chat shows the default folder.
+    expect(app.$('#workspace').hidden).toBe(false);
+    expect(app.$('#workspace-name').textContent).toBe('projects');
+    app.key('o');
+    await app.until(() => app.$('#workspace-name').textContent === 'game');
     expect(app.win.localStorage.getItem('llm2shell.workspace')).toBe('C:\\code\\game');
     expect(app.sent.some((m) => m.type === 'session.create')).toBe(false);
 
     app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 60 } : { ok: true }));
+    pickSite(app, 'gemini');
     app.$('#input').value = 'Make a game';
     app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
     await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
@@ -1108,7 +1147,7 @@ describe('desktop app renderer', () => {
     // Forgetting it affects new chats only.
     app.$('#btn-new').click();
     app.$('#btn-workspace-clear').click();
-    expect(app.$('#workspace').hidden).toBe(true);
+    expect(app.$('#workspace-name').textContent).toBe('projects');
     expect(app.win.localStorage.getItem('llm2shell.workspace')).toBe('');
   });
 
@@ -1124,8 +1163,8 @@ describe('desktop app renderer', () => {
     expect(app.$('#top-title .site-icon.chatgpt')).not.toBeNull();
     expect(app.$('#top-title .sub').textContent).toBe('ChatGPT · Opera GX');
     expect(app.$$('.tab-item')[1].title).toContain('ChatGPT in Opera GX');
-    // The site picker belongs to the New chat screen only.
-    expect(app.$('#site-picker').hidden).toBe(true);
+    // The AI is chosen under Models in the chat bar; the old picker is gone.
+    expect(app.$('#site-picker')).toBeNull();
   });
 
   it('gives ChatGPT replies the OpenAI mark and Gemini replies the star', () => {
@@ -1145,7 +1184,11 @@ describe('desktop app renderer', () => {
     const app = boot({ consent: true });
     const claude = { ...TABS[0], key: '1:14', tabId: 14, title: 'Fix the build', site: 'claude', model: 'Opus 5.5 · Medium' };
     online(app, [claude]);
-    expect(app.$$('.site-opt').map((b) => b.dataset.site)).toEqual(['gemini', 'chatgpt', 'claude']);
+    app.$('#btn-new').click();
+    app.$('#btn-model').click();
+    expect(app.$$('#model-menu .site-item .m-label').map((b) => b.textContent)).toEqual(['Gemini', 'ChatGPT', 'Claude']);
+    expect(app.$$('#model-menu .site-item .m-detail').map((b) => b.textContent)).toEqual(['gemini.google.com', 'chatgpt.com', 'claude.ai']);
+    app.$('#btn-model').click();
     app.$$('.tab-item')[0].click();
     expect(app.$('#top-title .sub').textContent).toBe('Claude · Opera GX');
     expect(app.$('#input').placeholder).toBe('Ask Claude');
@@ -1156,12 +1199,19 @@ describe('desktop app renderer', () => {
     const avatar = app.visible('.chat-view').querySelector('.msg-model .avatar');
     expect(avatar.classList.contains('claude')).toBe(true);
     expect(avatar.querySelector('svg path')).not.toBeNull();
+    // While Claude works its card shows the walking Claude; idle, its mark.
+    app.event({ type: 'tabs', tabs: [{ ...claude, busy: true }] });
+    expect(app.$('.tab-item .site-icon.claude.working img').getAttribute('src')).toBe('icons/claude-working.svg');
+    expect(app.$('#top-title .site-icon.claude.working')).not.toBeNull();
+    app.event({ type: 'tabs', tabs: [{ ...claude, busy: false }] });
+    expect(app.$('.tab-item .site-icon.claude:not(.working) svg path')).not.toBeNull();
 
     app.$('#btn-new').click();
-    app.$('.site-opt[data-site="claude"]').click();
-    expect(app.$('.site-opt.on').dataset.site).toBe('claude');
+    pickSite(app, 'claude');
+    expect(app.$('#model-menu').hidden).toBe(true);
     expect(app.win.localStorage.getItem('llm2shell.newSite')).toBe('claude');
-    expect(app.$('#model-name').textContent).toBe('Opus 5.5 · Medium');
+    expect(app.$('#model-name').textContent).toBe('Claude');
+    expect(app.$('#btn-model .site-icon.claude')).not.toBeNull();
     app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 71 } : { ok: true }));
     app.$('#input').value = 'Hello';
     app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
@@ -1172,10 +1222,9 @@ describe('desktop app renderer', () => {
   it('opens a new chat in ChatGPT when picked, and remembers the choice', async () => {
     const app = boot({ consent: true });
     online(app, []);
-    expect(app.$('#site-picker').hidden).toBe(false);
-    expect(app.$('.site-opt.on').dataset.site).toBe('gemini');
-    app.$('.site-opt[data-site="chatgpt"]').click();
-    expect(app.$('.site-opt.on').dataset.site).toBe('chatgpt');
+    expect(app.$('#input').placeholder).toBe('Ask anything');
+    pickSite(app, 'chatgpt');
+    expect(app.$('#model-name').textContent).toBe('ChatGPT');
     expect(app.$('#input').placeholder).toBe('Ask ChatGPT');
     expect(app.win.localStorage.getItem('llm2shell.newSite')).toBe('chatgpt');
 
@@ -1217,9 +1266,11 @@ describe('desktop app renderer', () => {
     const app = boot();
     online(app, [{ ...TABS[0], key: '1:12', tabId: 12, site: 'chatgpt', model: 'GPT-6.2 · Medium' }]);
     app.$('#btn-new').click();
-    app.$('.site-opt[data-site="chatgpt"]').click();
-    expect(app.$('#model-name').textContent).toBe('GPT-6.2 · Medium');
+    pickSite(app, 'chatgpt');
+    expect(app.$('#model-name').textContent).toBe('ChatGPT');
     expect(app.$('#btn-model').title).toContain('model last picked in ChatGPT');
+    app.$('#btn-model').click();
+    expect(app.$('#model-menu .menu-note').textContent).toContain('model last picked in ChatGPT');
   });
   it('drops chats whose tab closed', () => {
     const app = boot();

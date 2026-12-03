@@ -921,12 +921,18 @@
   function autoOutputFor(rec, limits) {
     limits = limits || { stdout: 10000, stderr: 4000 };
     var status;
-    if (rec.sandbox) status = 'not allowed (sandbox)';
+    if (rec.multiple) status = 'not executed (more than one shell block)';
+    else if (rec.sandbox) status = 'not allowed (sandbox)';
     else if (rec.invalid) status = 'not executed (malformed syntax)';
     else if (rec.timedOut) status = 'timed out';
     else status = rec.exitCode === 0 ? 'success' : 'failed';
 
     var lines = ['### LLM2Shell result', ''];
+    if (rec.multiple) {
+      lines.push(multipleNote(rec), '', '**Status:** ' + status, '',
+        'Put the whole step in one shell block (join commands with `;` or `&&`), wait for its result, then send the next step.');
+      return lines.join('\n');
+    }
     if (rec.sandbox) lines.push(sandboxNote(rec), '');
     lines.push('**Status:** ' + status + (rec.exitCode != null && !rec.invalid ? ' · **Exit code:** ' + rec.exitCode : ''));
     if (rec.command) lines.push('', '**Command**', mdFence(redact(rec.command)));
@@ -1161,6 +1167,9 @@
   }
 
   function resultSummary(rec, attached, failed) {
+    if (rec.multiple) {
+      return multipleNote(rec) + ' Send the step again as a single shell block. Details are in ' + attached[0] + '.';
+    }
     if (rec.sandbox) {
       return sandboxNote(rec) + ' Details are in ' + attached[0] + '. Work inside that folder, or ask me to turn off the sandbox.';
     }
@@ -1482,6 +1491,24 @@
     var response = latestGeminiResponse();
     if (!response || autoRun.seen.has(response)) return;
 
+    // Agentic runs one shell block per reply. A reply with more runs none of
+    // them, and the AI is told why, once the reply has settled.
+    if (autoRun.unrestricted) {
+      var count = runnableBlockCount(response);
+      if (count > 1) {
+        var sig = count + ':' + (response.textContent || '').length;
+        var seen = autoRun.candidate;
+        if (!seen || seen.response !== response || seen.command !== sig || seen.lang !== 'multiple') {
+          autoRun.candidate = { response: response, command: sig, lang: 'multiple' };
+          return;
+        }
+        autoRun.seen.add(response);
+        autoRun.candidate = null;
+        refuseMultipleBlocks(count);
+        return;
+      }
+    }
+
     var block = firstAutomationBlock(response, autoRun);
     if (!block) return;
     var pre = block.pre;
@@ -1539,6 +1566,30 @@
       }
     }
     return null;
+  }
+
+  function runnableBlockCount(response) {
+    var count = 0;
+    response.querySelectorAll('pre').forEach(function (pre) {
+      if (AUTO_RUN_ANY_LANGS.indexOf(normLang(detectLang(pre, pre.querySelector('code')))) !== -1) count++;
+    });
+    return count;
+  }
+
+  function multipleNote(rec) {
+    return 'Not executed: your reply had ' + rec.multiple + ' shell blocks, and WebLLM runs only one shell block per reply. ' +
+      'None of them ran. This may have been unintentional, or you may have lost track of the WebLLM instructions.';
+  }
+
+  function refuseMultipleBlocks(count) {
+    var text = 'Agentic mode did not run this reply: it has ' + count + ' shell blocks and only one is accepted. ' + ai() + ' was told.';
+    appendOut('[LLM2Shell] ' + text + '\n', 'stderr');
+    quietRuntime({ type: 'awt:notice', level: 'info', text: text });
+    var autoSend = state.autoSend;
+    if (!autoSend || autoSend.pending) return;
+    var rec = { reqId: 'multiple_' + Date.now(), multiple: count, exitCode: null, stdout: '', stderr: '' };
+    autoSend.pending = { reqId: rec.reqId };
+    sendResultAutomatically(rec);
   }
 
   function prepareAutomaticCommand(autoRun, response, pre, command, lang, fileRequest) {

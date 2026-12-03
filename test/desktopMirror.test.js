@@ -439,6 +439,31 @@ describe('desktop mirror in the Gemini tab', () => {
     await expect(page.request('selfDestruct')).resolves.toMatchObject({ ok: false });
   });
 
+  it('reports problems the page shows, but not errors the AI talks about', () => {
+    const lastState = (page) => page.calls.filter((c) => c.type === 'awt:tab.state').at(-1).state;
+    const fine = setup({ page: PAGE.replace('<h2>Cause</h2>', '<h2>Cause</h2><p>Something went wrong in the build.</p>') });
+    expect(lastState(fine).problem).toBe('');
+    expect(lastState(fine).beat).toBeGreaterThan(0);
+
+    const broken = setup({ page: PAGE + '<div role="alert">Something went wrong. Please try again later.</div>' });
+    expect(lastState(broken).problem).toBe('Gemini shows: "Something went wrong. Please try again later."');
+  });
+
+  it('reports a page with no message box after a few seconds', () => {
+    vi.useFakeTimers();
+    try {
+      const page = setup();
+      page.composer.remove();
+      page.tick();
+      vi.advanceTimersByTime(9000);
+      page.tick();
+      const state = page.calls.filter((c) => c.type === 'awt:tab.state').at(-1).state;
+      expect(state.problem).toMatch(/message box is not on the page/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe('Agentic mode saved per chat', () => {
     const KEY = 'https://gemini.google.com/app/chat42';
     const agentic = (page) => page.calls.filter((c) => c.type === 'awt:tab.state').at(-1).state.agentic;

@@ -653,6 +653,49 @@ describe('desktop app renderer', () => {
     expect(other.$('#toasts').textContent).toContain('another kind of computer');
   });
 
+  it('asks to check the browser tab when the page shows a problem', async () => {
+    const app = boot();
+    online(app);
+    const bar = () => app.$('#tab-check');
+    expect(bar().hidden).toBe(true);
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], problem: 'Gemini shows: "Something went wrong. Try again later."' }, TABS[1]] });
+    expect(bar().hidden).toBe(false);
+    expect(bar().textContent).toContain('Check the browser tab');
+    expect(bar().textContent).toContain('Something went wrong');
+    // The chat's card in the sidebar is marked too.
+    expect(app.$$('.tab-item')[0].querySelector('.tab-warn').hidden).toBe(false);
+    // Open the tab brings it to the front.
+    [...bar().querySelectorAll('button')].find((b) => b.textContent === 'Open the tab').click();
+    await app.flush();
+    expect(app.actions('focus')[0]).toMatchObject({ key: '1:10' });
+    // Hidden until the problem changes; gone when the page is fine again.
+    bar().querySelector('.tab-check-close').click();
+    expect(bar().hidden).toBe(true);
+    app.event({ type: 'tabs', tabs: TABS });
+    expect(app.$$('.tab-item')[0].querySelector('.tab-warn').hidden).toBe(true);
+  });
+
+  it('asks to check the tab when it stops checking in while working, or does not answer the app', async () => {
+    const app = boot();
+    online(app);
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], busy: true, hidden: true, beat: Date.now() - 60000 }, TABS[1]] });
+    expect(app.$('#tab-check').textContent).toMatch(/has stopped checking in while it works\. Its tab is in the background/);
+    // Not while it is idle: a quiet background tab with nothing to do is fine.
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], busy: false, hidden: true, beat: Date.now() - 60000 }, TABS[1]] });
+    expect(app.$('#tab-check').hidden).toBe(true);
+
+    app.setAnswer(() => ({ ok: false, message: 'The browser did not answer in time.' }));
+    app.$('#input').value = 'Hello';
+    app.$('#input').dispatchEvent(new app.win.Event('input'));
+    app.$('#btn-send').click();
+    await app.flush();
+    expect(app.$('#tab-check').textContent).toContain('tab did not answer the app');
+
+    // A result that could not go back to the AI.
+    app.event({ type: 'notice', key: '1:10', level: 'warn', text: 'Auto-send skipped because the Gemini composer is unavailable. The result is in this panel.' });
+    expect(app.$('#tab-check').textContent).toContain('Auto-send skipped');
+  });
+
   it('shows the sandbox and Refresh memory only in Agentic mode', () => {
     const app = boot();
     online(app, [{ ...TABS[0], agentic: false }]);

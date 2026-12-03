@@ -642,3 +642,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .path-link { color: #a8c7fa; text-decoration: underline; text-decoration-color: rgba(168, 199, 250, 0.4); text-underline-offset: 3px; cursor: pointer; border-radius: 4px; overflow-wrap: anywhere; }
 .path-link:hover { color: #c2d7fb; text-decoration-color: currentColor; background: rgba(168, 199, 250, 0.08); }
 .path-link code { color: inherit; }
+
+/* ----------------------------------------------------------- tab check */
+/* Trouble in the browser tab: a calm amber bar above the message box. */
+.tab-check { display: flex; align-items: center; gap: 12px; margin: 0 4px 10px; padding: 10px 10px 10px 14px; border-radius: 16px;
+  background: rgba(253, 214, 99, 0.07); border: 1px solid rgba(253, 214, 99, 0.28); animation: mode-opt-in 240ms cubic-bezier(0.3, 0.7, 0.2, 1); }
+.tab-check[hidden] { display: none; }
+.tab-check-icon svg { width: 20px; height: 20px; color: var(--amber); stroke-width: 1.9; }
+.tab-check-text { flex: 1; min-width: 0; }
+.tab-check-title { font-size: 14px; color: var(--text); font-weight: 500; }
+.tab-check-detail { font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.tab-check .btn.small { flex: none; }
+.tab-check-close { width: 28px; height: 28px; flex: none; }
+.tab-check-close svg { width: 15px; height: 15px; }
+.tab-warn { width: 16px; height: 16px; flex: none; border-radius: 50%; background: rgba(253, 214, 99, 0.16); color: var(--amber); font: 700 11px/16px var(--font); text-align: center; }
+.tab-warn[hidden] { display: none; }

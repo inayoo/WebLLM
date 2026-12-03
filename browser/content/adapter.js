@@ -2861,8 +2861,35 @@
       allowAnyCommand: state.allowAnyCommand,
       sessionId: state.sessionId,
       workspace: currentWorkspace(),
-      sessions: state.sessions.map(function (s) { return { id: s.id, name: s.name || s.id, type: s.type, cwd: s.cwd || '' }; })
+      sessions: state.sessions.map(function (s) { return { id: s.id, name: s.name || s.id, type: s.type, cwd: s.cwd || '' }; }),
+      // Something on the page the user should look at (an error, signed
+      // out, no message box), and whether the tab is in the background.
+      problem: pageProblem(),
+      hidden: Boolean(document.hidden)
     };
+  }
+
+  // Errors the sites show: in alerts, toasts and error banners. Text inside
+  // replies is never read here (the AI may be talking about an error).
+  var PROBLEM_TEXT = /something went wrong|an error occurred|error (occurred|generating)|network error|connection (was )?(lost|interrupted)|unable to (load|connect|reach)|failed to (load|send|generate|fetch)|try again later|too many (requests|messages)|rate limit|usage limit|you(’|')ve (hit|reached)|reached (your|the) (\w+ )?limit|at capacity|temporarily unavailable|session (has )?expired|(log|sign) ?in again|verify you are (a )?human|are you a robot|you('|’)re offline|no internet/i;
+  var PROBLEM_PLACES = '[role="alert"], [role="alertdialog"], [aria-live="assertive"], [data-testid*="error"], [class*="error-message"], [class*="errorMessage"], [class*="snackbar"], [class*="toast"]';
+  function pageProblem() {
+    if (!findInput()) {
+      if (!mirror.noInputSince) mirror.noInputSince = Date.now();
+      if (Date.now() - mirror.noInputSince > 8000) {
+        return 'The ' + ai() + ' message box is not on the page: the chat may still be loading, signed out, or showing an error.';
+      }
+    } else {
+      mirror.noInputSince = 0;
+    }
+    var places = document.querySelectorAll(PROBLEM_PLACES);
+    for (var i = 0; i < places.length; i++) {
+      var node = places[i];
+      if (insidePanel(node) || node.closest(state.config.autoRun ? state.config.autoRun.response : 'model-response')) continue;
+      var text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text && text.length < 300 && PROBLEM_TEXT.test(text)) return ai() + ' shows: "' + text.slice(0, 160) + '"';
+    }
+    return '';
   }
 
   function reportTabState(force) {
@@ -2871,11 +2898,11 @@
     var json = JSON.stringify(current);
     var now = Date.now();
     // A heartbeat every few seconds refills the list after the extension's
-    // service worker restarts.
+    // service worker restarts, and tells the app the page is awake.
     if (!force && json === mirror.stateJson && now - mirror.lastBeat < 5000) return;
     mirror.stateJson = json;
     mirror.lastBeat = now;
-    quietRuntime({ type: 'awt:tab.state', state: current });
+    quietRuntime({ type: 'awt:tab.state', state: Object.assign({ beat: now }, current) });
   }
 
   function turnFromNode(node, index, cfg, last, busy) {

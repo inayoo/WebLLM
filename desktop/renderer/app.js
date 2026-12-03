@@ -211,7 +211,13 @@
   // Ask the tab to do something. Resolves with the reply; never rejects.
   function req(key, action, payload, timeoutMs) {
     if (!key) return Promise.resolve({ ok: false, message: 'No chat is selected.' });
-    return api.request({ type: 'tab.request', key: key, action: action, payload: payload || {} }, timeoutMs);
+    return api.request({ type: 'tab.request', key: key, action: action, payload: payload || {} }, timeoutMs).then(function (reply) {
+      // A tab that does not answer at all needs a look in the browser.
+      if (reply && !reply.ok && /did not answer in time/.test(reply.message || '')) {
+        noteTabTrouble(key, 'The ' + ai(state.tabs.get(key) || null) + ' tab did not answer the app. The browser may have paused it in the background, or the page is still loading.');
+      }
+      return reply;
+    });
   }
   function tabRequest(action, payload, timeoutMs) {
     return req(state.active, action, payload, timeoutMs).then(function (reply) {
@@ -401,6 +407,7 @@
     if (state.active && !state.tabs.has(state.active)) state.active = null;
     if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(state.order[0]); return; }
     advanceNewChat();
+    checkTabs();
     renderAll();
   }
 
@@ -429,7 +436,7 @@
       var row = sidebarRows.get(key);
       if (!row) {
         row = { item: el('button', 'tab-item'), title: el('span', 'tab-title'), spin: el('span', 'tab-spin'),
-          unread: el('span', 'tab-dot unread'), agentic: el('span', 'tab-dot agentic'), site: siteOf(tab) };
+          unread: el('span', 'tab-dot unread'), agentic: el('span', 'tab-dot agentic'), warn: el('span', 'tab-warn', '!'), site: siteOf(tab) };
         row.item.type = 'button';
         row.item.setAttribute('role', 'option');
         row.agentic.title = 'Agentic mode is on';
@@ -438,6 +445,7 @@
         row.item.appendChild(row.title);
         row.item.appendChild(row.spin);
         row.item.appendChild(row.unread);
+        row.item.appendChild(row.warn);
         row.item.appendChild(row.agentic);
         row.item.onclick = function () { selectSession(key); };
         // Each chat card has its own close button, shown on hover.
@@ -464,6 +472,9 @@
       row.spin.hidden = !tab.busy;
       row.unread.hidden = Boolean(tab.busy || !(s && s.unread));
       row.agentic.hidden = !tab.agentic;
+      var trouble = s && s.problem;
+      row.warn.hidden = !trouble;
+      if (trouble && row.warn.title !== trouble) row.warn.title = trouble + ' Check the browser tab.';
       var closeTip = 'Close this chat’s tab in ' + (tab.browser || 'the browser') + ' (the chat stays in your ' + ai(tab) + ' history)';
       if (row.close.title !== closeTip) { row.close.title = closeTip; row.close.setAttribute('aria-label', 'Close ' + title); }
       if (list.children[index] !== row.wrap) list.insertBefore(row.wrap, list.children[index] || null);
@@ -683,6 +694,7 @@
     renderQueued(tab);
     renderWorkspace();
     renderSandbox();
+    renderTabCheck();
 
     // Model picker
     var modelBtn = $('btn-model');
@@ -843,6 +855,93 @@
     if (at && !/^(PRE|HR|TABLE|IMG)$/.test(at.tagName)) at.appendChild(mark);
     else text.appendChild(mark);
   }
+  // ------------------------------------------------------------- tab check
+  // Some trouble is in the browser, out of the app's reach: a tab paused in
+  // the background, a page that did not load, an error on the page, a reply
+  // that never starts or stops moving. The app watches for the signs and
+  // asks the user to look at the tab.
+  var TAB_QUIET_MS = 45000;   // no heartbeat from a tab that should be working
+  var NO_ANSWER_MS = 25000;   // a message with no answer started
+  var STUCK_MS = 150000;      // busy with no new text
+  var TROUBLE_MS = 90000;     // how long a reported failure stays up
+  function noteTabTrouble(key, text) {
+    if (!key) return;
+    var s = session(key);
+    s.trouble = { text: text, at: Date.now() };
+    checkTabs();
+  }
+  function tabProblem(key) {
+    var tab = state.tabs.get(key);
+    var s = state.sessions.get(key);
+    if (!tab || !s || !online()) return '';
+    var now = Date.now();
+    var name = ai(tab);
+    if (tab.problem) return tab.problem;
+    if (s.trouble && now - s.trouble.at < TROUBLE_MS) return s.trouble.text;
+    var background = tab.hidden ? ' Its tab is in the background, and the browser may have paused it.' : '';
+    var quiet = tab.beat ? now - tab.beat : 0;
+    if ((tab.busy || tab.working || s.waitingFor) && quiet > TAB_QUIET_MS) {
+      return 'The ' + name + ' tab has stopped checking in while it works.' +
+        (background || ' The browser may have paused it, or the computer was asleep.');
+    }
+    if (s.waitingFor && !tab.busy && !tab.working && now - s.waitingSince > NO_ANSWER_MS) {
+      return name + ' has not started answering the last message.' + (background || ' The page may be showing an error, or still loading.');
+    }
+    if (tab.busy && s.activityAt && now - s.activityAt > STUCK_MS) {
+      return name + ' has looked busy for a few minutes with no new text. It may be stuck.';
+    }
+    return '';
+  }
+  // Every couple of seconds: update each chat's problem, mark its card,
+  // tell the user once when one appears where they are not looking.
+  function checkTabs() {
+    var changed = false;
+    state.order.forEach(function (key) {
+      var s = state.sessions.get(key);
+      if (!s) return;
+      var text = tabProblem(key);
+      if (text === (s.problem || '')) return;
+      var fresh = text && !s.problem;
+      s.problem = text;
+      changed = true;
+      if (fresh && (key !== state.active || document.hidden)) {
+        var tab = state.tabs.get(key);
+        api.notify((tab && tab.title) || ai(tab), text + ' Check the browser tab.');
+      }
+    });
+    if (changed) renderSidebar();
+    renderTabCheck();
+  }
+  setInterval(checkTabs, 2000);
+
+  function renderTabCheck() {
+    var box = $('tab-check');
+    if (!box) return;
+    var key = state.active;
+    var s = key && state.sessions.get(key);
+    var text = s ? s.problem || '' : '';
+    if (!text || s.checkDismissed === text) { box.hidden = true; box.dataset.text = ''; return; }
+    if (box.dataset.text === text && !box.hidden) return;
+    box.dataset.text = text;
+    box.innerHTML = '';
+    var icon = el('span', 'tab-check-icon');
+    icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/></svg>';
+    box.appendChild(icon);
+    var words = el('div', 'tab-check-text');
+    words.appendChild(el('div', 'tab-check-title', 'Check the browser tab'));
+    words.appendChild(el('div', 'tab-check-detail', text));
+    box.appendChild(words);
+    var open = button('Open the tab', 'btn small');
+    open.onclick = function () { tabRequest('focus'); };
+    box.appendChild(open);
+    var hide = button('', 'icon-btn tab-check-close', 'Hide this message');
+    hide.setAttribute('aria-label', 'Hide this message');
+    hide.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10"/><path d="M17 7L7 17"/></svg>';
+    hide.onclick = function () { s.checkDismissed = text; renderTabCheck(); };
+    box.appendChild(hide);
+    box.hidden = false;
+  }
+
   // ------------------------------------------------------------ path links
   // File and folder paths in the AI's replies become links that open the
   // place in File Explorer (Finder, a file manager): Windows paths on any
@@ -1083,6 +1182,17 @@
       if (m.role === 'model' && m.done) m.seenDone = true;
     });
     s.busy = msg.busy;
+    // For the tab check: when the page last changed, and whether the last
+    // turn is a message still waiting for its answer.
+    if (!msg.reset) {
+      s.activityAt = Date.now();
+      var newest = null;
+      s.messages.forEach(function (m) { if (!newest || messageIndex(m.id) > messageIndex(newest.id)) newest = m; });
+      if (newest && newest.role === 'user') { if (s.waitingFor !== newest.id) { s.waitingFor = newest.id; s.waitingSince = Date.now(); } }
+      else s.waitingFor = null;
+    } else {
+      s.waitingFor = null;
+    }
     placeCards(s);
     advanceNewChat();
     if (s.key === state.active) {
@@ -1472,6 +1582,8 @@
     line.appendChild(foot);
     s.termEl.appendChild(line);
     toast((msg.key === state.active ? '' : ((tab && tab.title) || ai(tab)) + ': ') + msg.text, msg.level === 'warn');
+    // A result that could not go back to the AI needs a look at the page.
+    if (/^Auto-send (skipped|stopped)|did not accept/.test(msg.text)) noteTabTrouble(msg.key, msg.text);
   }
 
   function setDrawer(open, panel) {

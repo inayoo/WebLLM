@@ -212,6 +212,16 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
   Windows sign-in to that server.
 - **Chat mode shows only what applies**: the Sandbox lock and Refresh memory
   appear when the chat is in Agentic mode.
+- **Check the browser tab**: some trouble happens in the browser, out of the
+  app's reach. When the page shows an error (in an alert or banner), the
+  message box is missing (signed out, or the page did not load), the AI has
+  not started answering after about 25 seconds, it looks busy for minutes
+  with no new text, the tab stops checking in while it works (the browser
+  paused it in the background, or the computer slept), the tab does not
+  answer the app, or a result could not go back to the AI, a bar above the
+  message box says what is wrong, with **Open the tab**. The chat's card in
+  the sidebar gets a **!**, and you get a notification when you are looking
+  elsewhere.
 - **Stop** an answer, or **Queue** a message that goes in with the next step.
 - **Open folder** gives a chat its own workspace folder; its terminal and
   Agentic commands run there.

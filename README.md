@@ -485,7 +485,8 @@ as soon as it runs.
 - **Chats.** Each Gemini, ChatGPT or Claude tab (claude.ai) with the extension (in any browser you
   loaded it in) is a chat in the sidebar, marked with its site's icon. While
   the AI answers, Gemini's star turns its colours and spins, Claude's mark
-  becomes a walking Claude, and ChatGPT shows a spinner. An amber
+  becomes a walking Claude, and ChatGPT shows a spinner. The same moving icon
+  stands beside a reply while it is being written. An amber
   dot in Agentic mode, and a blue dot for an unread reply. `Ctrl+1`…`Ctrl+9`
   switch chats. A Windows notification appears when a reply finishes in a chat
   you are not looking at.

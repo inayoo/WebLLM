@@ -143,11 +143,17 @@
     span.title = SITES[site] ? SITES[site].name : '';
     return span;
   }
-  // A reply's avatar: Gemini's star, or the OpenAI mark in a ChatGPT chat.
+  // A reply's avatar: the site's mark. Gemini and Claude also carry their
+  // moving icon, shown instead of the mark while the reply is being written.
   function avatarFor(s) {
     var site = siteOf((s && state.tabs.get(s.key)) || {});
     var node = el('div', 'avatar ' + site);
-    if (site === 'chatgpt' || site === 'claude') node.innerHTML = SITES[site].icon;
+    node.innerHTML = SITES[site].icon;
+    if (WORKING_ICONS[site]) {
+      var moving = el('span', 'avatar-working');
+      moving.innerHTML = WORKING_ICONS[site];
+      node.appendChild(moving);
+    }
     return node;
   }
   function modelCache() { return state.modelCaches[siteOf(activeTab())] || []; }
@@ -1648,6 +1654,9 @@
           select.appendChild(opt);
         });
         select.value = tab.sessionId || '';
+        // A long name is cut short in the header; the tooltip has it whole.
+        var chosen = tab.sessions.filter(function (sess) { return sess.id === select.value; })[0];
+        if (chosen) select.title = 'Shell session for this chat: ' + chosen.name + (chosen.cwd ? ' (' + chosen.cwd + ')' : '');
         select.onchange = function () {
           if (s) s.lastCwd = '';
           tabRequest('session', { sessionId: select.value });

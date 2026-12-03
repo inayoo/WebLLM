@@ -897,7 +897,7 @@ describe('desktop app renderer', () => {
     const card = app.visible('.chat-view').querySelector('.artifact');
     expect(card.previousElementSibling.classList.contains('msg-model')).toBe(true);
     expect(card.querySelector('.artifact-label').textContent).toContain('Screenshot');
-    expect(card.querySelector('img').getAttribute('src')).toBe('file:///C:/Temp/LLM2Shell/media/2026-12-01/screenshot-notepad-1.png');
+    expect(card.querySelector('img:not(.avatar img)').getAttribute('src')).toBe('file:///C:/Temp/LLM2Shell/media/2026-12-01/screenshot-notepad-1.png');
     expect(app.visible('.media-view').querySelectorAll('.thumb')).toHaveLength(1);
 
     const saved = app.win.localStorage.getItem('llm2shell.cards.c10');
@@ -1176,7 +1176,10 @@ describe('desktop app renderer', () => {
     const gemini = app.$$('.chat-view .msg-model .avatar').find((a) => a.classList.contains('gemini'));
     const chatgpt = app.$$('.chat-view .msg-model .avatar').find((a) => a.classList.contains('chatgpt'));
     expect(gemini.querySelector('svg')).toBeNull();
+    expect(gemini.querySelector(':scope > img').getAttribute('src')).toBe('icons/gemini.svg');
+    expect(gemini.querySelector('.avatar-working img').getAttribute('src')).toBe('icons/gemini-working.svg');
     expect(chatgpt.querySelector('svg path')).not.toBeNull();
+    expect(chatgpt.querySelector('.avatar-working')).toBeNull();
     expect(chatgpt.closest('.msg-model').classList.contains('streaming')).toBe(true);
   });
 
@@ -1199,6 +1202,9 @@ describe('desktop app renderer', () => {
     const avatar = app.visible('.chat-view').querySelector('.msg-model .avatar');
     expect(avatar.classList.contains('claude')).toBe(true);
     expect(avatar.querySelector('svg path')).not.toBeNull();
+    // The reply's avatar carries the walking Claude, shown while it is written.
+    expect(avatar.querySelector('.avatar-working img').getAttribute('src')).toBe('icons/claude-working.svg');
+    expect(avatar.closest('.msg-model').classList.contains('streaming')).toBe(true);
     // While Claude works its card shows the walking Claude; idle, its mark.
     app.event({ type: 'tabs', tabs: [{ ...claude, busy: true }] });
     expect(app.$('.tab-item .site-icon.claude.working img').getAttribute('src')).toBe('icons/claude-working.svg');

@@ -137,9 +137,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); color: var(--text-2); }
 
 .msg-model { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 14px; }
-.avatar { width: 24px; height: 24px; margin-top: 2px; background: var(--gradient); clip-path: path('M12 0 C13.2 7.2 16.8 10.8 24 12 C16.8 13.2 13.2 16.8 12 24 C10.8 16.8 7.2 13.2 0 12 C7.2 10.8 10.8 7.2 12 0 Z'); }
-.streaming .avatar { animation: pulse 1.4s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.45; transform: rotate(45deg) scale(0.85); } }
+.avatar { width: 24px; height: 24px; margin-top: 2px; }
+.avatar > img, .avatar-working img { display: block; width: 24px; height: 24px; }
+/* While a reply is written, Gemini's and Claude's moving icon replaces the mark. */
+.avatar-working { display: none; }
+.streaming .avatar-working { display: block; }
+.streaming .avatar:has(.avatar-working) > :not(.avatar-working) { display: none; }
+.avatar.gemini .avatar-working img { animation: star-turn 2.4s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
 /* ChatGPT replies: the OpenAI mark turns slowly and breathes while it writes. */
 .avatar.chatgpt { background: none; clip-path: none; color: #e3e3e3; }
 .avatar.chatgpt svg { display: block; width: 24px; height: 24px; transform-origin: 50% 50%; }
@@ -148,12 +152,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .streaming .avatar.chatgpt svg { animation: gpt-spin 3.6s linear infinite; }
 @keyframes gpt-spin { to { transform: rotate(360deg); } }
 @keyframes gpt-breathe { 50% { opacity: 0.6; transform: scale(0.88); } }
-/* Claude: its orange spark, turning in steps and pulsing while it writes. */
-.avatar.claude { background: none; clip-path: none; color: #d97757; }
-.avatar.claude svg { display: block; width: 24px; height: 24px; transform-origin: 50% 50%; }
+/* Claude: its orange spark; the walking Claude while it writes. */
+.avatar.claude { color: #d97757; }
+.avatar.claude svg { display: block; width: 24px; height: 24px; }
 .avatar.claude path { fill: currentColor; stroke: none; }
-.streaming .avatar.claude svg { animation: claude-think 2.4s cubic-bezier(0.6, 0, 0.3, 1) infinite; }
-@keyframes claude-think { 0% { transform: rotate(0deg) scale(1); } 25% { transform: rotate(90deg) scale(0.82); } 50% { transform: rotate(180deg) scale(1); } 75% { transform: rotate(270deg) scale(0.82); } 100% { transform: rotate(360deg) scale(1); } }
 .msg-body { min-width: 0; overflow-wrap: anywhere; }
 .typing { display: inline-flex; gap: 4px; padding-top: 8px; }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: dot 1.2s infinite; }
@@ -392,7 +394,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .seg { display: flex; background: var(--surface); border-radius: 18px; padding: 3px; }
 .seg-btn { height: 30px; padding: 0 14px; border-radius: 15px; font-size: 13.5px; color: var(--text-2); }
 .seg-btn.on { background: var(--surface-3); color: var(--text); }
+.drawer-head .seg { flex: none; }
 .drawer-tools { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+.drawer-tools > * { flex: none; }
+/* A long folder name shrinks and ends in "…" instead of running over the tabs. */
+.drawer-tools > select { flex: 0 1 auto; min-width: 48px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .drawer-tools select { max-width: 150px; height: 30px; border-radius: 15px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: 13px var(--font); padding: 0 10px; }
 .drawer-tools .small { height: 30px; padding: 0 12px; border-radius: 15px; font-size: 13px; color: var(--text-2); }
 .drawer-tools .small:hover { background: var(--surface-2); color: var(--text); }

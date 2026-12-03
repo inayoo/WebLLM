@@ -11,7 +11,12 @@
  */
 
 const DEFAULT_URL = 'ws://127.0.0.1:8765';
+// The ports the desktop app's bridge may take when 8765 is in use or reserved
+// by Windows. Unless a custom address is set in the options, the extension
+// tries them in turn and remembers the one that answers.
+const BRIDGE_PORTS = [8765, 8766, 8767, 8768, 8769, 18765, 28765];
 const BRIDGE_READY_TIMEOUT_MS = 2500;
+let portIndex = 0;
 
 let ws = null;
 let connected = false;
@@ -79,8 +84,11 @@ function sendTabs() {
 
 function getConfig() {
   return new Promise((resolve) => {
-    chrome.storage.local.get(['bridgeUrl', 'bridgeToken'], (r) => {
-      resolve({ url: r.bridgeUrl || DEFAULT_URL, token: r.bridgeToken || '' });
+    chrome.storage.local.get(['bridgeUrl', 'bridgeToken', 'bridgePort'], (r) => {
+      const custom = Boolean(r.bridgeUrl && r.bridgeUrl !== DEFAULT_URL);
+      const ports = [...new Set([Number(r.bridgePort) || 0, ...BRIDGE_PORTS].filter(Boolean))];
+      const url = custom ? r.bridgeUrl : 'ws://127.0.0.1:' + ports[portIndex % ports.length];
+      resolve({ url, token: r.bridgeToken || '', custom, ports });
     });
   });
 }
@@ -107,8 +115,11 @@ function connect(cfg) {
     return;
   }
   ws = socket;
+  socket.bridgePort = cfg.custom ? 0 : Number((/:(\d+)\/?$/.exec(cfg.url) || [])[1]) || 0;
+  let opened = false;
 
   socket.onopen = () => {
+    opened = true;
     try {
       if (cfg.token && !tokenRejected) {
         socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName() }));
@@ -139,6 +150,12 @@ function connect(cfg) {
       finish({ ok: false, message: 'The local bridge disconnected.' });
     }
     broadcastStatus('closed');
+    // Nothing there, or a bridge that would not pair: try the next port
+    // soon; after a full round, wait as usual.
+    if (!cfg.custom && (!opened || socket.denied)) {
+      portIndex++;
+      if (portIndex % cfg.ports.length !== 0) { scheduleReconnect(250); return; }
+    }
     scheduleReconnect();
   };
 
@@ -172,12 +189,12 @@ function respondWhenBridgeReady(sendResponse) {
   return true;
 }
 
-function scheduleReconnect() {
+function scheduleReconnect(delay = 3000) {
   if (reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     ensureConnection();
-  }, 3000);
+  }, delay);
 }
 
 function flushOutbox() {
@@ -211,10 +228,15 @@ function handleBridgeMessage(msg) {
     });
     return;
   }
-  if (msg.type === 'pair.denied') return; // the socket closes; it tries again later
+  if (msg.type === 'pair.denied') { if (ws) ws.denied = true; return; } // the socket closes; it tries again later
   if (msg.type === 'hello.ok') {
     connected = true;
     tokenRejected = false;
+    // Remember the port that answered, so the next connection starts there.
+    if (ws && ws.bridgePort) {
+      portIndex = 0;
+      chrome.storage.local.set({ bridgePort: ws.bridgePort });
+    }
     allowAnyCommand = msg.allowAnyCommand === true;
     desktops = Number(msg.desktops) || 0;
     flushOutbox();

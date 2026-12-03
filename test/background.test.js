@@ -140,6 +140,35 @@ describe('bridge token from the toolbar popup', () => {
     expect(worker.messages.at(-1)).toMatchObject({ type: 'pair' });
   });
 
+  it('finds the bridge on another port when 8765 is taken, and remembers it', async () => {
+    const worker = coldWorker({ bridgeToken: 'fake-token-port' });
+    await status(worker);
+    // Port 8765: something else answers there and the socket never opens.
+    const first = worker.sockets[0];
+    first.readyState = 3;
+    first.onclose();
+    expect(worker.timers.size).toBe(1);
+    worker.flush(); // the next port is tried at once (250 ms), not after 3 s
+    await settle();
+    const second = worker.sockets.at(-1);
+    expect(second).not.toBe(first);
+    expect(second.bridgePort).toBe(8766);
+    second.open();
+    second.receive({ type: 'hello.ok', allowAnyCommand: false, desktops: 1 });
+    expect(worker.stored.bridgePort).toBe(8766);
+    expect(await status(worker)).toMatchObject({ connected: true });
+  });
+
+  it('keeps a custom bridge address from the options page', async () => {
+    const worker = coldWorker({ bridgeToken: 'fake-token-custom', bridgeUrl: 'ws://127.0.0.1:9999' });
+    await status(worker);
+    worker.sockets[0].readyState = 3;
+    worker.sockets[0].onclose();
+    worker.flush();
+    await settle();
+    expect(worker.sockets.at(-1).bridgePort).toBe(0);
+  });
+
   it('refuses an empty token', async () => {
     const worker = coldWorker({ bridgeToken: 'kept' });
     const reply = await new Promise((resolve) => worker.request({ type: 'awt:setConfig', token: '   ' }, {}, resolve));

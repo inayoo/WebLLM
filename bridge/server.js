@@ -153,6 +153,10 @@ function createBridgeServer(options = {}) {
 
   // Large enough for files the desktop app attaches to a Gemini message.
   const wss = new WebSocketServer({ server, maxPayload: 48 * 1024 * 1024 });
+  // A listen error (port in use, reserved by Windows) reaches the HTTP server,
+  // which rejects the start below; the WebSocket server re-emits it and would
+  // otherwise crash the process with an unhandled 'error' event.
+  wss.on('error', () => {});
 
   wss.on('connection', (ws, req) => {
     const origin = req.headers.origin || '';

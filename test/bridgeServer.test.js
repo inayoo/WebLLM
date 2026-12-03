@@ -188,6 +188,24 @@ describe('Bridge server (WebSocket integration)', () => {
     ws.close();
   });
 
+  it('reports a port that is already in use as a failed start, without crashing', async () => {
+    const holder = require('net').createServer();
+    await new Promise((resolve) => holder.listen(0, '127.0.0.1', resolve));
+    const { port } = holder.address();
+    let uncaught = null;
+    const onUncaught = (error) => { uncaught = error; };
+    process.on('uncaughtException', onUncaught);
+    try {
+      await expect(createBridgeServer({ host: '127.0.0.1', port, token: 'fake-token-port', sessions: new SessionStore({ cwd: process.cwd() }) }))
+        .rejects.toMatchObject({ code: 'EADDRINUSE' });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toBe(null);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      holder.close();
+    }
+  });
+
   it('runs any command through run.any when the bridge allows it', async () => {
     const permissive = await createBridgeServer({
       host: '127.0.0.1',

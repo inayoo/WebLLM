@@ -1769,12 +1769,19 @@
     if (state.bridgeStarting) return; // one start at a time
     store.set('llm2shell.bridgeAuto', agentic ? 'agentic' : 'on');
     state.bridgeStarting = true;
+    state.bridgeError = '';
     renderStatus();
+    if (onboarding.open) updateOnboardingStatus();
     api.startBridge(agentic).then(function (reply) {
       if (!reply.ok) {
         state.bridgeStarting = false;
         renderStatus();
-        if (!quiet) toast(reply.message, true);
+        // "Already running/starting" is not a failure worth showing.
+        if (!/already/i.test(reply.message || '')) {
+          state.bridgeError = reply.message;
+          if (onboarding.open) updateOnboardingStatus();
+          else if (!quiet) toast(reply.message, true);
+        }
         return;
       }
       state.bridgeOwned = true;
@@ -2053,7 +2060,9 @@
     var view = connected ? ['ok', 'Connected to ' + connected.browser + '. You are all set.']
       : online() ? ['wait', 'Waiting for ' + browser.name + ' to connect…']
       : st === 'auth' ? ['bad', 'Another WebLLM bridge is already running with a different key (for example a terminal running npm start). Close it, then try again.']
-      : state.bridgeStarting || st === 'connecting' ? ['wait', 'Turning on the bridge…']
+      : state.bridgeStarting ? ['wait', 'Turning on the bridge…']
+      : state.bridgeError ? ['bad', 'The bridge could not start: ' + state.bridgeError]
+      : st === 'connecting' ? ['wait', 'Turning on the bridge…']
       : ['bad', 'The bridge is off.'];
     var key = view.join('|');
     if (key === onboarding.statusKey) return;
@@ -2147,7 +2156,7 @@
     if (onboarding.pairTimer && status.state === 'online' && was !== 'online') onboarding.pair();
     reloadExtensionAfterUpdate();
     if (onboarding.open) renderOnboarding();
-    if (status.state === 'online') state.bridgeStarting = false;
+    if (status.state === 'online') { state.bridgeStarting = false; state.bridgeError = ''; }
     if (status.state !== was && api.bridgeInfo) {
       api.bridgeInfo().then(function (info) {
         if (Boolean(info && info.owned) !== state.bridgeOwned) { state.bridgeOwned = Boolean(info && info.owned); renderStatus(); }
@@ -2330,7 +2339,11 @@
         state.bridgeOwned = false;
         state.bridgeStarting = false;
         renderStatus();
-        if (!info.stopped && info.code !== 0 && info.code != null) toast('The bridge this app started stopped (exit ' + info.code + '). Log: ' + info.log, true);
+        if (info.stopped || !info.code) return;
+        // Say why, once: in the setup screen's status line, or as one toast.
+        state.bridgeError = (info.reason || 'it stopped with exit code ' + info.code) + '. Details: ' + info.log;
+        if (onboarding.open) updateOnboardingStatus();
+        else toast('The bridge could not start: ' + state.bridgeError, true);
       });
     }
     api.status().then(function (status) { if (!live) onStatus(status); });

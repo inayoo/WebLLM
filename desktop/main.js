@@ -16,6 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const cp = require('child_process');
+const net = require('net');
 const { app, BrowserWindow, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
 
@@ -88,7 +89,15 @@ function createWindow() {
 }
 
 function startBridge() {
-  bridge = new BridgeClient();
+  // The port the app's bridge last took, then the default.
+  bridge = new BridgeClient({
+    urls: () => {
+      let saved = 0;
+      try { saved = parseInt(fs.readFileSync(bridgePortFile(), 'utf8'), 10) || 0; } catch (_) {}
+      const fallback = parseInt(process.env.AWT_PORT, 10) || 8765;
+      return [...new Set([saved, fallback].filter(Boolean))].map((port) => 'ws://127.0.0.1:' + port);
+    }
+  });
   bridge.on('status', (status) => {
     if (status.state === 'online' && bridge.hello) mediaDir = bridge.hello.mediaDir || mediaDir;
     toRenderer('bridge:status', { ...status, hello: bridge.hello });
@@ -226,32 +235,74 @@ ipcMain.handle('app:restartBridge', async (_event, { agentic } = {}) => {
   return startBridgeChild(agentic === true, true);
 });
 
-function startBridgeChild(agentic, restarting) {
-  if (bridgeChild) return { ok: false, message: 'The bridge is already starting.' };
-  if (!restarting && bridge && bridge.status.state === 'online') return { ok: false, message: 'The bridge is already running.' };
-  const script = path.join(__dirname, '..', 'bridge', 'server.js');
-  const logFile = path.join(app.getPath('userData'), 'bridge.log');
-  let log;
+// Port 8765 can be taken by another program (AnkiConnect uses it) or reserved
+// by Windows (Hyper-V, WSL and Docker reserve port ranges), so the bridge
+// takes the first free port of these. The extension tries the same list.
+const BRIDGE_PORTS = [8765, 8766, 8767, 8768, 8769, 18765, 28765];
+function portFree(port) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
+  });
+}
+async function freeBridgePort() {
+  for (const port of BRIDGE_PORTS) if (await portFree(port)) return port;
+  return null;
+}
+// Why a bridge stopped, from the end of its log.
+function bridgeFailure(logFile) {
   try {
-    fs.mkdirSync(path.dirname(logFile), { recursive: true });
-    log = fs.openSync(logFile, 'a');
-  } catch (error) {
-    return { ok: false, message: 'Could not open ' + logFile + ': ' + error.message };
+    const text = fs.readFileSync(logFile, 'utf8').slice(-4000);
+    const failed = text.match(/Bridge failed to start: ([^\r\n]+)/g);
+    if (failed) return failed[failed.length - 1].replace('Bridge failed to start: ', '').trim();
+    const error = text.match(/^\w*Error[^\r\n]*$/gm);
+    return error ? error[error.length - 1].trim() : '';
+  } catch (_) {
+    return '';
   }
-  const child = cp.spawn(process.execPath, [script].concat(agentic === true ? ['--agentic'] : []), {
-    cwd: path.join(__dirname, '..'),
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: ['ignore', log, log],
-    windowsHide: true
-  });
-  bridgeChild = child;
-  child.on('exit', (code) => {
-    if (bridgeChild === child) bridgeChild = null;
-    try { fs.closeSync(log); } catch (_) {}
-    toRenderer('bridge:child', { running: false, code, log: logFile, stopped: child.stoppedByApp === true });
-  });
-  if (bridge) bridge.retry(400);
-  return { ok: true, log: logFile };
+}
+
+let bridgeStarting = false;
+async function startBridgeChild(agentic, restarting) {
+  if (bridgeChild || bridgeStarting) return { ok: false, message: 'The bridge is already starting.' };
+  if (!restarting && bridge && bridge.status.state === 'online') return { ok: false, message: 'The bridge is already running.' };
+  bridgeStarting = true;
+  try {
+    const script = path.join(__dirname, '..', 'bridge', 'server.js');
+    const logFile = path.join(app.getPath('userData'), 'bridge.log');
+    const port = await freeBridgePort();
+    if (!port) return { ok: false, message: 'No free port for the bridge: ports ' + BRIDGE_PORTS.join(', ') + ' are all in use or reserved by Windows.' };
+    let log;
+    try {
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      log = fs.openSync(logFile, 'a');
+    } catch (error) {
+      return { ok: false, message: 'Could not open ' + logFile + ': ' + error.message };
+    }
+    const child = cp.spawn(process.execPath, [script].concat(agentic === true ? ['--agentic'] : []), {
+      cwd: path.join(__dirname, '..'),
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AWT_PORT: String(port) },
+      stdio: ['ignore', log, log],
+      windowsHide: true
+    });
+    bridgeChild = child;
+    child.on('exit', (code) => {
+      if (bridgeChild === child) bridgeChild = null;
+      try { fs.closeSync(log); } catch (_) {}
+      const reason = code ? bridgeFailure(logFile) : '';
+      toRenderer('bridge:child', { running: false, code, log: logFile, reason, stopped: child.stoppedByApp === true });
+    });
+    // The app's own client connects to that port from now on.
+    try { fs.writeFileSync(bridgePortFile(), String(port)); } catch (_) {}
+    if (bridge) { bridge.attempt = 0; bridge.retry(400); }
+    return { ok: true, log: logFile, port };
+  } finally {
+    bridgeStarting = false;
+  }
+}
+function bridgePortFile() {
+  return path.join(app.getPath('userData'), 'bridge-port');
 }
 
 // ------------------------------------------------------------ onboarding

@@ -32,6 +32,10 @@ class BridgeClient extends EventEmitter {
   constructor(options = {}) {
     super();
     this.url = options.url || DEFAULT_URL;
+    // Where the bridge may be listening, tried in turn: a connection that
+    // never opens moves on to the next one.
+    this.urls = options.urls || (() => [this.url]);
+    this.attempt = 0;
     this.token = options.token || (() => readToken());
     this.retryMs = options.retryMs || 2000;
     this.ws = null;
@@ -68,15 +72,20 @@ class BridgeClient extends EventEmitter {
       return;
     }
     let ws;
+    const urls = this.urls().filter(Boolean);
+    const url = urls.length ? urls[this.attempt % urls.length] : this.url;
+    let opened = false;
     try {
-      ws = new WebSocket(this.url);
+      ws = new WebSocket(url);
     } catch (error) {
+      this.attempt++;
       this.setStatus('offline', error.message);
       this.retry();
       return;
     }
     this.ws = ws;
-    ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', token, client: 'desktop' })));
+    this.connectedUrl = url;
+    ws.on('open', () => { opened = true; ws.send(JSON.stringify({ type: 'hello', token, client: 'desktop' })); });
     ws.on('message', (raw) => {
       let msg;
       try { msg = JSON.parse(raw.toString()); } catch (_) { return; }
@@ -87,8 +96,11 @@ class BridgeClient extends EventEmitter {
       this.ws = null;
       this.hello = null;
       this.failPending('The bridge disconnected.');
+      if (!opened) this.attempt++;
       if (this.status.state !== 'auth') this.setStatus('offline', 'The bridge is not running.');
-      this.retry(code === 4002 ? this.retryMs * 3 : this.retryMs);
+      // Nothing listening there: try the next address soon.
+      const next = !opened && urls.length > 1 && this.attempt % urls.length !== 0;
+      this.retry(code === 4002 ? this.retryMs * 3 : next ? 250 : this.retryMs);
     });
     ws.on('error', () => { /* close follows */ });
   }

@@ -155,6 +155,36 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     expect(page.state()).toMatchObject({ agentic: true, chatId: '6b10' });
   });
 
+  it('sends an image with its text once DeepSeek takes it, past the faded spinner it leaves in the card', async () => {
+    const page = setup();
+    page.win.DataTransfer = class {
+      constructor() { this.files = []; this.items = { add: (file) => this.files.push(file) }; }
+    };
+    const picker = page.composer.querySelector('input[type="file"]');
+    let chosen = [];
+    Object.defineProperty(picker, 'files', { get: () => chosen, set: (list) => { chosen = list; }, configurable: true });
+    const cards = page.composer.querySelector('._6d1b417');
+    // DeepSeek's image card: a thumbnail and an upload spinner whose overlay
+    // fades to opacity 0 and stays in the page.
+    picker.addEventListener('change', () => {
+      for (const file of chosen) {
+        const card = page.doc.createElement('div');
+        card.className = 'ds-animated-size-item';
+        card.innerHTML = `<div role="button"><div><img alt="${file.name}"></div><div class="fb3b3771" style="opacity: 0"><div><div><div class="ds-loading"></div></div></div></div></div>`;
+        cards.appendChild(card);
+      }
+      page.send.classList.remove('ds-button--disabled');
+    });
+    const messages = [];
+    page.send.addEventListener('click', () => {
+      messages.push({ files: [...cards.querySelectorAll('img')].map((i) => i.alt), text: page.sent.at(-1) });
+      cards.innerHTML = '';
+    });
+    const reply = await page.request('send', { text: 'What is in this picture?', files: [{ name: 'shot.png', type: 'image/png', data: Buffer.from('png').toString('base64') }] });
+    expect(reply).toMatchObject({ ok: true });
+    expect(messages).toEqual([{ files: ['shot.png'], text: 'What is in this picture?' }]);
+  });
+
   it('sends a desktop message through DeepSeek’s message box and waits while it answers', async () => {
     const page = setup();
     await expect(page.request('send', { text: 'Run the tests again' })).resolves.toMatchObject({ ok: true });

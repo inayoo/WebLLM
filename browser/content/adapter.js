@@ -327,6 +327,23 @@
     return all[all.length - 1];
   }
   // The site's Stop button while it answers, in the active composer.
+  // A file still uploading, by its spinner or progress bar. Only one you can
+  // see counts: DeepSeek keeps a finished upload's spinner in the page,
+  // faded out.
+  function uploadingNow(composer, config) {
+    if (!config.uploading) return false;
+    var found = composer.querySelectorAll(config.uploading);
+    for (var i = 0; i < found.length; i++) if (shown(found[i], composer)) return true;
+    return false;
+  }
+  function shown(el, stop) {
+    for (var node = el; node && node !== stop && node.nodeType === 1; node = node.parentElement) {
+      var style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0)) return false;
+    }
+    return true;
+  }
+
   function busyButton() {
     var cfg = state.config.autoSend;
     if (!cfg) return null;
@@ -1060,7 +1077,7 @@
           return;
         }
         var button = composer.querySelector(config.sendButton);
-        var uploading = attachments && config.uploading && composer.querySelector(config.uploading);
+        var uploading = attachments && uploadingNow(composer, config);
         if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
           if (settle > 0) { settle--; later(submitWhenReady, 250); return; }
           pressSend(composer, input, config, function (ok) {
@@ -3171,7 +3188,7 @@
           return;
         }
         var button = composer.querySelector(config.sendButton);
-        var uploading = attachments && config.uploading && composer.querySelector(config.uploading);
+        var uploading = attachments && uploadingNow(composer, config);
         if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
           if (settle > 0) { settle--; later(submit, 250); return; }
           pressSend(composer, input, config, function (ok) {

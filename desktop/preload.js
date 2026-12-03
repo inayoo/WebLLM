@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
   imageMenu: (file) => ipcRenderer.invoke('app:imageMenu', file),
   pickFolder: (start) => ipcRenderer.invoke('app:pickFolder', start),
   openFolder: (dir) => ipcRenderer.invoke('app:openFolder', dir),
+  revealPath: (p) => ipcRenderer.invoke('app:revealPath', p),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   notify: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
   flash: () => ipcRenderer.invoke('app:flash'),

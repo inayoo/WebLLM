@@ -149,6 +149,49 @@ ipcMain.handle('app:openFolder', (_event, dir) => {
   shell.openPath(dir);
   return true;
 });
+// A file or folder path the AI mentioned, clicked in the chat: open the
+// folder, or show the file selected in its folder. Never runs or opens a
+// file itself. A place that does not exist opens its nearest existing
+// folder. Network paths (\\server\share) are refused: opening one can send
+// the user's Windows sign-in to that server.
+function expandUserPath(raw) {
+  let p = String(raw || '').trim().replace(/^["'`]+|["'`]+$/g, '');
+  p = p.replace(/^~(?=[\\/]|$)/, os.homedir());
+  p = p.replace(/^\$HOME(?=[\\/]|$)/i, os.homedir());
+  p = p.replace(/%([A-Za-z_][\w()]*)%/g, (all, name) => process.env[name] || all);
+  p = p.replace(/\$env:([A-Za-z_]\w*)/gi, (all, name) => process.env[name] || all);
+  return p;
+}
+function revealPath(raw) {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > 2048) return { ok: false, message: 'That is not a path.' };
+  let p = expandUserPath(raw);
+  if (/^[\\/]{2}/.test(p)) return { ok: false, message: 'Network paths are not opened from the chat.' };
+  if (process.platform === 'win32') {
+    if (!/^[a-z]:[\\/]/i.test(p)) return { ok: false, message: 'That path is for another kind of computer (' + raw + ').' };
+    p = p.replace(/\//g, '\\');
+  } else if (!p.startsWith('/')) {
+    return { ok: false, message: 'That path is for another kind of computer (' + raw + ').' };
+  }
+  p = path.normalize(p);
+  if (p.length > 3) p = p.replace(/[\\/]+$/, '');
+  let current = p;
+  let missing = false;
+  for (;;) {
+    try {
+      const stat = fs.statSync(current);
+      if (stat.isDirectory()) shell.openPath(current);
+      else shell.showItemInFolder(current);
+      return { ok: true, opened: current, missing };
+    } catch (_) {
+      const up = path.dirname(current);
+      if (up === current) return { ok: false, message: 'That place is not on this computer (' + raw + ').' };
+      current = up;
+      missing = true;
+    }
+  }
+}
+ipcMain.handle('app:revealPath', (_event, raw) => revealPath(raw));
+
 // Right-click on an image Gemini or a tool produced (media folder only).
 ipcMain.handle('app:imageMenu', (_event, file) => {
   if (!win || !insideMedia(file) || !fs.existsSync(file)) return false;

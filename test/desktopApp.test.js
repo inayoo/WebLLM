@@ -53,6 +53,7 @@ function boot(options = {}) {
     stopBridge: () => { requests.push({ type: 'stopBridge' }); return Promise.resolve({ ok: true }); },
     copyToken: () => { requests.push({ type: 'copyToken' }); return Promise.resolve({ ok: true }); },
     appInfo: () => Promise.resolve({ packaged: options.packaged === true, version: '0.3.0', home: 'C:\\Users\\me' }),
+    revealPath: (p) => { requests.push({ type: 'revealPath', path: p }); return Promise.resolve(options.reveal || { ok: true, opened: p }); },
     repoInfo: () => Promise.resolve({ ok: true, name: 'inayoo/WebLLM', description: 'Shell for AI chats', stars: 1234, forks: 56, issues: 7 }),
     browsers: () => Promise.resolve([
       { id: 'operagx', name: 'Opera GX', extensionsUrl: 'opera://extensions', icon: 'data:image/png;base64,iVBORw0KGgo=' },
@@ -603,6 +604,63 @@ describe('desktop app renderer', () => {
     app.$('.code-actions button[data-action="run"]').click();
     await app.flush();
     expect(app.actions('run')[0]).toMatchObject({ key: '1:10', payload: { command: 'Get-ChildItem C:\\Windows\\System32', lang: 'powershell' } });
+  });
+
+  it('turns file and folder paths in replies into links that open the place', async () => {
+    const app = boot();
+    online(app);
+    const reply = [
+      'I saved it to C:\\Users\\me\\Documents\\report.txt. The cache is in X:\\Games\\cache\\ and the',
+      'apps in C:\\Program Files\\WebLLM\\resources, plus `D:\\My Projects\\shop` and ~\\LLM2Shell\\projects.',
+      'On a Mac it would be /Users/me/Library/Logs, or ~/projects/shop on Linux, and /home/me/notes.md.',
+      'Not paths: https://example.com/tmp/page, and/or, 3:4, \\\\server\\share\\x, a ratio like 1:2.',
+      '',
+      '```powershell',
+      'Get-ChildItem C:\\Windows',
+      '```'
+    ].join('\n');
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'm0', role: 'model', markdown: reply, files: [], done: true }] });
+    const links = () => app.$$('.chat-view:not([hidden]) .path-link').map((l) => l.dataset.path);
+    expect(links()).toEqual([
+      'C:\\Users\\me\\Documents\\report.txt',
+      'X:\\Games\\cache\\',
+      'C:\\Program Files\\WebLLM\\resources',
+      'D:\\My Projects\\shop',
+      '~\\LLM2Shell\\projects',
+      '/Users/me/Library/Logs',
+      '~/projects/shop',
+      '/home/me/notes.md'
+    ]);
+    // Code blocks keep their text as is.
+    expect(app.$('.chat-view:not([hidden]) .code .path-link')).toBe(null);
+    app.$$('.chat-view:not([hidden]) .path-link')[1].click();
+    await app.flush();
+    expect(app.requests.at(-1)).toEqual({ type: 'revealPath', path: 'X:\\Games\\cache\\' });
+  });
+
+  it('says so when a path is not on this computer, or opens the nearest folder', async () => {
+    const missing = boot({ reveal: { ok: true, opened: 'C:\\Users\\me', missing: true } });
+    online(missing);
+    missing.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'm0', role: 'model', markdown: 'See C:\\Users\\me\\later\\notes.txt', files: [], done: true }] });
+    missing.$('.chat-view:not([hidden]) .path-link').click();
+    await missing.flush();
+    expect(missing.$('#toasts').textContent).toContain('opened C:\\Users\\me instead');
+    const other = boot({ reveal: { ok: false, message: 'That path is for another kind of computer (/home/me).' } });
+    online(other);
+    other.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'm0', role: 'model', markdown: 'In /home/me', files: [], done: true }] });
+    other.$('.chat-view:not([hidden]) .path-link').click();
+    await other.flush();
+    expect(other.$('#toasts').textContent).toContain('another kind of computer');
+  });
+
+  it('shows the sandbox and Refresh memory only in Agentic mode', () => {
+    const app = boot();
+    online(app, [{ ...TABS[0], agentic: false }]);
+    expect(app.$('#btn-sandbox').hidden).toBe(true);
+    expect(app.$('#btn-refresh').hidden).toBe(true);
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], agentic: true }] });
+    expect(app.$('#btn-sandbox').hidden).toBe(false);
+    expect(app.$('#btn-refresh').hidden).toBe(false);
   });
 
   it('shows a shell block as one gray line with icons, typed line by line, rippling while it runs', async () => {

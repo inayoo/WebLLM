@@ -203,6 +203,15 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
   out toward its copy, run and expand icons. While the AI writes it, the line
   shows each new line of the command; while it runs, it steps through the
   command's lines with a slow ripple of light. Expand shows the whole command.
+- **Paths are links**: a file or folder path in a reply (`C:\…` or any other
+  drive, `~\…`, `%VAR%\…`, and macOS / Linux paths such as `/Users/…`,
+  `/home/…`, `~/…`) is underlined. Click it to open the folder, or to show
+  the file selected in its folder; files are never opened or run from a link.
+  A place that does not exist yet opens its nearest existing folder. Network
+  paths (`\\server\share`) are not linked, since opening one can send your
+  Windows sign-in to that server.
+- **Chat mode shows only what applies**: the Sandbox lock and Refresh memory
+  appear when the chat is in Agentic mode.
 - **Stop** an answer, or **Queue** a message that goes in with the next step.
 - **Open folder** gives a chat its own workspace folder; its terminal and
   Agentic commands run there.

@@ -530,7 +530,8 @@
       title.title = tab.url || '';
     }
     $('btn-open-tab').hidden = !tab;
-    $('btn-refresh').hidden = !tab;
+    // Agentic-only options stay out of the way in Chat mode.
+    $('btn-refresh').hidden = !tab || currentMode() !== 'agentic';
     $('btn-refresh').disabled = !online();
     $('btn-toggle-terminal').classList.toggle('on', state.drawer);
   }
@@ -713,6 +714,11 @@
   function renderModes() {
     // Mode chips
     var mode = currentMode();
+    // The sandbox and Refresh memory belong to Agentic mode: Chat shows
+    // only the switch and the folder.
+    var agenticMode = mode === 'agentic';
+    $('btn-sandbox').hidden = !agenticMode;
+    $('btn-refresh').hidden = !activeTab() || !agenticMode;
     var allow = state.hello && state.hello.allowAnyCommand;
     document.querySelectorAll('.mode').forEach(function (chip) {
       var on = chip.dataset.mode === mode;
@@ -826,6 +832,7 @@
       var toggle = b.querySelector('[data-action="expand"]');
       if (toggle) toggle.setAttribute('aria-expanded', 'true');
     });
+    linkPaths(text);
     markWritingBlocks(m, caret);
     if (!caret) return;
     // The caret sits at the end of the last line of text.
@@ -836,6 +843,86 @@
     if (at && !/^(PRE|HR|TABLE|IMG)$/.test(at.tagName)) at.appendChild(mark);
     else text.appendChild(mark);
   }
+  // ------------------------------------------------------------ path links
+  // File and folder paths in the AI's replies become links that open the
+  // place in File Explorer (Finder, a file manager): Windows paths on any
+  // drive (C:\, X:\), ~\ and %VAR%\ paths, and macOS / Linux paths under the
+  // usual roots (/Users, /home, /tmp, ...) and ~/. Network paths are left
+  // alone. Code blocks are never touched; inline code that is a whole path
+  // becomes one link, spaces included.
+  var PATH_SEG = '[^\\\\/:*?"<>|\\r\\n\\t ]';
+  var POSIX_ROOTS = 'Users|home|tmp|var|etc|opt|usr|mnt|media|srv|root|private|Volumes|Applications|Library|System|bin|sbin|run|snap|nix';
+  var WIN_START = '(?:[A-Za-z]:[\\\\/]|~[\\\\/]|%[A-Za-z_][\\w()]*%[\\\\/])';
+  // Folders may hold spaces ("Program Files\"); the last part may not.
+  var WIN_PATH = WIN_START + '(?:' + PATH_SEG + '+(?: ' + PATH_SEG + '+)*[\\\\/])*' + PATH_SEG + '*';
+  var POSIX_PATH = '(?:~\\/|\\/(?:' + POSIX_ROOTS + ')(?=\\/|[\\s.,;:)\\]]|$))[^\\s"\'`<>|]*';
+  var PATH_IN_TEXT = new RegExp('(^|[\\s(\\[{"\'<>=,;])(' + WIN_PATH + '|' + POSIX_PATH + ')', 'g');
+  var WHOLE_PATH = new RegExp('^(?:' + WIN_START + '|~\\/|\\/(?:' + POSIX_ROOTS + ')(?:\\/|$))');
+
+  function trimPath(text) {
+    // Sentence punctuation after a path is not part of it.
+    return text.replace(/[.,;:!?)\]}'"]+$/, '');
+  }
+  function pathLink(text) {
+    var link = el('span', 'path-link', text);
+    link.dataset.path = text;
+    link.setAttribute('role', 'link');
+    link.tabIndex = 0;
+    link.title = 'Open in ' + (/^[A-Za-z]:|^%|^~\\/.test(text) || navigator.platform.indexOf('Win') === 0 ? 'File Explorer' : 'your file manager');
+    return link;
+  }
+  function linkPaths(root) {
+    if (!root) return;
+    // Inline code that is a whole path.
+    Array.prototype.forEach.call(root.querySelectorAll('code'), function (code) {
+      if (code.closest('pre, .code, .path-link')) return;
+      var text = code.textContent.trim();
+      if (!text || /\n/.test(text) || !WHOLE_PATH.test(text) || /^[\\/]{2}/.test(text)) return;
+      var link = pathLink(text);
+      code.parentNode.replaceChild(link, code);
+      link.textContent = '';
+      link.appendChild(code);
+    });
+    // Paths in running text.
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        var parent = node.parentNode;
+        if (!parent || parent.closest('pre, code, a, .code, .path-link, button')) return NodeFilter.FILTER_REJECT;
+        return /[A-Za-z]:[\\/]|~[\\/]|%[\\/]|\/(?:[A-Za-z])/.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(function (node) {
+      var text = node.nodeValue;
+      var out = document.createDocumentFragment();
+      var last = 0;
+      var found = false;
+      PATH_IN_TEXT.lastIndex = 0;
+      var m;
+      while ((m = PATH_IN_TEXT.exec(text))) {
+        var start = m.index + m[1].length;
+        var raw = trimPath(m[2]);
+        if (raw.length < 3 || /^[A-Za-z]:[\\/]?$/.test(raw) && raw.length < 3) continue;
+        out.appendChild(document.createTextNode(text.slice(last, start)));
+        out.appendChild(pathLink(raw));
+        last = start + raw.length;
+        found = true;
+        PATH_IN_TEXT.lastIndex = last;
+      }
+      if (!found) return;
+      out.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(out, node);
+    });
+  }
+  function openPathLink(link) {
+    if (!api.revealPath) return;
+    api.revealPath(link.dataset.path).then(function (r) {
+      if (!r || !r.ok) { toast((r && r.message) || 'Could not open that place.', true); return; }
+      if (r.missing) toast('That is not there yet; opened ' + r.opened + ' instead.');
+    });
+  }
+
   // --------------------------------------------------- shell block progress
   // A shell block in a reply being written shows its newest line, rippling;
   // a block whose command is running steps through its lines, rippling; a
@@ -2891,6 +2978,8 @@
     document.addEventListener('click', function (e) {
       var link = e.target.closest('a[data-external]');
       if (link) { e.preventDefault(); api.openExternal(link.getAttribute('href')); return; }
+      var place = e.target.closest('.path-link');
+      if (place) { e.preventDefault(); openPathLink(place); return; }
       var action = e.target.closest('.code-actions button');
       if (!action) return;
       var block = action.closest('.code');
@@ -2974,6 +3063,11 @@
     });
 
     document.addEventListener('keydown', function (e) {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.classList && e.target.classList.contains('path-link')) {
+        e.preventDefault();
+        openPathLink(e.target);
+        return;
+      }
       if (!e.ctrlKey || e.altKey) return;
       if (/^[1-9]$/.test(e.key)) {
         var key = state.order[Number(e.key) - 1];

@@ -285,6 +285,7 @@ describe('desktop app renderer', () => {
     app.status({ state: 'online', hello: { allowAnyCommand: true, tabs: [], extensions: [{ clientId: 1, browser: 'Opera GX' }], mediaDir: 'C:\\m' } });
     app.$('#btn-settings').click();
     expect(app.$('#settings').hidden).toBe(false);
+    app.$$('.set-nav-item').find((b) => b.textContent === 'Browsers').click();
     expect([...app.doc.querySelectorAll('.set-browser')].map((b) => b.textContent)).toEqual(['Opera GX']);
     app.$('.set-add').click();
     await app.until(() => !app.$('#onboarding').hidden);
@@ -524,8 +525,13 @@ describe('desktop app renderer', () => {
     app.key(',');
     await app.flush();
     expect(app.$('#settings').hidden).toBe(false);
+    // Sections in a list: General first, then Replies, Browsers, Appearance, About.
+    expect(app.$$('.set-nav-item').map((b) => b.textContent)).toEqual(['General', 'Replies', 'Browsers', 'Appearance', 'About']);
+    const section = (name) => app.$$('.set-nav-item').find((b) => b.textContent === name).click();
+    section('About');
     expect(app.$('.gh-repo').textContent).toBe('inayoo / WebLLM');
     expect(app.$$('.gh-stat-value').map((v) => v.textContent)).toEqual(['1.2k', '56', '7', '0.3.0']);
+    section('General');
     expect(app.$('.set-path-value').textContent).toBe('C:\\Users\\me\\LLM2Shell\\projects');
     // Default folder
     [...app.doc.querySelectorAll('.set-path button')].find((b) => b.textContent === 'Change').click();
@@ -533,6 +539,7 @@ describe('desktop app renderer', () => {
     expect(app.$('.set-path-value').textContent).toBe('D:\\work');
     expect(app.sent.filter((m) => m.type === 'sandbox.set').at(-1)).toMatchObject({ defaultRoot: 'D:\\work' });
     // Bubble colour: light colours get dark text.
+    section('Appearance');
     const yellow = app.$$('.swatch').find((s) => s.title.includes('#F5C542'));
     yellow.click();
     const root = app.doc.documentElement.style;
@@ -543,6 +550,7 @@ describe('desktop app renderer', () => {
     expect(app.win.localStorage.getItem('llm2shell.bubble')).toBe('#343541');
     expect(app.$$('.swatch').length).toBeGreaterThan(20);
     // The sandbox switch in Settings is the same setting as the lock.
+    section('General');
     app.$('.set-row .switch').click();
     app.dialogButton('Turn off').click();
     await app.flush();
@@ -877,13 +885,20 @@ describe('desktop app renderer', () => {
     expect(app.$('#composer-files').children).toHaveLength(0);
   });
 
-  it('hides the terminal by default and toggles it, remembering the choice', () => {
+  it('opens the side panel on Environment by default and toggles it, remembering the choice', () => {
     const app = boot();
     online(app);
-    expect(app.$('#app').classList.contains('drawer-open')).toBe(false);
-    app.$('#btn-toggle-terminal').click();
     expect(app.$('#app').classList.contains('drawer-open')).toBe(true);
-    expect(app.win.localStorage.getItem('llm2shell.drawer')).toBe('open');
+    expect(app.$$('.seg-btn').map((b) => b.textContent)).toEqual(['Environment', 'Terminal', 'Media']);
+    expect(app.$('.seg-btn.on').dataset.panel).toBe('environment');
+    expect(app.$('#env-view').hidden).toBe(false);
+    expect(app.$('#drawer-tools select')).toBeNull(); // no folder drop-down
+    app.$('#btn-toggle-terminal').click();
+    expect(app.$('#app').classList.contains('drawer-open')).toBe(false);
+    expect(app.win.localStorage.getItem('llm2shell.drawer')).toBe('closed');
+    app.key('`');
+    expect(app.$('#app').classList.contains('drawer-open')).toBe(true);
+    expect(app.$('#term-views').hidden).toBe(false);
     app.key('`');
     expect(app.$('#app').classList.contains('drawer-open')).toBe(false);
     app.$('#btn-media').click();
@@ -892,6 +907,74 @@ describe('desktop app renderer', () => {
     expect(app.$('#btn-close-drawer')).toBeNull(); // the top bar's panel button hides it
     app.$('#btn-toggle-terminal').click();
     expect(app.$('#app').classList.contains('drawer-open')).toBe(false);
+  });
+
+  it('shows git, a context estimate and background apps in Environment, and switches branches out of view', async () => {
+    const app = boot();
+    const tab = { ...TABS[0], workspace: 'C:\\code\\shop' };
+    online(app, [tab]);
+    await app.until(() => app.sent.some((m) => m.type === 'git.info'));
+    const ask = app.sent.find((m) => m.type === 'git.info');
+    expect(ask.cwd).toBe('C:\\code\\shop');
+    const info = { root: 'C:\\code\\shop', remote: 'origin', url: 'https://github.com/me/shop.git', repo: 'me/shop', branch: 'main', detached: false, branches: ['main', 'dev'], changes: 2 };
+    app.event({ type: 'git.info', reqId: ask.reqId, info });
+    await app.until(() => app.$('.env-repo'));
+    expect(app.$('.env-repo').textContent).toBe('me/shop');
+    expect(app.$('.env-branch .b-name').textContent).toBe('main');
+    // Cards in order: git, the estimate, then the apps.
+    expect(app.$$('.env-title').map((t) => t.textContent)).toEqual(['Git', 'Context · estimate', 'Running in the background']);
+    app.$('.env-branch').click();
+    app.$$('.env-branch-item').find((b) => b.textContent === 'dev').click();
+    await app.until(() => app.sent.some((m) => m.type === 'git.switch'));
+    const sw = app.sent.find((m) => m.type === 'git.switch');
+    expect(sw).toMatchObject({ cwd: 'C:\\code\\shop', branch: 'dev' });
+    app.event({ type: 'git.switched', reqId: sw.reqId, ok: true, info: { ...info, branch: 'dev' } });
+    await app.until(() => app.actions('prefs').some((r) => r.payload.note));
+    expect(app.actions('prefs').find((r) => r.payload.note).payload.note).toContain('from main to dev');
+    // The note the AI gets with the next message stays out of the chat.
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [
+      { id: 'u0', role: 'user', markdown: 'Run the tests\n\n(WebLLM note: The user switched the git branch of me/shop from main to dev.)', files: [], done: true },
+      { id: 'm1', role: 'model', markdown: 'On it.', files: [], done: true }
+    ] });
+    expect(app.visible('.chat-view').querySelector('.msg-user .bubble').textContent.trim()).toBe('Run the tests');
+    expect(app.$('.ctx-total').textContent).not.toBe('');
+    expect(app.$$('.ctx-row .ctx-label').map((l) => l.textContent)).toEqual(['Messages', 'WebLLM instructions', 'Command results', 'Images', 'Reminders']);
+    expect(app.$('#env-view').textContent).toContain('Rough estimates');
+    // A background app: its time runs and Stop asks the bridge.
+    app.event({ type: 'apps', apps: [{ id: 3, command: 'npm run dev', cwd: 'C:\\code\\shop', key: '1:10', startedAt: Date.now() - 65000, pid: 42 }] });
+    expect(app.$('.app-cmd').textContent).toBe('npm run dev');
+    expect(app.$('.app-time').textContent).toBe('1:05');
+    app.$('.app-stop').click();
+    await app.until(() => app.sent.some((m) => m.type === 'app.stop'));
+    expect(app.sent.find((m) => m.type === 'app.stop')).toMatchObject({ id: 3 });
+  });
+
+  it('warns when a chat is near the context limit, with the bar split by what fills it', () => {
+    const app = boot();
+    online(app);
+    const long = 'x'.repeat(4 * 210000);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [
+      { id: 'u0', role: 'user', markdown: BRIEFING, files: [], done: true },
+      { id: 'm1', role: 'model', markdown: long, files: [], done: true }
+    ] });
+    app.$('#btn-toggle-terminal').click();
+    app.$('#btn-toggle-terminal').click();
+    expect(app.$$('.ctx-seg').length).toBe(2);
+    expect(app.$('.ctx-warn')).not.toBeNull();
+    expect(app.$('.ctx-warn').textContent).toContain('new chat');
+  });
+
+  it('sends results as text or a .md file, as set for each AI', async () => {
+    const app = boot();
+    online(app, [{ ...TABS[0], site: 'claude', resultsAsText: false }]);
+    app.key(',');
+    app.$$('.set-nav-item').find((b) => b.textContent === 'Replies').click();
+    expect(app.$$('.set-reply-name').map((n) => n.textContent)).toEqual(['Gemini', 'ChatGPT', 'Claude', 'DeepSeek']);
+    const claudeRow = app.$$('.set-reply-row').find((r) => r.textContent.includes('Claude'));
+    [...claudeRow.querySelectorAll('.set-seg-btn')].find((b) => b.textContent === 'Text').click();
+    await app.until(() => app.actions('prefs').length === 1);
+    expect(app.actions('prefs')[0]).toMatchObject({ key: '1:10', payload: { resultsAsText: true } });
+    expect(JSON.parse(app.win.localStorage.getItem('llm2shell.resultsText'))).toEqual({ claude: true });
   });
 
   it('folds the sidebar away and back, remembering the choice', () => {

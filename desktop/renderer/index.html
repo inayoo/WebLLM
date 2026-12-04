@@ -141,13 +141,15 @@
     <section class="drawer" id="drawer" aria-label="Terminal and media">
       <div class="drawer-head">
         <div class="seg" role="tablist">
+          <button type="button" class="seg-btn" data-panel="environment" role="tab">Environment</button>
           <button type="button" class="seg-btn" data-panel="terminal" role="tab">Terminal</button>
           <button type="button" class="seg-btn" data-panel="media" role="tab">Media</button>
         </div>
         <div class="drawer-tools" id="drawer-tools"></div>
       </div>
       <div class="drawer-body">
-        <div id="term-views" class="term-views"></div>
+        <div id="env-view" class="env-view"></div>
+        <div id="term-views" class="term-views" hidden></div>
         <div id="media-views" class="media-views" hidden></div>
       </div>
       <form class="term-input" id="term-form" autocomplete="off">

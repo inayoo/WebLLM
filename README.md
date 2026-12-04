@@ -581,6 +581,21 @@ as soon as it runs.
   after you update LLM2Shell. Agentic mode turns off in those tabs.
 - **Terminal.** The terminal is a side panel you can hide (`Ctrl+``, the
   sidebar's **Terminal**, or the panel button at the top right).
+- **Environment.** The side panel opens on **Environment** (then Terminal and
+  Media). For the chat's folder it shows the git repository and branch when it
+  has a remote; pick another branch to switch, and the AI is told with your
+  next message, out of view. Below it is a rough estimate of how much of the
+  AI's context the chat uses (0 to 250K tokens), split into messages, WebLLM's
+  instructions, command results, images and reminders, with a nudge to start a
+  new chat near the limit. Last come the apps running in the background, with
+  how long each has run and a **Stop** button.
+- **Background apps.** For anything that keeps running (a dev server, a game, a
+  GUI app, a watcher) the AI uses `llm2shell start <command>`. It runs in its
+  own hidden terminal with no time limit; the AI hears back with the output and
+  exit code when the app exits or you stop it in Environment.
+- **Replies as text or a file.** Settings → Replies sets, per AI, whether
+  command results go back as a .md file or as text (free plans limit uploads).
+  Screenshots still go as images.
 - **Hide the sidebar.** The panel button next to the GitHub icon folds the
   sidebar away; the same button at the top left brings it back. The choice is
   remembered, and so are the window's size, place and maximized state. Each chat has

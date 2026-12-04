@@ -62,6 +62,8 @@ const HELP = [
   '  llm2shell screenshot <app or title>   Capture one window, e.g. `llm2shell screenshot notepad`.',
   '  llm2shell attach <path> [<path> ...]  Attach files (images, PDF, documents, code) to the result.',
   '  llm2shell show <path> [<path> ...]    Show files to the user in the LLM2Shell desktop app.',
+  '  llm2shell start <command>             Run an app that keeps running (server, game, GUI, watcher) in the background;',
+  '                                        its output comes back when it stops.',
   '  llm2shell mcp                         List the configured MCP servers and their tools.',
   '  llm2shell mcp <server>                Show each tool of one server with its input schema.',
   '  llm2shell mcp <server> <tool> <json>  Call a tool, e.g. llm2shell mcp files read_file {"path":"a.txt"}'

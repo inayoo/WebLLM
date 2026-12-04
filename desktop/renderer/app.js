@@ -31,6 +31,12 @@
   var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you.)';
   var GITHUB_URL = 'https://github.com/inayoo/WebLLM';
   var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)\s*$/;
+  // Notes WebLLM passes to the AI out of your view (a branch switch).
+  var HIDDEN_NOTE_RE = /\s*\(WebLLM note: [^)]*\)/g;
+  function withoutNotes(text) { return String(text || '').replace(HIDDEN_NOTE_RE, '').replace(SHELL_REMINDER_RE, ''); }
+  function readResultsText() {
+    try { return JSON.parse(store.get('llm2shell.resultsText') || '{}') || {}; } catch (e) { return {}; }
+  }
 
   var store = {
     get: function (key) { try { return window.localStorage.getItem(key); } catch (e) { return null; } },
@@ -49,8 +55,13 @@
     order: [],
     active: null,          // null = the "new chat" screen
     picked: false,         // the user chose a chat or New chat at least once
-    panel: 'terminal',
-    drawer: store.get('llm2shell.drawer') === 'open',
+    panel: 'environment',  // the side panel opens on Environment
+    drawer: store.get('llm2shell.drawer') !== 'closed',
+    apps: [],              // background apps the AI started (llm2shell start)
+    git: new Map(),        // folder -> { info, at } for the Environment panel
+    branchMenu: false,
+    settingsSection: 'general',
+    resultsText: readResultsText(), // site -> true: results go back as text
     newMode: store.get('llm2shell.newMode') || 'agentic',
     newModel: null,        // { id, label } chosen on the new chat screen
     newWorkspace: store.get('llm2shell.workspace') || '', // folder new chats open in
@@ -420,12 +431,31 @@
     req(s.key, 'history').then(function (reply) { if (!reply.ok) s.historyAsked = false; });
   }
 
+  // Each tab sends results as a .md file or as text, as set per AI.
+  var prefsAsked = new Map(); // key -> the value last asked for
+  function syncPrefs(tab) {
+    if (!online() || tab.connected === false) return;
+    var want = state.resultsText[siteOf(tab)] === true;
+    if (Boolean(tab.resultsAsText) === want || prefsAsked.get(tab.key) === want) return;
+    prefsAsked.set(tab.key, want);
+    req(tab.key, 'prefs', { resultsAsText: want }).then(function (r) {
+      if (!r || !r.ok) prefsAsked.delete(tab.key);
+    });
+  }
+  function setResultsText(site, on) {
+    state.resultsText[site] = on;
+    store.set('llm2shell.resultsText', JSON.stringify(state.resultsText));
+    state.tabs.forEach(function (t) { prefsAsked.delete(t.key); syncPrefs(t); });
+    renderSettings();
+  }
+
   function setTabs(list) {
     var seen = new Set();
     (list || []).forEach(function (tab) {
       seen.add(tab.key);
       state.tabs.set(tab.key, tab);
       if (state.order.indexOf(tab.key) === -1) state.order.push(tab.key);
+      syncPrefs(tab);
       session(tab.key).busy = tab.busy;
     });
     state.order = state.order.filter(function (key) {
@@ -857,7 +887,7 @@
   function autoNote(text) {
     var match = AUTO_NOTE.exec(text || '');
     if (!match) return null;
-    var auto = text.slice(match.index + match[1].length);
+    var auto = withoutNotes(text.slice(match.index + match[1].length)).trim();
     var file = (auto.match(/(?:attached as|Details are in) (\S+?\.md)\b/) || [])[1] || '';
     return {
       mine: text.slice(0, match.index).trim(),
@@ -892,7 +922,7 @@
       files.forEach(function (f) { chips.appendChild(el('span', 'chip', f === 'image' ? 'Image' : f)); });
       node.appendChild(chips);
     }
-    var shown = (markdown || '').replace(SHELL_REMINDER_RE, '');
+    var shown = withoutNotes(markdown).trim();
     if (shown) {
       var bubble = el('div', 'bubble md');
       bubble.innerHTML = md.render(shown);
@@ -1679,7 +1709,7 @@
       var foot = el('div', 'run-foot live', 'running…');
       node.appendChild(foot);
       s.termEl.appendChild(node);
-      run = { el: node, out: out, foot: foot, chars: 0 };
+      run = { el: node, out: out, foot: foot, chars: 0, source: msg.source, cmd: String(ev.command || '').length };
       s.runs.set(ev.reqId, run);
       markRunningBlock(s, ev.command, ev.reqId, true);
       while (s.termEl.children.length > MAX_RUNS) s.termEl.firstChild.remove();
@@ -1739,6 +1769,220 @@
     $('btn-show-sidebar').hidden = state.sidebar;
   }
 
+  // ------------------------------------------------------- environment
+  // The side panel's first page: the chat folder's git repository, an
+  // estimate of how much of the AI's context the chat uses, and the apps the
+  // AI left running in the background.
+  var CONTEXT_MAX = 250000;
+  var envTimer = null;
+
+  function envFolder() {
+    var tab = activeTab();
+    return tab ? (workspaceOf(tab) || (activeSession() && activeSession().lastCwd) || '') : defaultFolder();
+  }
+
+  function renderEnvironment(force) {
+    var view = $('env-view');
+    if (!view) return;
+    var visible = state.drawer && state.panel === 'environment';
+    if (envTimer && !visible) { clearInterval(envTimer); envTimer = null; }
+    if (!visible) return;
+    if (!envTimer) envTimer = setInterval(tickApps, 1000);
+    view.innerHTML = '';
+    var folder = envFolder();
+    var cached = folder ? state.git.get(folder) : null;
+    if (folder && online() && (force || !cached || Date.now() - cached.at > 15000) && !(cached && cached.loading)) {
+      state.git.set(folder, { info: cached ? cached.info : null, at: Date.now(), loading: true });
+      bridgeCall({ type: 'git.info', cwd: folder }).then(function (reply) {
+        state.git.set(folder, { info: reply.type === 'git.info' ? reply.info : null, at: Date.now() });
+        renderEnvironment();
+      });
+    }
+    var info = cached && cached.info;
+    if (info && info.remote) view.appendChild(gitCard(folder, info));
+    view.appendChild(contextCard());
+    view.appendChild(appsCard());
+  }
+
+  function envCard(title) {
+    var card = el('section', 'env-card');
+    card.appendChild(el('h4', 'env-title', title));
+    return card;
+  }
+
+  function gitCard(folder, info) {
+    var card = envCard('Git');
+    var repo = el('div', 'env-repo');
+    repo.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h11a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3z"/><path d="M5 16.5a3 3 0 0 1 3-3h11"/></svg>';
+    repo.appendChild(el('span', '', info.repo));
+    repo.title = info.url || info.root;
+    card.appendChild(repo);
+    var branch = button('', 'env-branch', 'Switch branches');
+    branch.innerHTML = '<svg class="b-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.7v8.6"/><path d="M18 10.2c0 4-6 3-11.2 6.6"/></svg>';
+    branch.appendChild(el('span', 'b-name', info.branch + (info.detached ? ' (detached)' : '')));
+    var chev = el('span', 'b-chev');
+    chev.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>';
+    branch.appendChild(chev);
+    branch.disabled = !online();
+    branch.onclick = function () { state.branchMenu = !state.branchMenu; renderEnvironment(); };
+    card.appendChild(branch);
+    if (info.changes) card.appendChild(el('div', 'env-note', info.changes === 1 ? '1 file changed and not committed' : info.changes + ' files changed and not committed'));
+    if (state.branchMenu) {
+      var list = el('div', 'env-branches');
+      info.branches.forEach(function (name) {
+        var item = button('', 'env-branch-item' + (name === info.branch ? ' on' : ''));
+        item.appendChild(el('span', '', name));
+        if (name === info.branch) item.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>');
+        item.onclick = function () { switchBranch(folder, info, name); };
+        list.appendChild(item);
+      });
+      if (!info.branches.length) list.appendChild(el('div', 'env-note', 'No other branches.'));
+      card.appendChild(list);
+    }
+    return card;
+  }
+
+  function switchBranch(folder, info, name) {
+    state.branchMenu = false;
+    if (name === info.branch) { renderEnvironment(); return; }
+    var from = info.branch;
+    bridgeCall({ type: 'git.switch', cwd: folder, branch: name }, 20000).then(function (reply) {
+      if (!reply.ok) { toast(reply.message || 'Could not switch branches.', true); renderEnvironment(true); return; }
+      state.git.set(folder, { info: reply.info, at: Date.now() });
+      toast('Switched to ' + name + '.');
+      // The AI hears of it with the next message, out of your view.
+      var key = state.active;
+      if (key) req(key, 'prefs', { note: 'The user switched the git branch of ' + info.repo + ' in ' + folder + ' from ' + from + ' to ' + name + '.' });
+      renderEnvironment();
+    });
+  }
+
+  // A rough count of the chat's tokens from what the app sees: about four
+  // characters a token, a fixed amount for each picture.
+  function contextEstimate(s) {
+    var parts = { messages: 0, instructions: 0, results: 0, files: 0, reminders: 0 };
+    if (!s) return parts;
+    s.messages.forEach(function (m) {
+      var text = m.markdown || '';
+      if (m.role === 'user' && AGENT_PROMPT.test(text)) { parts.instructions += text.length; return; }
+      var reminders = text.match(/\(WebLLM: you can run shell commands[^)]*\)/g) || [];
+      reminders.forEach(function (r) { parts.reminders += r.length; });
+      var note = m.role === 'user' ? autoNote(text) : null;
+      if (note) {
+        parts.results += note.text.length;
+        if (note.mine) parts.messages += note.mine.length;
+      } else {
+        parts.messages += withoutNotes(text).length;
+      }
+      (m.files || []).forEach(function (f) { if (f === 'image' || /\.(png|jpe?g|gif|webp)$/i.test(f)) parts.files += 4 * 1100; });
+    });
+    // What the AI's own commands printed went back in result files.
+    s.runs.forEach(function (run) {
+      if (run.source === 'agentic' || run.source === 'auto') parts.results += Math.min(run.chars || 0, 14000) + (run.cmd || 0) + 200;
+    });
+    Object.keys(parts).forEach(function (k) { parts[k] = Math.round(parts[k] / 4); });
+    return parts;
+  }
+
+  var CONTEXT_PARTS = [
+    { id: 'messages', label: 'Messages', color: '#a8c7fa' },
+    { id: 'instructions', label: 'WebLLM instructions', color: '#f28b82' },
+    { id: 'results', label: 'Command results', color: '#81c995' },
+    { id: 'files', label: 'Images', color: '#fdd663' },
+    { id: 'reminders', label: 'Reminders', color: '#c58af9' }
+  ];
+
+  function tokens(n) { return n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'K' : String(n); }
+
+  function contextCard() {
+    var card = envCard('Context · estimate');
+    var s = activeSession();
+    if (!s) { card.appendChild(el('div', 'env-note', 'Open a chat to see how much of the AI’s memory it uses.')); return card; }
+    var parts = contextEstimate(s);
+    var total = CONTEXT_PARTS.reduce(function (sum, p) { return sum + parts[p.id]; }, 0);
+    var ratio = total / CONTEXT_MAX;
+    var head = el('div', 'ctx-head');
+    head.appendChild(el('span', 'ctx-total', tokens(total)));
+    head.appendChild(el('span', 'ctx-of', 'of ' + tokens(CONTEXT_MAX) + ' · ' + Math.min(100, Math.round(ratio * 100)) + '%'));
+    card.appendChild(head);
+    // The bar is made of the parts, in their colours.
+    var bar = el('div', 'ctx-bar' + (ratio >= 0.8 ? ' full' : ''));
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', 'About ' + tokens(total) + ' of ' + tokens(CONTEXT_MAX) + ' tokens');
+    CONTEXT_PARTS.forEach(function (p) {
+      if (!parts[p.id]) return;
+      var seg = el('span', 'ctx-seg');
+      seg.style.width = Math.min(100, (parts[p.id] / CONTEXT_MAX) * 100) + '%';
+      seg.style.background = p.color;
+      seg.title = p.label + ': about ' + tokens(parts[p.id]);
+      bar.appendChild(seg);
+    });
+    card.appendChild(bar);
+    CONTEXT_PARTS.forEach(function (p) {
+      var row = el('div', 'ctx-row');
+      var dot = el('span', 'ctx-dot');
+      dot.style.background = p.color;
+      row.appendChild(dot);
+      row.appendChild(el('span', 'ctx-label', p.label));
+      row.appendChild(el('span', 'ctx-value', tokens(parts[p.id])));
+      card.appendChild(row);
+    });
+    if (ratio >= 0.8) {
+      var warn = el('div', 'ctx-warn');
+      warn.appendChild(el('span', '', ratio >= 1
+        ? 'This chat has more than the AI can keep in mind. It forgets the start; continue in a new chat.'
+        : 'This chat is getting long. The AI may start to forget the start of it; a new chat works better.'));
+      var fresh = button('New chat', 'btn small');
+      fresh.onclick = function () { selectSession(null); };
+      warn.appendChild(fresh);
+      card.appendChild(warn);
+    }
+    card.appendChild(el('div', 'env-note', 'Rough estimates: about 4 characters a token, counted from what WebLLM sees of this chat. The AI site’s own count is different, and older messages it no longer shows are not counted.'));
+    return card;
+  }
+
+  function appsCard() {
+    var card = envCard('Running in the background');
+    if (!state.apps.length) {
+      card.appendChild(el('div', 'env-note', 'Nothing is running. When the AI starts an app that keeps running (with llm2shell start), it shows here with a Stop button.'));
+      return card;
+    }
+    state.apps.forEach(function (app) {
+      var row = el('div', 'app-row');
+      row.innerHTML = '<svg class="app-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9h17"/></svg>';
+      var text = el('div', 'app-text');
+      text.appendChild(el('div', 'app-cmd', app.command));
+      var where = app.cwd || '';
+      var owner = app.key && app.key !== state.active && state.tabs.get(app.key);
+      text.appendChild(el('div', 'app-dir', (owner ? (owner.title || 'Another chat') + ' · ' : '') + where));
+      text.title = app.command + (app.pid ? '\nProcess ' + app.pid : '');
+      row.appendChild(text);
+      var time = el('span', 'app-time', elapsed(app.startedAt));
+      time.dataset.since = String(app.startedAt);
+      row.appendChild(time);
+      var stop = button('', 'app-stop', 'Stop this app; the AI gets its output');
+      stop.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg><span>Stop</span>';
+      stop.onclick = function () {
+        stop.disabled = true;
+        bridgeCall({ type: 'app.stop', id: app.id }).then(function (r) { if (!r.ok) toast('That app had already stopped.'); });
+      };
+      row.appendChild(stop);
+      card.appendChild(row);
+    });
+    card.appendChild(el('div', 'env-note', 'The AI gets an app’s output when it stops.'));
+    return card;
+  }
+
+  function elapsed(since) {
+    var s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    var two = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + two(m) + ':' + two(sec) : m + ':' + two(sec);
+  }
+  function tickApps() {
+    document.querySelectorAll('#env-view .app-time').forEach(function (t) { t.textContent = elapsed(Number(t.dataset.since)); });
+  }
+
   function setDrawer(open, panel) {
     if (panel) state.panel = panel;
     state.drawer = open;
@@ -1749,8 +1993,10 @@
   function renderDrawer() {
     $('app').classList.toggle('drawer-open', state.drawer);
     document.querySelectorAll('.seg-btn').forEach(function (b) { b.classList.toggle('on', b.dataset.panel === state.panel); });
+    $('env-view').hidden = state.panel !== 'environment';
     $('term-views').hidden = state.panel !== 'terminal';
     $('media-views').hidden = state.panel !== 'media';
+    renderEnvironment();
     $('term-form').style.display = state.panel === 'terminal' ? '' : 'none';
     var tools = $('drawer-tools');
     tools.innerHTML = '';
@@ -1761,25 +2007,11 @@
     var cwd = (s && s.lastCwd) || sessionCwd(tab);
     input.placeholder = !tab ? 'Open a chat to use its terminal' : (cwd ? 'Run in ' + cwd : 'Run a command in this chat’s shell');
     if (!tab) return;
-    if (state.panel === 'terminal') {
-      if (tab.sessions && tab.sessions.length > 1) {
-        var select = el('select');
-        select.title = 'Shell session for this chat';
-        tab.sessions.forEach(function (sess) {
-          var opt = el('option', '', sess.name + (sess.type === 'ssh' ? ' (ssh)' : ''));
-          opt.value = sess.id;
-          select.appendChild(opt);
-        });
-        select.value = tab.sessionId || '';
-        // A long name is cut short in the header; the tooltip has it whole.
-        var chosen = tab.sessions.filter(function (sess) { return sess.id === select.value; })[0];
-        if (chosen) select.title = 'Shell session for this chat: ' + chosen.name + (chosen.cwd ? ' (' + chosen.cwd + ')' : '');
-        select.onchange = function () {
-          if (s) s.lastCwd = '';
-          tabRequest('session', { sessionId: select.value });
-        };
-        tools.appendChild(select);
-      }
+    if (state.panel === 'environment') {
+      var refresh = button('Refresh', 'small', 'Read git again');
+      refresh.onclick = function () { state.git.clear(); renderEnvironment(true); };
+      tools.appendChild(refresh);
+    } else if (state.panel === 'terminal') {
       var clear = button('Clear', 'small');
       clear.onclick = function () {
         if (!s) return;
@@ -2024,22 +2256,75 @@
     return card;
   }
 
+  var SETTINGS_SECTIONS = [
+    { id: 'general', label: 'General' },
+    { id: 'replies', label: 'Replies' },
+    { id: 'browsers', label: 'Browsers' },
+    { id: 'appearance', label: 'Appearance' },
+    { id: 'about', label: 'About' }
+  ];
+
   function renderSettings() {
     var layer = $('settings');
-    var scrollTop = layer.querySelector('.set-panel') ? layer.querySelector('.set-panel').scrollTop : 0;
+    var oldBody = layer.querySelector('.set-body');
+    var scrollTop = oldBody ? oldBody.scrollTop : 0;
     layer.innerHTML = '';
     layer.onclick = function (e) { if (e.target === layer) closeSettings(); };
     var panel = el('div', 'set-panel');
+    var nav = el('nav', 'set-nav');
+    nav.appendChild(el('h2', '', 'Settings'));
+    SETTINGS_SECTIONS.forEach(function (sec) {
+      var item = button(sec.label, 'set-nav-item' + (state.settingsSection === sec.id ? ' on' : ''));
+      item.onclick = function () { state.settingsSection = sec.id; renderSettings(); layer.querySelector('.set-body').scrollTop = 0; };
+      nav.appendChild(item);
+    });
+    panel.appendChild(nav);
+    var main = el('div', 'set-body');
     var head = el('div', 'set-head');
-    head.appendChild(el('h2', '', 'Settings'));
+    head.appendChild(el('h2', '', SETTINGS_SECTIONS.filter(function (x) { return x.id === state.settingsSection; })[0].label));
     var close = button('', 'icon-btn', 'Close (Esc)');
     close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
     close.onclick = closeSettings;
     head.appendChild(close);
-    panel.appendChild(head);
+    main.appendChild(head);
+    var section = state.settingsSection;
+    if (section === 'general') settingsGeneral(main);
+    else if (section === 'replies') settingsReplies(main);
+    else if (section === 'browsers') settingsBrowsers(main);
+    else if (section === 'appearance') settingsAppearance(main);
+    else main.appendChild(githubCard());
+    panel.appendChild(main);
+    layer.appendChild(panel);
+    main.scrollTop = scrollTop;
+  }
 
-    panel.appendChild(githubCard());
+  function settingsReplies(panel) {
+    var box = el('section', 'set-section');
+    box.appendChild(el('p', 'set-lead', 'How command results go back to each AI. A .md file keeps the chat tidy; text saves the file uploads that free plans limit. Screenshots and other pictures still go as images.'));
+    Object.keys(SITES).forEach(function (site) {
+      var row = el('div', 'set-reply-row');
+      var name = el('span', 'set-reply-name');
+      name.appendChild(siteIcon(site));
+      name.appendChild(el('span', '', SITES[site].name));
+      row.appendChild(name);
+      var seg = el('div', 'set-seg');
+      seg.setAttribute('role', 'radiogroup');
+      seg.setAttribute('aria-label', SITES[site].name + ' results');
+      [['.md file', false], ['Text', true]].forEach(function (opt) {
+        var on = (state.resultsText[site] === true) === opt[1];
+        var b = button(opt[0], 'set-seg-btn' + (on ? ' on' : ''));
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(on));
+        b.onclick = function () { setResultsText(site, opt[1]); };
+        seg.appendChild(b);
+      });
+      row.appendChild(seg);
+      box.appendChild(row);
+    });
+    panel.appendChild(box);
+  }
 
+  function settingsGeneral(panel) {
     // Safety
     var safety = el('section', 'set-section');
     safety.appendChild(el('h3', '', 'Safety'));
@@ -2083,8 +2368,9 @@
     }
     folders.appendChild(pathBox);
     panel.appendChild(folders);
+  }
 
-    // Browsers
+  function settingsBrowsers(panel) {
     var browsers = el('section', 'set-section');
     browsers.appendChild(el('h3', '', 'Browsers'));
     var list = el('div', 'set-browsers');
@@ -2104,8 +2390,9 @@
     add.onclick = function () { closeSettings(); openOnboarding(); };
     browsers.appendChild(add);
     panel.appendChild(browsers);
+  }
 
-    // Appearance
+  function settingsAppearance(panel) {
     var look = el('section', 'set-section');
     look.appendChild(el('h3', '', 'Your chat bubble'));
     var preview = el('div', 'bubble-preview');
@@ -2136,9 +2423,6 @@
       look.appendChild(g);
     });
     panel.appendChild(look);
-
-    layer.appendChild(panel);
-    panel.scrollTop = scrollTop;
   }
 
   // ---------------------------------------------------------- Agentic mode
@@ -3224,6 +3508,7 @@
     var was = state.status.state;
     state.status = status;
     if (status.hello) state.hello = status.hello;
+    if (status.hello && Array.isArray(status.hello.apps)) state.apps = status.hello.apps;
     if (status.state === 'online' && status.hello && status.hello.extensions) state.extensions = status.hello.extensions;
     if (status.state !== 'online') state.extensions = [];
     // Open pairing the moment the bridge comes up during setup.
@@ -3250,6 +3535,10 @@
       case 'tabs': setTabs(msg.tabs); break;
       case 'chat.update': applyChatUpdate(msg); break;
       case 'term': applyTerm(msg); break;
+      case 'apps':
+        state.apps = Array.isArray(msg.apps) ? msg.apps : [];
+        renderEnvironment();
+        break;
       case 'chat.media': applyChatMedia(msg); break;
       case 'notice': applyNotice(msg); break;
       case 'extensions':

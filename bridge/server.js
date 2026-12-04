@@ -53,6 +53,8 @@ const LocalTools = require('../src/bridge/tools');
 const MediaStore = require('../src/bridge/mediaStore');
 const safetyNet = require('../src/bridge/safetyNet');
 const sandbox = require('../src/bridge/sandbox');
+const { BackgroundApps } = require('../src/bridge/backgroundApps');
+const gitInfo = require('../src/bridge/gitInfo');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8765;
@@ -116,6 +118,27 @@ function createBridgeServer(options = {}) {
     const text = JSON.stringify(obj);
     for (const c of desktops()) if (c !== except) c.sendRaw(text);
   }
+  // Apps the AI started with `llm2shell start`. The desktop app lists them
+  // and can stop them; when one stops, its tab gets the output for the AI.
+  const apps = options.apps || new BackgroundApps({
+    executor,
+    onChange: () => broadcastDesktops({ type: 'apps', apps: apps.list() }),
+    onDone: (app, res) => {
+      const owner = [...clients].find((c) => c.id === app.clientId);
+      const done = { type: 'background.done', tabId: app.tabId, app: { id: app.id, command: app.command, cwd: app.cwd }, ...res };
+      if (owner && owner.role === 'extension') owner.sendRaw(JSON.stringify(done));
+      if (app.key) {
+        const reqId = 'app' + app.id + '-done';
+        const ev = (event) => broadcastDesktops({ type: 'term', key: app.key, source: 'agentic', event: { ...event, reqId } });
+        const why = res.stoppedByUser ? 'stopped from WebLLM' : 'exited';
+        ev({ type: 'run.started', reqId, command: '[background app ' + app.id + ' ' + why + '] ' + app.command, startTime: new Date(app.startedAt).toISOString(), cwd: app.cwd });
+        if (res.stdout) ev({ type: 'output', reqId, stream: 'stdout', data: res.stdout });
+        if (res.stderr) ev({ type: 'output', reqId, stream: 'stderr', data: res.stderr });
+        ev({ type: 'result', reqId, command: app.command, exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr, status: res.exitCode === 0 ? 'success' : 'failed', endTime: new Date().toISOString() });
+      }
+    }
+  });
+
   function tabList() {
     const list = [];
     for (const c of extensions()) {
@@ -236,7 +259,7 @@ function createBridgeServer(options = {}) {
           clients.add(client);
           send({
             type: 'hello.ok', version: VERSION, sessions: sessions.list(), allowAnyCommand, sandbox: { ...sandboxState }, clientId: client.id,
-            ...(client.role === 'desktop' ? { tabs: tabList(), mediaDir: media.root, extensions: extensionList() } : {}),
+            ...(client.role === 'desktop' ? { tabs: tabList(), mediaDir: media.root, extensions: extensionList(), apps: apps.list() } : {}),
             ...(client.role === 'extension' ? { desktops: desktops().length } : {})
           });
           if (client.role === 'desktop') announceDesktops();
@@ -477,6 +500,22 @@ function createBridgeServer(options = {}) {
           send({ type: 'sessions', reqId, sessions: sessions.list() });
           return;
 
+        // The Environment panel: stop a background app, read and switch git.
+        case 'app.stop':
+          if (client.role !== 'desktop') { send({ type: 'error', reqId, message: 'Only the desktop app can stop apps.' }); return; }
+          send({ type: 'app.stopping', reqId, ok: apps.stop(msg.id) });
+          return;
+        case 'git.info':
+          if (client.role !== 'desktop') { send({ type: 'error', reqId, message: 'Only the desktop app reads git.' }); return; }
+          send({ type: 'git.info', reqId, info: await gitInfo.info(typeof msg.cwd === 'string' ? msg.cwd : '') });
+          return;
+        case 'git.switch': {
+          if (client.role !== 'desktop') { send({ type: 'error', reqId, message: 'Only the desktop app switches branches.' }); return; }
+          const switched = await gitInfo.switchBranch(typeof msg.cwd === 'string' ? msg.cwd : '', String(msg.branch || ''));
+          send({ type: 'git.switched', reqId, ...switched });
+          return;
+        }
+
         case 'session.kill':
           sessions.kill(msg.sessionId);
           send({ type: 'session.killed', reqId, sessionId: msg.sessionId });
@@ -485,7 +524,12 @@ function createBridgeServer(options = {}) {
         case 'run':
         case 'run.auto':
         case 'run.any': {
-          const command = String(msg.command || '');
+          let command = String(msg.command || '');
+          // `llm2shell start <command>`: an app that keeps running goes to the
+          // background. The command inside gets the usual safety checks.
+          const startMatch = msg.type !== 'run.auto' && command.match(/^\s*llm2shell\s+start\s+([\s\S]+)$/i);
+          const background = Boolean(startMatch);
+          if (background) command = startMatch[1].trim();
           const automatic = msg.type === 'run.auto';
           if (msg.type === 'run.any' && !allowAnyCommand) {
             send({
@@ -592,7 +636,20 @@ function createBridgeServer(options = {}) {
           };
 
           let res;
-          if (builtIn) {
+          if (background && session && session.type === 'ssh') {
+            res = { exitCode: 1, stdout: '', stderr: 'Background apps run on this computer only. Select a local session.\n' };
+            onData(res.stderr, 'stderr');
+          } else if (background) {
+            const app = apps.start({ command, cwd, key, tabId: Number.isInteger(msg.tabId) ? msg.tabId : null, clientId: client.role === 'extension' ? client.id : null });
+            res = {
+              exitCode: 0,
+              stdout: 'Started in the background as app ' + app.id + ': ' + command + '\n' +
+                'It keeps running in its own hidden terminal. Its output and exit code come back to you when it stops, ' +
+                'when it exits or the user stops it in WebLLM. Do not wait for it or start it again.\n',
+              stderr: ''
+            };
+            onData(res.stdout, 'stdout');
+          } else if (builtIn) {
             res = await tools.run(command, { cwd, onData });
           } else if (session && session.type === 'ssh') {
             // Persistent SSH connection: reuse it instead of re-running `ssh`.
@@ -672,6 +729,7 @@ function createBridgeServer(options = {}) {
             wss.close(() => server.close(() => r()));
           });
           tools.close();
+          apps.stopAll();
           await folderWrites.configure('');
         }
       });

@@ -88,7 +88,9 @@ function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8', page 
     list.appendChild(reply);
     return reply;
   };
-  return { win, doc, composer, input, send, sent, calls, tick, updates, state, request, answering, addTurn };
+  const deliver = (message) => listeners[0](message, {}, () => {});
+  const until = async (fn) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise((r) => setTimeout(r, 5)); if (!fn()) throw new Error('condition not met'); };
+  return { win, doc, composer, input, send, sent, calls, tick, updates, state, request, answering, addTurn, deliver, until };
 }
 
 const block = (lang, code) => `<div class="md-code-block"><div class="md-code-block-banner-wrap"><div class="md-code-block-banner"><div><div><span>${lang}</span></div>` +
@@ -194,6 +196,34 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     const reply = await page.request('send', { text: 'What is in this picture?', files: [{ name: 'shot.png', type: 'image/png', data: Buffer.from('png').toString('base64') }] });
     expect(reply).toMatchObject({ ok: true });
     expect(messages).toEqual([{ files: ['shot.png'], text: 'What is in this picture?' }]);
+  });
+
+  it('sends results as text when set in WebLLM, and a background app’s output when it stops', async () => {
+    const page = setup();
+    await expect(page.request('prefs', { resultsAsText: true })).resolves.toMatchObject({ ok: true, resultsAsText: true });
+    expect(page.state().resultsAsText).toBe(true);
+    await page.request('agentic', { on: true });
+    page.addTurn('Check the date', block('powershell', 'Get-Date'));
+    for (let i = 0; i < 4; i++) page.tick();
+    const run = page.calls.find((c) => c.type === 'awt:run.any');
+    page.deliver({ type: 'awt:result', payload: { reqId: 'r' + (page.calls.indexOf(run) + 1), command: 'Get-Date', exitCode: 0, stdout: 'Wednesday\n', stderr: '' } });
+    await page.until(() => page.sent.length === 1);
+    expect(page.sent[0]).toMatch(/^### LLM2Shell result/);
+    expect(page.sent[0]).toContain('Wednesday');
+    expect(page.composer.querySelectorAll('.ds-animated-size-item').length).toBe(0); // no .md file
+    // An app started with llm2shell start stopped: the AI gets its output.
+    page.deliver({ type: 'awt:background.done', payload: { app: { id: 2, command: 'npm run dev' }, exitCode: 1, stdout: 'listening on 5173\n', stderr: '', seconds: 70, stoppedByUser: true } });
+    await page.until(() => page.sent.length === 2);
+    expect(page.sent[1]).toContain('Background app 2 was stopped by the user after 1 min 10 s.');
+    expect(page.sent[1]).toContain('listening on 5173');
+  });
+
+  it('passes a note from WebLLM on with the next message only', async () => {
+    const page = setup();
+    await page.request('prefs', { note: 'The user switched the git branch of me/shop from main to dev.' });
+    await page.request('send', { text: 'Run the tests' });
+    await page.request('send', { text: 'Thanks' });
+    expect(page.sent).toEqual(['Run the tests\n\n(WebLLM note: The user switched the git branch of me/shop from main to dev.)', 'Thanks']);
   });
 
   it('sends a desktop message through DeepSeek’s message box and waits while it answers', async () => {

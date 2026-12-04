@@ -958,6 +958,7 @@
       return lines.join('\n');
     }
     if (rec.sandbox) lines.push(sandboxNote(rec), '');
+    if (rec.background) lines.push('Background app ' + rec.background.id + ' ' + rec.background.how + ' after ' + duration(rec.background.seconds) + '.', '');
     lines.push('**Status:** ' + status + (rec.exitCode != null && !rec.invalid ? ' · **Exit code:** ' + rec.exitCode : ''));
     if (rec.command) lines.push('', '**Command**', mdFence(redact(rec.command)));
 
@@ -1019,7 +1020,7 @@
     // way a person would drop a file into Gemini, followed by any files an
     // LLM2Shell tool returned (screenshots, attached files, MCP images). If
     // Gemini does not take the report, fall back to pasting it as text.
-    if (config.attachResults && window.DataTransfer && window.File) {
+    if (config.attachResults && !state.resultsAsText && window.DataTransfer && window.File) {
       var files = resultFiles(rec).concat(queuedFileObjects(queued));
       var resultName = files[0].name;
       attachFiles(files, composer, input, config, function (attached, failed, aborted) {
@@ -1051,6 +1052,20 @@
       });
       return;
     }
+    // Results as text (your choice in WebLLM's settings, or a site without
+    // file uploads): the report is typed in. Pictures a tool returned, such
+    // as a screenshot, still go as files where the site takes them.
+    var pictures = state.resultsAsText && config.attachResults && window.DataTransfer && window.File
+      ? resultFiles(rec).slice(1).concat(queuedFileObjects(queued)) : [];
+    if (pictures.length) {
+      attachFiles(pictures, composer, input, config, function (attached, failed, aborted) {
+        if (state.autoSend !== autoSend || autoSend.pending !== pending) return;
+        if (aborted) { finish('Auto-send stopped because the ' + ai() + ' composer changed while attaching. The result is in this panel.'); return; }
+        typeAndSubmit(autoOutputFor(rec) + notAttachedNote(failed.map(function (name) { return { name: name }; })), attached.length,
+          'Sent command output to ' + ai() + '.', attached.length ? 480 : 12);
+      });
+      return;
+    }
     typeAndSubmit(autoOutputFor(rec) + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', 12);
 
     // Put text in the composer and click Send once Gemini enables it. With a
@@ -1058,6 +1073,7 @@
     function typeAndSubmit(text, attachments, done, maxAttempts) {
       // The queued message comes first, then LLM2Shell's note.
       if (queued && queued.text.trim()) text = queued.text.trim() + '\n\n' + text;
+      text = withHiddenNote(text);
       var expected = comparableInput(text);
       input.focus();
       applyInputValue(input, text);
@@ -1198,6 +1214,7 @@
       return sandboxNote(rec) + ' Details are in ' + attached[0] + '. Work inside that folder, or ask me to turn off the sandbox.';
     }
     var status = rec.invalid ? 'not executed' : rec.timedOut ? 'timed out' : rec.exitCode === 0 ? 'success' : 'failed';
+    if (rec.background) status = 'background app ' + rec.background.id + ' ' + rec.background.how;
     var text = 'LLM2Shell result attached as ' + attached[0] + ' (' + status +
       (rec.exitCode != null && !rec.invalid ? ', exit code ' + rec.exitCode : '') + ')';
     if (attached.length === 1 && !(failed && failed.length)) return text + '. Read the file and continue.';
@@ -1599,6 +1616,34 @@
       if (AUTO_RUN_ANY_LANGS.indexOf(normLang(detectLang(pre, pre.querySelector('code')))) !== -1) count++;
     });
     return count;
+  }
+
+  // An app the AI started with `llm2shell start` stopped. Its output goes
+  // back as a result once nothing else is on its way and the AI is idle.
+  function deliverBackgroundDone(p, tries) {
+    var app = p.app || {};
+    var how = p.stoppedByUser ? 'was stopped by the user' : 'exited';
+    var text = '[LLM2Shell] Background app ' + app.id + ' (' + app.command + ') ' + how + ' after ' + duration(p.seconds) + ', exit code ' + p.exitCode + '.\n';
+    if (!tries) appendOut(text, 'stdout');
+    var autoSend = state.autoSend;
+    if (!autoSend) return;
+    if (autoSend.pending || geminiBusy() || (state.autoRun && state.autoRun.pending)) {
+      if (tries < 300) later(function () { deliverBackgroundDone(p, tries + 1); }, 2000);
+      return;
+    }
+    var rec = {
+      reqId: 'bg_' + app.id + '_' + Date.now(), command: app.command, exitCode: p.exitCode,
+      stdout: p.stdout || '', stderr: p.stderr || '', timedOut: false,
+      background: { id: app.id, how: how, seconds: p.seconds }
+    };
+    autoSend.pending = { reqId: rec.reqId };
+    sendResultAutomatically(rec);
+  }
+  function duration(seconds) {
+    var s = Math.max(0, Number(seconds) || 0);
+    if (s < 60) return s + ' s';
+    var m = Math.floor(s / 60);
+    return m < 60 ? m + ' min ' + (s % 60) + ' s' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
   }
 
   function multipleNote(rec) {
@@ -2132,6 +2177,9 @@
           );
         }
         sendRuntime({ type: 'awt:sessions' });
+        break;
+      case 'awt:background.done':
+        deliverBackgroundDone(p, 0);
         break;
       case 'awt:session.killed':
         if (state.sessionId === p.sessionId) state.sessionId = null;
@@ -2962,6 +3010,7 @@
       working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending)),
       queued: hasQueue() ? { text: state.queued.text, files: state.queued.files.map(function (f) { return f.name; }) } : null,
       model: currentModel(),
+      resultsAsText: Boolean(state.resultsAsText),
       // On/off switches next to the message box (DeepSeek's DeepThink and Search).
       switches: currentSwitches(),
       site: state.config.site,
@@ -3147,7 +3196,17 @@
   }
 
   // Put text (and files) in the composer and press Send once it is ready.
+  // A note the desktop app asked to pass on with the next message, which
+  // the app keeps out of its view: "(WebLLM note: ...)".
+  function withHiddenNote(text) {
+    if (!state.hiddenNote) return text;
+    var out = String(text || '').replace(/\s+$/, '') + '\n\n' + state.hiddenNote;
+    state.hiddenNote = '';
+    return out;
+  }
+
   function sendFromDesktop(text, files, respond, tries) {
+    if (!tries) text = withHiddenNote(text);
     var config = state.config.autoSend;
     var input = findInput();
     var composer = input && config && input.closest(config.composer);
@@ -3335,6 +3394,13 @@
         return;
       case 'models':
         listModels(done);
+        return;
+      // Settings from the desktop app: results as text or a .md file, and a
+      // note to pass on with the next message.
+      case 'prefs':
+        if (typeof payload.resultsAsText === 'boolean') state.resultsAsText = payload.resultsAsText;
+        if (payload.note) state.hiddenNote = [state.hiddenNote, '(WebLLM note: ' + String(payload.note).replace(/[()]/g, '') + ')'].filter(Boolean).join(' ');
+        done({ ok: true, resultsAsText: state.resultsAsText });
         return;
       case 'switch':
         if (geminiBusy()) { done({ ok: false, message: 'Wait for ' + ai() + ' to finish before changing this.' }); return; }

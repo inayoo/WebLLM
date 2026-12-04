@@ -39,7 +39,7 @@ class CommandExecutor extends EventEmitter {
    * @param {(data:string, stream:'stdout'|'stderr')=>void} [opts.onData]
    * @returns {Promise<{exitCode:number,stdout:string,stderr:string,timedOut:boolean}>}
    */
-  run({ command, cwd, timeout = 60000, onData, automatic = false } = {}) {
+  run({ command, cwd, timeout = 60000, onData, onSpawn, automatic = false } = {}) {
     return new Promise((resolve) => {
       const isWin = process.platform === 'win32';
       const approved = automatic && !isWin && getAutoCommand(command);
@@ -92,6 +92,8 @@ class CommandExecutor extends EventEmitter {
         resolve({ exitCode: -1, stdout: '', stderr: '[spawn error] ' + err.message, timedOut: false });
         return;
       }
+
+      if (onSpawn) { try { onSpawn(child); } catch (_) {} }
 
       let stdout = '';
       let stderr = '';

@@ -267,7 +267,9 @@ function handleBridgeMessage(msg) {
     return;
   }
 
-  const tabId = msg.reqId != null ? pendingTabs.get(msg.reqId) : undefined;
+  // A background app that stopped goes to the tab that started it.
+  const tabId = msg.reqId != null ? pendingTabs.get(msg.reqId)
+    : msg.type === 'background.done' && Number.isInteger(msg.tabId) ? msg.tabId : undefined;
   if (msg.reqId != null && (msg.type === 'result' || msg.type === 'error')) {
     pendingTabs.delete(msg.reqId);
   }

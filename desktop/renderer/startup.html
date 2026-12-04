@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>WebLLM</title>
+  <!-- The window WebLLM shows at launch while it looks for an update, in the
+       style of the update window (desktop/update-window.ps1). The app sets
+       its text and progress with window.show(). -->
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+    body { font: 13px 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; color: #e3e3e3; -webkit-app-region: drag; user-select: none; }
+    .card { position: absolute; inset: 10px; border-radius: 18px; background: #1e1f20; border: 1px solid #2c2d2f; box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5); padding: 28px 30px 26px; display: flex; flex-direction: column; }
+    .brand { display: flex; align-items: center; gap: 10px; font: 600 15px 'Segoe UI Variable Display', 'Segoe UI', sans-serif; color: #e3e3e3; }
+    .brand svg { width: 22px; height: 22px; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+    h1 { margin: 26px 0 6px; font: 600 20px 'Segoe UI Variable Display', 'Segoe UI', sans-serif; }
+    p { margin: 0; color: #a8abaa; line-height: 1.45; min-height: 38px; }
+    .track { margin-top: auto; height: 6px; border-radius: 3px; background: #2f3033; overflow: hidden; position: relative; }
+    .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 3px; background: #a8c7fa; transition: width 240ms ease; }
+    .track.busy .fill { width: 34%; animation: sweep 1.3s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+    @keyframes sweep { from { transform: translateX(-110%); } to { transform: translateX(310%); } }
+    .foot { display: flex; justify-content: space-between; margin-top: 10px; font-size: 12px; color: #8e918f; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="4" y1="5" x2="20" y2="19"><stop offset="0" stop-color="#4796e3"/><stop offset="0.55" stop-color="#9177c7"/><stop offset="1" stop-color="#ca6673"/></linearGradient></defs>
+        <path d="M5 6l6 6-6 6" stroke="url(#g)"/><path d="M13.5 18h6" stroke="url(#g)"/>
+      </svg>
+      WebLLM
+    </div>
+    <h1 id="title">Checking for updates</h1>
+    <p id="detail">Making sure you have the latest version before WebLLM opens.</p>
+    <div class="track busy" id="track"><div class="fill" id="fill"></div></div>
+    <div class="foot"><span id="left">Version</span><span id="right"></span></div>
+  </div>
+  <script>
+    // state: { title, detail, percent (number, or null for busy), left, right }
+    window.show = function (state) {
+      if (state.title != null) document.getElementById('title').textContent = state.title;
+      if (state.detail != null) document.getElementById('detail').textContent = state.detail;
+      if (state.left != null) document.getElementById('left').textContent = state.left;
+      if (state.right != null) document.getElementById('right').textContent = state.right;
+      var track = document.getElementById('track');
+      var fill = document.getElementById('fill');
+      var busy = typeof state.percent !== 'number';
+      track.classList.toggle('busy', busy);
+      fill.style.width = busy ? '' : Math.max(2, Math.min(100, state.percent)) + '%';
+    };
+  </script>
+</body>
+</html>

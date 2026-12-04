@@ -604,12 +604,85 @@ app.on('will-quit', () => {
   if (bridgeChild) { try { bridgeChild.kill(); } catch (_) {} }
 });
 
-app.whenReady().then(() => {
-  // An update brings a new extension too: refresh its folder on every start.
-  if (PACKAGED) { try { syncExtension(); } catch (_) { /* set up later */ } }
+// At launch the installed app first looks for an update in a small window of
+// its own. A new version is downloaded and installed, and the app restarts in
+// it; with none (or offline, or slow) the app opens as usual.
+const STARTUP_CHECK_MS = 10000;     // longest wait for "is there an update?"
+const STARTUP_DOWNLOAD_MS = 300000; // longest wait for a download to finish
+function startupUpdate() {
+  if (!app.isPackaged || process.env.WEBLLM_NO_UPDATES === '1') return Promise.resolve(null);
+  let updater;
+  try { ({ autoUpdater: updater } = require('electron-updater')); } catch (error) {
+    logUpdate('startup check skipped: ' + error.message);
+    return Promise.resolve(null);
+  }
+  const splash = new BrowserWindow({
+    width: 440, height: 300, frame: false, resizable: false, maximizable: false, fullscreenable: false,
+    transparent: true, backgroundColor: '#00000000', show: false, center: true, skipTaskbar: false,
+    title: 'WebLLM', icon: fs.existsSync(ICON) ? nativeImage.createFromPath(ICON) : undefined,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  splash.once('ready-to-show', () => splash.show());
+  splash.loadFile(path.join(__dirname, 'renderer', 'startup.html'));
+  const paint = (state) => {
+    if (splash.isDestroyed()) return;
+    splash.webContents.executeJavaScript('window.show && window.show(' + JSON.stringify(state) + ')').catch(() => {});
+  };
+  splash.webContents.once('did-finish-load', () => paint({ left: 'Version ' + app.getVersion() }));
+
+  return new Promise((resolve) => {
+    let done = false;
+    let timer = null;
+    const handlers = {};
+    const finish = (why) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      Object.keys(handlers).forEach((name) => updater.removeListener(name, handlers[name]));
+      logUpdate('startup check: ' + why);
+      resolve(splash);
+    };
+    const wait = (ms, why) => { clearTimeout(timer); timer = setTimeout(() => finish(why), ms); };
+    handlers['update-not-available'] = () => finish('up to date');
+    handlers.error = (error) => finish('error ' + String(error && error.message || error).slice(0, 200));
+    handlers['update-available'] = (info) => {
+      wait(STARTUP_DOWNLOAD_MS, 'download took too long');
+      paint({ title: 'Updating WebLLM', detail: 'Downloading version ' + info.version + '. WebLLM opens in the new version when it is done.', percent: 0, right: 'Version ' + info.version });
+    };
+    handlers['download-progress'] = (progress) => {
+      wait(STARTUP_DOWNLOAD_MS, 'download took too long');
+      paint({ percent: Math.round(progress.percent || 0), right: Math.round(progress.percent || 0) + '%' });
+    };
+    handlers['update-downloaded'] = (info) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      paint({ title: 'Installing the update', detail: 'WebLLM restarts in version ' + info.version + ' in a moment.', percent: null, right: '' });
+      logUpdate('startup install ' + info.version);
+      // The install window takes over while the files are replaced.
+      showUpdateWindow(info.version).then(() => setTimeout(() => updater.quitAndInstall(true, true), 400));
+    };
+    Object.keys(handlers).forEach((name) => updater.on(name, handlers[name]));
+    updater.autoDownload = true;
+    updater.autoInstallOnAppQuit = true;
+    wait(STARTUP_CHECK_MS, 'no answer in time');
+    updater.checkForUpdates().catch((error) => finish('error ' + String(error && error.message || error).slice(0, 200)));
+  });
+}
+
+function launch(splash) {
   createWindow();
   startBridge();
   setupUpdates();
+  // The main window first, then the check window goes: with no window at all
+  // for a moment, the app would quit.
+  if (splash && !splash.isDestroyed()) win.once('ready-to-show', () => { if (!splash.isDestroyed()) splash.destroy(); });
+}
+
+app.whenReady().then(() => {
+  // An update brings a new extension too: refresh its folder on every start.
+  if (PACKAGED) { try { syncExtension(); } catch (_) { /* set up later */ } }
+  startupUpdate().then(launch, () => launch(null));
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 

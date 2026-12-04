@@ -3047,6 +3047,18 @@
     } else {
       mirror.noInputSince = 0;
     }
+    // Some sites (DeepSeek) draw a chat's messages only while its tab is in
+    // front: in a background tab the page stays empty, so neither the app nor
+    // Agentic mode can read it. Say so instead of showing an empty chat.
+    if (state.config.drawsOnlyWhenShown && tabHidden() && chatIdFromUrl() !== 'new' && state.config.mirror &&
+        !document.querySelector(state.config.mirror.turn)) {
+      if (!mirror.blankSince) mirror.blankSince = Date.now();
+      if (Date.now() - mirror.blankSince > 4000) {
+        return ai() + ' only shows this chat while its tab is in front. Bring the ' + ai() + ' tab to the front in your browser (its window can stay behind others).';
+      }
+    } else {
+      mirror.blankSince = 0;
+    }
     var places = document.querySelectorAll(PROBLEM_PLACES);
     for (var i = 0; i < places.length; i++) {
       var node = places[i];

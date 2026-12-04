@@ -218,6 +218,21 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     expect(page.sent[1]).toContain('listening on 5173');
   });
 
+  it('says to bring the tab to the front when a background tab shows no messages', () => {
+    const page = setup();
+    Object.defineProperty(page.doc, 'visibilityState', { value: 'hidden', configurable: true });
+    Object.defineProperty(page.doc, 'hidden', { value: true, configurable: true });
+    page.doc.querySelectorAll('[data-virtual-list-item-key]').forEach((n) => n.remove());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    page.tick();
+    expect(page.state().problem).toBe('');
+    clock.mockReturnValue(now + 5000);
+    page.tick();
+    expect(page.state().problem).toContain('DeepSeek only shows this chat while its tab is in front');
+    clock.mockRestore();
+  });
+
   it('passes a note from WebLLM on with the next message only', async () => {
     const page = setup();
     await page.request('prefs', { note: 'The user switched the git branch of me/shop from main to dev.' });

@@ -27,6 +27,8 @@
     // The reply itself, not the DeepThink reasoning above it (.ds-think-content):
     // code in the reasoning never runs.
     autoRun: { response: '.ds-assistant-message-main-content', folderWrites: true },
+    // DeepSeek lays out its messages only in a tab that is showing.
+    drawsOnlyWhenShown: true,
     // DeepThink and Search are switches under the message box. The desktop
     // app shows them and can flip them.
     switches: {

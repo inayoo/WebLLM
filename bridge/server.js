@@ -559,7 +559,12 @@ function createBridgeServer(options = {}) {
           // Built-in tools act on this computer even in an SSH session. The
           // read-only allowlist never reaches them.
           const builtIn = !automatic && LocalTools.isToolCommand(command);
-          if (!automatic && !builtIn) sessions.applyCd(sessionId, command);
+          // A plain cd moves the chat's folder here. It is not run again in
+          // the shell, which would start from the new folder ("cd test" would
+          // become test\test and fail although the move worked). A cd to a
+          // folder that does not exist still runs, so the shell reports it.
+          const movedTo = !automatic && !builtIn && !background && sessions.applyCd(sessionId, command) &&
+            !(session && session.type === 'ssh');
           const cwd = session && session.type === 'ssh' ? os.homedir() : sessions.resolveCwd(sessionId);
           const startTime = new Date().toISOString();
 
@@ -638,7 +643,10 @@ function createBridgeServer(options = {}) {
           };
 
           let res;
-          if (stopMatch) {
+          if (movedTo) {
+            res = { exitCode: 0, stdout: 'Now in ' + cwd + '\n', stderr: '' };
+            onData(res.stdout, 'stdout');
+          } else if (stopMatch) {
             const id = Number(stopMatch[1]);
             const known = apps.list().some((a) => a.id === id);
             if (known) apps.stop(id);

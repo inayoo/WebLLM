@@ -1779,6 +1779,9 @@
       if (run) {
         var ok = ev.exitCode === 0;
         run.foot.className = 'run-foot ' + (ok ? 'ok' : 'fail');
+        // After a success, what the command printed on stderr was progress or
+        // notices, not errors: shown quietly instead of in red.
+        run.el.classList.toggle('stderr-quiet', ok);
         run.foot.textContent = (ev.timedOut ? 'timed out · ' : '') + (ev.invalid ? 'not run · ' : '') + 'exit ' + ev.exitCode;
         s.runs.delete(ev.reqId);
       }

@@ -66,3 +66,34 @@ describe('CommandExecutor (real child process)', () => {
     expect(res.stdout).toContain('line two');
   }, 40000);
 });
+
+describe('CommandExecutor: honest results', () => {
+  it('drops PowerShell bookkeeping around an error and keeps the message', () => {
+    const raw = [
+      "Get-Item : Cannot find path 'C:\\x\\nothing' because it does not",
+      'exist.',
+      'At C:\\Users\\me\\AppData\\Local\\Temp\\awt_1796359686002_55h4hrzjrgk.ps1:1 char:1',
+      '+ Get-Item nothing',
+      '+ ~~~~~~~~~~~~~~~~',
+      '    + CategoryInfo          : ObjectNotFound: (C:\\x\\nothing:String) [Get-Item], ItemNotFoundExcep',
+      '   tion',
+      '    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand',
+      ''
+    ].join('\n');
+    expect(CommandExecutor.cleanPowerShellErrors(raw).trim()).toBe("Get-Item : Cannot find path 'C:\\x\\nothing' because it does not\nexist.");
+    // Other text is left alone.
+    expect(CommandExecutor.cleanPowerShellErrors('fatal: not a git repository\n')).toBe('fatal: not a git repository\n');
+  });
+
+  (isWin ? it : it.skip)('reports a failed last PowerShell command as failed, not exit 0', async () => {
+    const ex = new CommandExecutor();
+    const missing = await ex.run({ command: 'Get-Item this-file-is-not-here-' + Date.now(), timeout: 30000 });
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain('Cannot find path');
+    expect(missing.stderr).not.toMatch(/awt_\w+\.ps1|CategoryInfo|FullyQualifiedErrorId/);
+    const native = await ex.run({ command: 'cmd /c exit 7', timeout: 30000 });
+    expect(native.exitCode).toBe(7);
+    const fine = await ex.run({ command: 'Get-Item this-file-is-not-here; Write-Output done', timeout: 30000 });
+    expect(fine.exitCode).toBe(0);
+  }, 60000);
+});

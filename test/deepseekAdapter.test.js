@@ -210,6 +210,7 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     await page.until(() => page.sent.length === 1);
     expect(page.sent[0]).toMatch(/^### LLM2Shell result/);
     expect(page.sent[0]).toContain('Wednesday');
+    expect(page.sent[0]).not.toContain('Errors (stderr)');
     expect(page.composer.querySelectorAll('.ds-animated-size-item').length).toBe(0); // no .md file
     // An app started with llm2shell start stopped: the AI gets its output.
     page.deliver({ type: 'awt:background.done', payload: { app: { id: 2, command: 'npm run dev' }, exitCode: 1, stdout: 'listening on 5173\n', stderr: '', seconds: 70, stoppedByUser: true } });

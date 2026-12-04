@@ -997,7 +997,11 @@
     var stdout = truncate(redact(rec.stdout || ''), limits.stdout);
     var stderr = truncate(redact(rec.stderr || ''), limits.stderr);
     if (stdout.text.trim()) lines.push('', '**Output**', mdFence(stdout.text, 'text'));
-    if (stderr.text.trim()) lines.push('', '**Errors (stderr)**', mdFence(stderr.text, 'text'));
+    // Tools print progress and notices on stderr too ("Switched to branch",
+    // warnings): after a success they are not errors.
+    if (stderr.text.trim()) {
+      lines.push('', rec.exitCode === 0 ? '**Other messages (stderr; the command succeeded)**' : '**Errors (stderr)**', mdFence(stderr.text, 'text'));
+    }
     if (!stdout.text.trim() && !stderr.text.trim() && !rec.invalid) lines.push('', '_The command printed no output._');
     if (rec.attachments && rec.attachments.length) {
       lines.push('', '**Attached files:** ' + rec.attachments.map(function (file) { return file.name; }).join(', '));

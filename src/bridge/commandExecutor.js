@@ -82,7 +82,11 @@ class CommandExecutor extends EventEmitter {
           // ANSI code page, so non-ASCII characters (Chinese paths, comments)
           // get mangled and can even corrupt quote parsing.
           tmpFile = path.join(os.tmpdir(), 'awt_' + Date.now() + '_' + Math.random().toString(36).slice(2) + '.ps1');
-          fs.writeFileSync(tmpFile, '\ufeff' + command, 'utf8');
+          // PowerShell -File exits 0 even when the last command failed (a
+          // native program's error code or a cmdlet error). The line after the
+          // command passes that failure on, so a failed step is not reported
+          // as a success.
+          fs.writeFileSync(tmpFile, '\ufeff' + command + PS_EXIT_TRAILER, 'utf8');
           child = cp.spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', tmpFile], spawnOpts);
         } else {
           child = cp.spawn('bash', ['-c', command], spawnOpts);
@@ -134,7 +138,9 @@ class CommandExecutor extends EventEmitter {
         resolve({
           exitCode: code === null ? (timedOut ? 124 : -1) : code,
           stdout,
-          stderr,
+          // PowerShell's error records carry lines about our temporary script
+          // and its own bookkeeping; the AI gets the message itself.
+          stderr: isWin && !approved ? cleanPowerShellErrors(stderr) : stderr,
           timedOut
         });
       });
@@ -142,4 +148,25 @@ class CommandExecutor extends EventEmitter {
   }
 }
 
+const PS_EXIT_TRAILER = '\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }\n';
+
+// Drops what PowerShell adds around an error message: "At ...\awt_*.ps1:1
+// char:5", the echoed line and its ~~~ marker, and the CategoryInfo /
+// FullyQualifiedErrorId lines (with their wrapped continuations).
+function cleanPowerShellErrors(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^At .*[\\/]awt_[\w.]+\.ps1:\d+ char:\d+\s*$/.test(line)) { skipping = true; continue; }
+    if (skipping && /^\+ /.test(line)) continue;
+    if (/^\s+\+ (CategoryInfo|FullyQualifiedErrorId)\s*:/.test(line)) { skipping = true; continue; }
+    if (skipping && /^\s{3,}\S/.test(line)) continue;
+    skipping = false;
+    out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
 module.exports = CommandExecutor;
+module.exports.cleanPowerShellErrors = cleanPowerShellErrors;

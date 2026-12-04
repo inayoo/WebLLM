@@ -95,6 +95,32 @@ describe('Bridge server (WebSocket integration)', () => {
     ws.close();
   }, 45000);
 
+  it('moves the folder for a plain cd without running it a second time from the new folder', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'llm2shell-cd-test-'));
+    fs.mkdirSync(path.join(base, 'test'));
+    const store = new SessionStore({ cwd: base });
+    const local = await createBridgeServer({ host: '127.0.0.1', port: 0, token: 'cd-token', sessions: store });
+    try {
+      const ws = await open(`ws://127.0.0.1:${local.port}`);
+      ws.send(JSON.stringify({ type: 'hello', token: 'cd-token' }));
+      await nextMessage(ws, (x) => x.type === 'hello.ok');
+      ws.send(JSON.stringify({ type: 'run', reqId: 'cd-1', command: 'cd test' }));
+      const moved = await nextMessage(ws, (x) => x.type === 'result' && x.reqId === 'cd-1');
+      expect(moved).toMatchObject({ exitCode: 0, stderr: '' });
+      expect(moved.stdout).toBe('Now in ' + path.join(base, 'test') + '\n');
+      expect(store.resolveCwd(store.list()[0].id)).toBe(path.join(base, 'test'));
+      // A folder that does not exist runs in the shell, which reports it.
+      ws.send(JSON.stringify({ type: 'run', reqId: 'cd-2', command: 'cd missing-folder' }));
+      const missing = await nextMessage(ws, (x) => x.type === 'result' && x.reqId === 'cd-2');
+      expect(missing.stderr + missing.stdout).toMatch(/missing-folder/);
+      expect(store.resolveCwd(store.list()[0].id)).toBe(path.join(base, 'test'));
+      ws.close();
+    } finally {
+      await local.close();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  }, 45000);
+
   it('reports a non-zero exit code', async () => {
     const ws = await open(`ws://127.0.0.1:${bridge.port}`);
     ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));

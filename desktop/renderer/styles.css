@@ -429,6 +429,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .src.desktop { color: var(--blue); }
 .run-out { margin: 0; padding: 2px 16px 0 30px; white-space: pre-wrap; overflow-wrap: anywhere; color: #bdc1c6; }
 .run-out .err { color: var(--red); }
+.run.stderr-quiet .run-out .err { color: var(--text-2); }
 .run-out .note { color: var(--blue); }
 .run-foot { padding: 2px 16px 0 30px; font: 11.5px var(--font); color: var(--muted); }
 .run-foot.ok::before { content: '✓ '; color: var(--green); }

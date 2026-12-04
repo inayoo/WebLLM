@@ -277,7 +277,7 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     clock.mockRestore();
   });
 
-  it('clicks a file DeepSeek could not take to try again, and gives up after three tries', async () => {
+  it('clicks a file DeepSeek could not take to try again, and gives up after ten tries', async () => {
     const page = setup();
     page.win.DataTransfer = class {
       constructor() { this.files = []; this.items = { add: (file) => this.files.push(file) }; }
@@ -296,9 +296,9 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
       page.send.classList.remove('ds-button--disabled');
     });
     const reply = await page.request('send', { text: 'Look', files: [{ name: 'shot.png', type: 'image/png', data: Buffer.from('png').toString('base64') }] });
-    expect(clicks).toBe(3);
+    expect(clicks).toBe(10);
     expect(reply).toMatchObject({ ok: false });
-    expect(reply.message).toContain('could not take a file (server busy) after 3 tries');
+    expect(reply.message).toContain('could not take a file (server busy) after 10 tries');
     expect(page.sent).toEqual([]);
   });
 

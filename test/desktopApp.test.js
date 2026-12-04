@@ -968,6 +968,20 @@ describe('desktop app renderer', () => {
     expect(app.$('.ctx-warn').textContent).toContain('new chat');
   });
 
+  it('clears the Check the browser tab bar once the chat moves again', () => {
+    const app = boot();
+    online(app);
+    const now = Date.now();
+    const clock = vi.spyOn(app.win.Date, 'now').mockReturnValue(now);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [{ id: 'u6', role: 'user', markdown: 'Go on', files: [], done: true }] });
+    app.event({ type: 'notice', key: '1:10', level: 'warn', text: 'Auto-send skipped because the Gemini composer is unavailable. The result is in this panel.' });
+    expect(app.$('#tab-check').hidden).toBe(false);
+    clock.mockReturnValue(now + 5000);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [{ id: 'm7', role: 'model', markdown: 'Continuing', files: [], done: false }] });
+    expect(app.$('#tab-check').hidden).toBe(true);
+    clock.mockRestore();
+  });
+
   it('keeps counting messages the site no longer shows, so the estimate only grows', () => {
     const app = boot();
     online(app);

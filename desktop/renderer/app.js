@@ -1367,6 +1367,9 @@
     // turn is a message still waiting for its answer.
     if (!msg.reset) {
       s.activityAt = Date.now();
+      // A reported failure is over once the chat moves again: a reply, or a
+      // message that went out after all.
+      if (s.trouble && (msg.messages || []).length && Date.now() - s.trouble.at > 1500) { s.trouble = null; checkTabs(); }
       var newest = null;
       s.messages.forEach(function (m) { if (!newest || messageIndex(m.id) > messageIndex(newest.id)) newest = m; });
       if (newest && newest.role === 'user') { if (s.waitingFor !== newest.id) { s.waitingFor = newest.id; s.waitingSince = Date.now(); } }

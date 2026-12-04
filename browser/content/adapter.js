@@ -41,7 +41,9 @@
 
   var state = {
     config: {},
-    lastSentAt: 0, // when a message last went to the site, for the gap between sends
+    lastSentAt: 0, // when a message last went to the site
+    replyDoneAt: 0, // when the AI last finished a reply, for the gap before an automatic message
+    wasBusy: false,
     connected: false,
     sessionId: null,
     sessions: [],
@@ -115,7 +117,14 @@
       }
     } catch (e) { /* context invalidated */ }
   }
+  // When the AI finished its last reply: automatic messages wait a little after it.
+  function noteReplyEnd() {
+    var nowBusy = Boolean(state.config.autoSend && busyButton());
+    if (state.wasBusy && !nowBusy) state.replyDoneAt = Date.now();
+    state.wasBusy = nowBusy;
+  }
   function onTick() {
+    noteReplyEnd();
     // Let pageMain.js run the page's own due timers and frames too.
     if (state.config.mirror && tabHidden()) {
       try { window.postMessage({ source: 'llm2shell', type: 'pump' }, '*'); } catch (e) {}
@@ -358,10 +367,11 @@
     return null;
   }
   function retryUpload(broken, retries) {
-    if (retries.tries >= 3) return false;
+    var most = state.config.autoSend.uploadRetries || 3;
+    if (retries.tries >= most) return false;
     retries.tries++;
     var target = broken.card.querySelector('[role="button"]') || broken.card.firstElementChild || broken.card;
-    appendOut('[WebLLM] ' + ai() + ' could not take a file (' + broken.reason + '); trying again (' + retries.tries + ' of 3).\n', 'stderr');
+    appendOut('[WebLLM] ' + ai() + ' could not take a file (' + broken.reason + '); trying again (' + retries.tries + ' of ' + most + ').\n', 'stderr');
     try { target.click(); } catch (e) { /* the next check sees it */ }
     return true;
   }
@@ -1127,7 +1137,8 @@
         if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
           if (settle > 0) { settle--; later(submitWhenReady, 250); return; }
           // Sites refuse messages that come too fast ("Messages too frequent").
-          var gap = state.lastSentAt + AUTO_GAP_MS - Date.now();
+          // Counted from when the AI finished its reply.
+          var gap = state.replyDoneAt + AUTO_GAP_MS - Date.now();
           if (gap > 0 && gapWaits < 3) { gapWaits++; later(submitWhenReady, gap); return; }
           pressSend(composer, input, config, function (ok) {
             finish(ok ? done : ai() + ' did not take the message after several tries. The draft is in the ' + ai() + ' tab; press Send there.');
@@ -1556,6 +1567,7 @@
 
   function checkForAutomaticCommand() {
     resetModesForNavigation();
+    noteReplyEnd();
     var autoRun = state.autoRun;
     if (!autoRun || autoRun.pending) return;
 
@@ -3271,6 +3283,7 @@
   }
 
   function updateMirror() {
+    noteReplyEnd();
     if (!state.config.mirror) return;
     var fromStore = historyMode();
     if (fromStore) {

@@ -64,6 +64,7 @@
       // A file DeepSeek could not take shows this on its card; clicking the
       // card tries again.
       failedUpload: /server busy|upload failed|failed to upload|network error|try again/i,
+      uploadRetries: 10,
       // Send results as an attached .md file, falling back to text.
       attachResults: true,
       fileInput: 'input[type="file"]',

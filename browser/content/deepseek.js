@@ -7,6 +7,50 @@
   // icon changes (a rounded square instead of an arrow).
   var STOP_ICON = 'path[d^="M2 4.88"]';
   var ROUND = '.ds-button--primary.ds-button--circle';
+
+  // The open chat as DeepSeek stores it: a tree of messages (an edit starts a
+  // branch), followed from the current message back to the first. Your
+  // messages are REQUEST (and FILE) parts; DeepSeek's are THINK (left out) and
+  // RESPONSE, in Markdown.
+  function readHistory(chatId) {
+    var token = null;
+    try {
+      var raw = window.localStorage.getItem('userToken');
+      try { token = JSON.parse(raw).value || raw; } catch (e) { token = raw; }
+    } catch (e) { /* no storage */ }
+    if (!token) return Promise.reject(new Error('DeepSeek is signed out in this tab.'));
+    return window.fetch('/api/v0/chat/history_messages?chat_session_id=' + encodeURIComponent(chatId), {
+      headers: { authorization: 'Bearer ' + token }
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      var data = j && j.data && j.data.biz_data;
+      if (!data || !Array.isArray(data.chat_messages)) throw new Error((j && j.msg) || 'DeepSeek sent no chat.');
+      var byId = {};
+      data.chat_messages.forEach(function (m) { byId[m.message_id] = m; });
+      var path = [];
+      var current = byId[data.chat_session && data.chat_session.current_message_id];
+      for (var guard = 0; current && guard < 100000; guard++) {
+        path.unshift(current);
+        current = current.parent_id != null ? byId[current.parent_id] : null;
+      }
+      return {
+        title: (data.chat_session && data.chat_session.title) || '',
+        turns: path.map(function (m) {
+          var user = m.role === 'USER';
+          var parts = m.fragments || [];
+          var files = [];
+          parts.forEach(function (f) { (f.files || []).forEach(function (file) { files.push(file.is_image ? 'image' : file.file_name || 'file'); }); });
+          return {
+            key: String(m.message_id),
+            user: user,
+            markdown: parts.filter(function (f) { return f.type === (user ? 'REQUEST' : 'RESPONSE'); })
+              .map(function (f) { return f.content || ''; }).join('\n\n'),
+            files: files,
+            done: m.status === 'FINISHED'
+          };
+        })
+      };
+    });
+  }
   window.LLM2Shell.install({
     site: 'deepseek',
     label: 'DeepSeek',
@@ -27,8 +71,12 @@
     // The reply itself, not the DeepThink reasoning above it (.ds-think-content):
     // code in the reasoning never runs.
     autoRun: { response: '.ds-assistant-message-main-content', folderWrites: true },
-    // DeepSeek lays out its messages only in a tab that is showing.
+    // DeepSeek lays out its messages only in a tab that is showing. In a
+    // background tab the chat is read from the data DeepSeek's own page loads
+    // it from, with this tab's sign-in; it stays in this browser and goes only
+    // to the WebLLM app on this computer.
     drawsOnlyWhenShown: true,
+    history: readHistory,
     // DeepThink and Search are switches under the message box. The desktop
     // app shows them and can flip them.
     switches: {

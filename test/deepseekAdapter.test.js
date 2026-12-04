@@ -218,6 +218,50 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     expect(page.sent[1]).toContain('listening on 5173');
   });
 
+  it('reads a background chat from DeepSeek’s own data: mirror, title and Agentic', async () => {
+    const page = setup();
+    Object.defineProperty(page.doc, 'visibilityState', { value: 'hidden', configurable: true });
+    Object.defineProperty(page.doc, 'hidden', { value: true, configurable: true });
+    page.doc.querySelectorAll('[data-virtual-list-item-key]').forEach((n) => n.remove());
+    page.win.localStorage.setItem('userToken', JSON.stringify({ value: 'test-session' }));
+    const asked = [];
+    const message = (id, parent, role, fragments, status = 'FINISHED') => ({ message_id: id, parent_id: parent, role, status, fragments });
+    let messages = [
+      message(1, null, 'USER', [{ type: 'FILE', files: [{ file_name: 'shot.png', is_image: true }] }, { type: 'REQUEST', content: 'What is this?' }]),
+      message(2, 1, 'ASSISTANT', [{ type: 'THINK', content: 'thinking about rm -rf' }, { type: 'RESPONSE', content: 'A whale.' }]),
+      // An edit made a branch: message 3 is left behind, 4 is current.
+      message(3, 2, 'USER', [{ type: 'REQUEST', content: 'old question' }]),
+      message(4, 2, 'USER', [{ type: 'REQUEST', content: 'Check the date' }])
+    ];
+    let current = 4;
+    page.win.fetch = (url, opts) => {
+      asked.push({ url, auth: opts.headers.authorization });
+      return Promise.resolve({ json: () => Promise.resolve({ code: 0, data: { biz_data: { chat_session: { title: 'Whale picture', current_message_id: current }, chat_messages: messages } } }) });
+    };
+    page.tick();
+    await page.until(() => { page.tick(); return page.updates().length > 0; });
+    expect(asked[0]).toEqual({ url: '/api/v0/chat/history_messages?chat_session_id=34e28c72-70f8', auth: 'Bearer test-session' });
+    const { messages: turns } = page.updates().at(-1);
+    expect(turns.map((t) => [t.role, t.markdown, t.files])).toEqual([
+      ['user', 'What is this?', ['image']],
+      ['model', 'A whale.', []],
+      ['user', 'Check the date', []]
+    ]);
+    expect(page.state().title).toBe('Whale picture');
+    expect(page.state().problem).toBe('');
+    // Agentic runs the reply's code block, never what DeepThink wrote.
+    await page.request('agentic', { on: true });
+    messages = messages.concat([message(5, 4, 'ASSISTANT', [{ type: 'THINK', content: '```bash\nrm -rf /tmp/x\n```' }, { type: 'RESPONSE', content: 'Step:\n```powershell\nGet-Date\n```' }])]);
+    current = 5;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60000);
+    page.tick();
+    await page.until(() => { page.tick(); return page.updates().at(-1).messages.some((t) => t.markdown.includes('Get-Date')); });
+    for (let i = 0; i < 4; i++) page.tick();
+    clock.mockRestore();
+    const runs = page.calls.filter((c) => c.type === 'awt:run.any');
+    expect(runs.map((c) => [c.command, c.lang])).toEqual([['Get-Date', 'powershell']]);
+  });
+
   it('says to bring the tab to the front when a background tab shows no messages', () => {
     const page = setup();
     Object.defineProperty(page.doc, 'visibilityState', { value: 'hidden', configurable: true });

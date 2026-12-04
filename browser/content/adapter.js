@@ -1584,6 +1584,7 @@
   }
 
   function latestGeminiResponse() {
+    if (historyMode()) return storedReply();
     var responses = document.querySelectorAll(state.config.autoRun.response);
     return responses[responses.length - 1];
   }
@@ -2248,6 +2249,7 @@
 
   // The tab title without the site's suffix.
   function chatTitle() {
+    if (historyMode() && stored.title && stored.chatId === chatIdFromUrl()) return stored.title;
     var title = (document.title || '').trim();
     title = title.replace(/\s*[-|]\s*Google Gemini\s*$/i, '').replace(/^Google Gemini$/i, '');
     if (/^ChatGPT(\s*[:\-|].*)?$/i.test(title)) title = '';
@@ -3051,7 +3053,7 @@
     // front: in a background tab the page stays empty, so neither the app nor
     // Agentic mode can read it. Say so instead of showing an empty chat.
     if (state.config.drawsOnlyWhenShown && tabHidden() && chatIdFromUrl() !== 'new' && state.config.mirror &&
-        !document.querySelector(state.config.mirror.turn)) {
+        !document.querySelector(state.config.mirror.turn) && !(state.config.history && stored.turns && !stored.failed)) {
       if (!mirror.blankSince) mirror.blankSince = Date.now();
       if (Date.now() - mirror.blankSince > 4000) {
         return ai() + ' only shows this chat while its tab is in front. Bring the ' + ai() + ' tab to the front in your browser (its window can stay behind others).';
@@ -3132,7 +3134,79 @@
     return keys.map(function (key) { return order.get(key); });
   }
 
+  // ------------------------------------------------------ stored history
+  // A site that draws a chat only while its tab shows (DeepSeek) can give
+  // the chat as data instead. In a background tab with nothing drawn, the
+  // mirror and Agentic mode read that.
+  var stored = { chatId: null, turns: null, title: '', at: 0, loading: false, failed: false, els: new Map() };
+  function historyMode() {
+    var cfg = state.config;
+    if (!cfg.history || !cfg.mirror || !tabHidden() || chatIdFromUrl() === 'new') return false;
+    return !document.querySelector(cfg.mirror.turn);
+  }
+  function refreshHistory() {
+    var id = chatIdFromUrl();
+    if (stored.chatId !== id) stored = { chatId: id, turns: null, title: '', at: 0, loading: false, failed: false, els: new Map() };
+    var last = stored.turns && stored.turns[stored.turns.length - 1];
+    var every = geminiBusy() || (last && !last.done) ? 1500 : 8000;
+    if (stored.loading || Date.now() - stored.at < every) return;
+    stored.loading = true;
+    var mine = stored;
+    state.config.history(id).then(function (res) {
+      if (stored !== mine) return;
+      mine.turns = res.turns;
+      mine.title = res.title || '';
+      mine.failed = false;
+    }, function () {
+      if (stored === mine) mine.failed = true;
+    }).then(function () {
+      mine.loading = false;
+      mine.at = Date.now();
+    });
+  }
+  // DeepSeek's latest finished reply as an element the Agentic code can read:
+  // its code blocks marked up the way the page draws them. The same reply
+  // keeps the same element, so it runs once.
+  function storedReply() {
+    var turns = stored.turns;
+    var last = turns && turns[turns.length - 1];
+    if (!last || last.user || !last.done) return null;
+    var key = last.key + ':' + last.markdown.length;
+    var el = stored.els.get(key);
+    if (el) return el;
+    el = document.createElement('div');
+    var fence = /```([^\n`]*)\n([\s\S]*?)```/g;
+    var at = 0;
+    var match;
+    var text = function (t) { if (t.trim()) { var p = document.createElement('p'); p.textContent = t.trim(); el.appendChild(p); } };
+    while ((match = fence.exec(last.markdown))) {
+      text(last.markdown.slice(at, match.index));
+      var block = document.createElement('div');
+      block.className = 'md-code-block';
+      var banner = document.createElement('div');
+      banner.className = 'md-code-block-banner';
+      var label = document.createElement('span');
+      label.textContent = match[1].trim() || 'text';
+      banner.appendChild(label);
+      var pre = document.createElement('pre');
+      pre.textContent = match[2].replace(/\n$/, '');
+      block.appendChild(banner);
+      block.appendChild(pre);
+      el.appendChild(block);
+      at = fence.lastIndex;
+    }
+    text(last.markdown.slice(at));
+    stored.els.set(key, el);
+    return el;
+  }
+
   function collectTurns(busy) {
+    if (historyMode()) {
+      var list = stored.turns || [];
+      return list.map(function (t, i) {
+        return { id: (t.user ? 'u' : 'm') + i, role: t.user ? 'user' : 'model', markdown: t.markdown, files: t.files, done: t.user || (t.done && !(i === list.length - 1 && busy)) };
+      });
+    }
     var cfg = state.config.mirror;
     var nodes = document.querySelectorAll(cfg.turn);
     var indexes = turnIndexes(nodes, cfg);
@@ -3150,9 +3224,17 @@
 
   function updateMirror() {
     if (!state.config.mirror) return;
+    var fromStore = historyMode();
+    if (fromStore) {
+      refreshHistory();
+      if (!stored.turns) return;
+    }
+    // Moving between the drawn page and the stored chat sends everything again.
+    var source = fromStore ? 'stored' : 'page';
+    if (mirror.source !== source) { mirror.source = source; mirror.chatId = undefined; }
     var busy = geminiBusy();
     var chatId = chatIdFromUrl();
-    var keyed = Boolean(state.config.mirror.key);
+    var keyed = Boolean(state.config.mirror.key) && !fromStore;
     if (chatId !== mirror.chatId) {
       mirror.order = new Map();
       mirror.min = 0;

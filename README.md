@@ -527,6 +527,9 @@ as soon as it runs.
   on or off there. A new DeepSeek chat keeps your last choice and sets both once
   its tab opens. Agentic mode runs only code in DeepSeek's reply, never in its
   DeepThink reasoning, which the app leaves out of the chat.
+  DeepSeek draws a chat only while its tab is in front, so in a background
+  tab the extension reads the open chat from the data DeepSeek's own page loads
+  it from, with that tab's sign-in; it goes only to the app on this computer.
 - **Models.** The model button lists only the models your Gemini plan can use,
   read from Gemini's own menu when you open it (a free plan shows Auto only;
   paid plans also list models such as Hydrogen and Neon). Picking one switches

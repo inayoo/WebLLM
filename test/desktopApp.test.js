@@ -951,8 +951,11 @@ describe('desktop app renderer', () => {
     app.$('.app-stop').click();
     await app.until(() => app.sent.some((m) => m.type === 'app.stop'));
     expect(app.sent.find((m) => m.type === 'app.stop')).toMatchObject({ id: 3 });
-    // After the AI changes directory, git is read where the shell is now.
+    // After the AI changes directory, git is read where the shell is now, and
+    // the folder chip under the message box names it.
     app.event({ type: 'term', key: '1:10', source: 'agentic', event: { type: 'run.started', reqId: 'r9', command: 'cd game', cwd: 'C:\\code\\shop\\game' } });
+    expect(app.$('#workspace-name').textContent).toBe('game');
+    expect(app.$('#btn-workspace').title).toContain('C:\\code\\shop\\game');
     await app.until(() => app.sent.some((m) => m.type === 'git.info' && m.cwd === 'C:\\code\\shop\\game'));
   });
 

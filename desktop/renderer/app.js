@@ -378,13 +378,15 @@
 
   function renderWorkspace() {
     var tab = activeTab();
-    var dir = workspaceOf(tab);
+    var s = activeSession();
+    // A chat shows where its shell is now (after any cd), else its workspace.
+    var dir = tab ? ((s && s.lastCwd) || workspaceOf(tab)) : workspaceOf(tab);
     if (!tab && !dir && currentMode() === 'agentic') dir = defaultFolder();
     var box = $('workspace');
     box.hidden = !dir;
     $('workspace-name').textContent = dir ? folderName(dir) : '';
     var btn = $('btn-workspace');
-    btn.title = dir ? (tab ? 'Workspace: ' : 'New chats open in ') + dir + '\nClick to open another folder' : '';
+    btn.title = dir ? (tab ? 'Current folder: ' : 'New chats open in ') + dir + '\nClick to open another folder' : '';
     btn.disabled = !online() || Boolean(state.pendingNew);
     // Forgetting the folder applies to new chats only.
     $('btn-workspace-clear').hidden = Boolean(tab) || !state.newWorkspace;
@@ -1744,7 +1746,12 @@
       var head = el('div', 'run-head');
       head.appendChild(el('span', 'cmd', ev.command));
       head.appendChild(el('span', 'src ' + (msg.source || ''), SOURCE_LABEL[msg.source] || 'run'));
-      if (ev.cwd) { head.title = ev.cwd; s.lastCwd = ev.cwd; }
+      if (ev.cwd) {
+        head.title = ev.cwd;
+        var moved = s.lastCwd !== ev.cwd;
+        s.lastCwd = ev.cwd;
+        if (moved && s.key === state.active) renderWorkspace();
+      }
       node.appendChild(head);
       var out = el('pre', 'run-out');
       node.appendChild(out);

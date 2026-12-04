@@ -530,6 +530,8 @@ function createBridgeServer(options = {}) {
           const startMatch = msg.type !== 'run.auto' && command.match(/^\s*llm2shell\s+start\s+([\s\S]+)$/i);
           const background = Boolean(startMatch);
           if (background) command = startMatch[1].trim();
+          // `llm2shell stop <number>`: the AI stops an app it started.
+          const stopMatch = msg.type !== 'run.auto' && command.match(/^\s*llm2shell\s+stop\s+(\d+)\s*$/i);
           const automatic = msg.type === 'run.auto';
           if (msg.type === 'run.any' && !allowAnyCommand) {
             send({
@@ -636,7 +638,15 @@ function createBridgeServer(options = {}) {
           };
 
           let res;
-          if (background && session && session.type === 'ssh') {
+          if (stopMatch) {
+            const id = Number(stopMatch[1]);
+            const known = apps.list().some((a) => a.id === id);
+            if (known) apps.stop(id);
+            res = known
+              ? { exitCode: 0, stdout: 'Stopping background app ' + id + '. Its output comes back to you once it has stopped.\n', stderr: '' }
+              : { exitCode: 1, stdout: '', stderr: 'No background app ' + id + ' is running.\n' };
+            onData(res.stdout || res.stderr, res.stdout ? 'stdout' : 'stderr');
+          } else if (background && session && session.type === 'ssh') {
             res = { exitCode: 1, stdout: '', stderr: 'Background apps run on this computer only. Select a local session.\n' };
             onData(res.stderr, 'stderr');
           } else if (background) {

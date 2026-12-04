@@ -64,6 +64,7 @@ const HELP = [
   '  llm2shell show <path> [<path> ...]    Show files to the user in the LLM2Shell desktop app.',
   '  llm2shell start <command>             Run an app that keeps running (server, game, GUI, watcher) in the background;',
   '                                        its output comes back when it stops.',
+  '  llm2shell stop <number>               Stop a background app started with llm2shell start.',
   '  llm2shell mcp                         List the configured MCP servers and their tools.',
   '  llm2shell mcp <server>                Show each tool of one server with its input schema.',
   '  llm2shell mcp <server> <tool> <json>  Call a tool, e.g. llm2shell mcp files read_file {"path":"a.txt"}'

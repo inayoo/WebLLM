@@ -28,12 +28,14 @@
   var AUTO_NOTE = /(^|\n\n)(?=LLM2Shell result attached as |Not allowed: the sandbox is on|Not executed: your reply had \d+ shell blocks|### LLM2Shell result\b)/;
   // In Agentic mode every message ends with this, because over a long chat
   // the AI can forget that it runs commands. The app hides it in its view.
-  var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you.)';
+  var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you. Start servers, apps and anything that keeps running with llm2shell start.)';
   var GITHUB_URL = 'https://github.com/inayoo/WebLLM';
-  var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)\s*$/;
+  var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)/g;
+  // While apps the AI started keep running, each message you send says so.
+  var APPS_REMINDER_RE = /\s*\(WebLLM: background apps still running:[^)]*\)/g;
   // Notes WebLLM passes to the AI out of your view (a branch switch).
   var HIDDEN_NOTE_RE = /\s*\(WebLLM note: [^)]*\)/g;
-  function withoutNotes(text) { return String(text || '').replace(HIDDEN_NOTE_RE, '').replace(SHELL_REMINDER_RE, ''); }
+  function withoutNotes(text) { return String(text || '').replace(HIDDEN_NOTE_RE, '').replace(APPS_REMINDER_RE, '').replace(SHELL_REMINDER_RE, ''); }
   function readResultsText() {
     try { return JSON.parse(store.get('llm2shell.resultsText') || '{}') || {}; } catch (e) { return {}; }
   }
@@ -150,7 +152,14 @@
     claude: '<img src="icons/claude-working.svg" alt="" draggable="false">',
     deepseek: '<img src="icons/deepseek-working.png" alt="" draggable="false">'
   };
-  function isWorking(tab) { return Boolean(tab && (tab.busy || tab.working)); }
+  // Working: answering, a command running or its result on the way, or a
+  // message of yours still waiting for its answer.
+  function isWorking(tab) {
+    if (!tab) return false;
+    if (tab.busy || tab.working) return true;
+    var s = state.sessions.get(tab.key);
+    return Boolean(s && (s.sendingAt || (s.waitingFor && Date.now() - s.waitingSince < 10 * 60 * 1000)));
+  }
   function siteOf(tab) { return tab && SITES[tab.site] ? tab.site : (tab ? 'gemini' : state.newSite); }
   // The name of the AI a chat talks to: the given tab, else the open chat,
   // else the one a new chat would open in.
@@ -469,6 +478,7 @@
     if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(state.order[0]); return; }
     advanceNewChat();
     checkTabs();
+    state.sessions.forEach(function (s) { renderWaiting(s); });
     renderAll();
   }
 
@@ -1366,12 +1376,33 @@
     }
     placeCards(s);
     advanceNewChat();
+    renderWaiting(s);
     if (s.key === state.active) {
       renderWelcome();
       renderComposer();
       newContent(stick);
     }
     renderSidebar();
+  }
+
+  // While the AI works but no reply is being written (before it starts, or
+  // while a command's result travels back), the chat ends with its moving
+  // icon and typing dots.
+  function renderWaiting(s) {
+    var tab = state.tabs.get(s.key);
+    var streaming = s.chatEl.querySelector('.msg-model.streaming:not(.waiting)');
+    var want = Boolean(tab && isWorking(tab) && s.messages.size && !streaming);
+    if (!want) { if (s.waitEl) { s.waitEl.remove(); s.waitEl = null; } return; }
+    if (!s.waitEl) {
+      s.waitEl = el('div', 'msg-model streaming waiting');
+      s.waitEl.appendChild(avatarFor(s));
+      var body = el('div', 'msg-body');
+      var text = el('div', 'md');
+      text.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
+      body.appendChild(text);
+      s.waitEl.appendChild(body);
+    }
+    if (s.chatEl.lastElementChild !== s.waitEl) s.chatEl.appendChild(s.waitEl);
   }
 
   // ------------------------------------- Gemini's own images and live pages
@@ -1865,7 +1896,7 @@
     s.messages.forEach(function (m) {
       var text = m.markdown || '';
       if (m.role === 'user' && AGENT_PROMPT.test(text)) { parts.instructions += text.length; return; }
-      var reminders = text.match(/\(WebLLM: you can run shell commands[^)]*\)/g) || [];
+      var reminders = text.match(/\(WebLLM: (you can run shell commands|background apps still running)[^)]*\)/g) || [];
       reminders.forEach(function (r) { parts.reminders += r.length; });
       var note = m.role === 'user' ? autoNote(text) : null;
       if (note) {
@@ -2934,12 +2965,24 @@
 
   // A folder opened in a briefed chat goes to Gemini as the first line of
   // your next message (sent or queued).
+  function appsReminder(key) {
+    var mine = state.apps.filter(function (a) { return a.key === key; });
+    if (!mine.length) return '';
+    var list = mine.map(function (a) {
+      var minutes = Math.max(0, Math.round((Date.now() - a.startedAt) / 60000));
+      return 'app ' + a.id + ' `' + String(a.command).replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) + '` for ' + (minutes < 1 ? 'under a minute' : minutes + ' min');
+    }).join('; ');
+    return '(WebLLM: background apps still running: ' + list + '. Their output comes back when they stop; stop one with llm2shell stop <number>.)';
+  }
+
   function withNote(key, text) {
     var s = state.sessions.get(key);
     var note = s ? [s.workspaceNote, s.sandboxNote].filter(Boolean).join('\n') : '';
     var tab = state.tabs.get(key);
     var out = note ? note + '\n\n' + text : text;
     if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + SHELL_REMINDER;
+    var running = appsReminder(key);
+    if (running && String(text || '').trim()) out += '\n\n' + running;
     return { text: out, note: note || '' };
   }
   function noteDelivered(key, note) {
@@ -2951,6 +2994,7 @@
 
   function sendMessage(key, text, files) {
     state.sending = true;
+    session(key).sendingAt = Date.now();
     renderComposer();
     var out = withNote(key, text);
     return Promise.all(files.map(function (f) {
@@ -2970,6 +3014,7 @@
       toast('Could not read a file: ' + error.message, true);
       restoreDraft(text, files);
     }).then(function () {
+      session(key).sendingAt = 0;
       state.sending = false;
       renderComposer();
       $('input').focus();

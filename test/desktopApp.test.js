@@ -353,7 +353,11 @@ describe('desktop app renderer', () => {
     const reply = view.querySelector('.msg-model');
     expect(reply.classList.contains('streaming')).toBe(false);
     await app.until(() => reply.querySelector('.code [data-action="run"]'));
-    expect(view.lastElementChild.querySelector('.tag').textContent).toBe('Result sent to Gemini');
+    expect([...view.querySelectorAll('.sys .tag')].at(-1).textContent).toBe('Result sent to Gemini');
+    // Until Gemini answers the result, the chat ends with its moving icon.
+    expect(view.lastElementChild.classList.contains('waiting')).toBe(true);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [{ id: 'm4', role: 'model', markdown: 'Done', files: [], done: false }] });
+    expect(view.querySelector('.waiting')).toBeNull();
   });
 
   it('folds every message the extension sends on its own, keeping text you queued in front of one', () => {
@@ -975,6 +979,19 @@ describe('desktop app renderer', () => {
     await app.until(() => app.actions('prefs').length === 1);
     expect(app.actions('prefs')[0]).toMatchObject({ key: '1:10', payload: { resultsAsText: true } });
     expect(JSON.parse(app.win.localStorage.getItem('llm2shell.resultsText'))).toEqual({ claude: true });
+  });
+
+  it('reminds the AI of its running background apps with each message, out of view', async () => {
+    const app = boot();
+    online(app);
+    app.event({ type: 'apps', apps: [{ id: 3, command: 'npm run dev (port 5173)', cwd: 'C:\\code', key: '1:10', startedAt: Date.now() - 4 * 60000, pid: 9 }] });
+    app.$('#input').value = 'Is it up?';
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.actions('send').length === 1);
+    const text = app.actions('send')[0].payload.text;
+    expect(text).toContain('(WebLLM: background apps still running: app 3 `npm run dev port 5173` for 4 min. Their output comes back when they stop; stop one with llm2shell stop <number>.)');
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: text, files: [], done: true }] });
+    expect(app.visible('.chat-view').querySelector('.msg-user .bubble').textContent.trim()).toBe('Is it up?');
   });
 
   it('folds the sidebar away and back, remembering the choice', () => {

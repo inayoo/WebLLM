@@ -444,6 +444,24 @@ describe('desktop app renderer', () => {
     expect(app.$$('.tab-item')[1].querySelector('.tab-dot.unread:not([hidden])')).toBeNull();
   });
 
+  it('in Agentic mode notifies only the reply that ends the command loop', () => {
+    const app = boot();
+    online(app, [TABS[0], { ...TABS[1], agentic: true }]);
+    const finish = (id, markdown) => {
+      app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', busy: true, messages: [{ id, role: 'model', markdown: 'Half', done: false }] });
+      app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', busy: false, messages: [{ id, role: 'model', markdown, done: true }] });
+    };
+    app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', reset: true, busy: false, messages: [] });
+    finish('m1', 'Checking the folder.\n\n```powershell\nGet-ChildItem\n```');
+    finish('m2', 'Now the tests.\n\n```\nnpm test\n```');
+    finish('m3', 'Starting it.\n\n```bash\nllm2shell start npm run dev\n```');
+    expect(app.notices).toEqual([]);
+    // Code that is only shown, not run, still ends the loop.
+    finish('m4', 'All done. The fix:\n\n```js\nconst a = 1;\n```');
+    expect(app.notices).toHaveLength(1);
+    expect(app.notices[0].body).toMatch(/^All done\. The fix:/);
+  });
+
   it('stays quiet when old replies are re-drawn after Gemini reloads', () => {
     const app = boot();
     online(app);

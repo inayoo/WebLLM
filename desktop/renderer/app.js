@@ -1325,6 +1325,24 @@
     }
   }
 
+  // Whether a reply holds a command the extension will run: a fenced block
+  // marked as a shell, or an unmarked one that starts with a command word.
+  var SHELL_FENCE = /^(bash|sh|shell|zsh|ksh|fish|powershell|pwsh|ps1|cmd|bat|batch|console|shell-session|shellsession|terminal|commandline|command|shellscript)$/i;
+  var COMMAND_START = /^(llm2shell|cd|ls|dir|echo|cat|cp|mv|rm|mkdir|rmdir|npm|npx|pnpm|yarn|git|python3?|py|pip3?|node|pwsh|powershell|cmd|ssh|scp|curl|wget|start|code|get-\w+|set-\w+|new-\w+|remove-\w+|copy-item|move-item|invoke-\w+|test-path|select-string|write-output)\b/i;
+  function hasCommand(markdown) {
+    var fence = /^\s*(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)^\s*\1[ \t]*$/gm;
+    var match;
+    while ((match = fence.exec(markdown || ''))) {
+      var lang = match[2].replace(/[^a-z0-9-]/gi, '');
+      if (SHELL_FENCE.test(lang)) return true;
+      if (!lang || /^(text|plaintext|txt|none)$/i.test(lang)) {
+        var first = match[3].split('\n').map(function (l) { return l.trim(); }).filter(Boolean)[0] || '';
+        if (COMMAND_START.test(first.replace(/^[$>]\s*/, ''))) return true;
+      }
+    }
+    return false;
+  }
+
   function applyChatUpdate(msg) {
     var s = session(msg.key);
     var tab = state.tabs.get(msg.key);
@@ -1357,9 +1375,14 @@
       if (m.role === 'model' && m.done && !msg.reset && wasStreaming && !m.seenDone) {
         if (s.key !== state.active || document.hidden) {
           s.unread++;
-          var preview = (m.markdown || '').replace(/[`*#>_\-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
-          api.notify((tab && tab.title) || ai(tab), preview || ai(tab) + ' replied.');
-          api.flash();
+          // In Agentic mode a reply with a command is not the end: the command
+          // runs and its result goes straight back. Only the reply that ends
+          // the loop gets a notification.
+          if (!(tab && tab.agentic && hasCommand(m.markdown))) {
+            var preview = (m.markdown || '').replace(/[`*#>_\-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+            api.notify((tab && tab.title) || ai(tab), preview || ai(tab) + ' replied.');
+            api.flash();
+          }
         }
       }
       if (m.role === 'model' && m.done) m.seenDone = true;

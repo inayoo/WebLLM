@@ -593,9 +593,15 @@ describe('Gemini command automation', () => {
 
   it('handles secret patterns, truncation, errors, and commands with no output', () => {
     pressed(toggle);
+    // Results keep a few seconds apart (sites refuse messages that come too
+    // fast): let each one's wait run before the next.
+    const flush = () => { for (let guard = 0; retries.length && guard < 50; guard++) retries.shift()(); };
     result(clickRun(), { stdout: '', stderr: 'file missing', exitCode: 2 });
+    flush();
     result(clickRun(), { stdout: '' });
+    flush();
     result(clickRun(), { stdout: '{"token":"test-only-value"}\n' + 'x'.repeat(13000), timedOut: true, exitCode: 124 });
+    flush();
     expect(sent[0]).toContain('**Status:** failed · **Exit code:** 2');
     expect(sent[0]).toContain('**Errors (stderr)**\n```text\nfile missing\n```');
     expect(sent[0]).not.toContain('**Output**');

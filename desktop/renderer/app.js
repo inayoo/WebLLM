@@ -32,7 +32,7 @@
   var GITHUB_URL = 'https://github.com/inayoo/WebLLM';
   var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)/g;
   // While apps the AI started keep running, each message you send says so.
-  var APPS_REMINDER_RE = /\s*\(WebLLM: background apps still running:[^)]*\)/g;
+  var APPS_REMINDER_RE = /\s*\(WebLLM: (background apps still running:|this chat is near)[^)]*\)/g;
   // Notes WebLLM passes to the AI out of your view (a branch switch).
   var HIDDEN_NOTE_RE = /\s*\(WebLLM note: [^)]*\)/g;
   function withoutNotes(text) { return String(text || '').replace(HIDDEN_NOTE_RE, '').replace(APPS_REMINDER_RE, '').replace(SHELL_REMINDER_RE, ''); }
@@ -444,7 +444,7 @@
   var prefsAsked = new Map(); // key -> the value last asked for
   function syncPrefs(tab) {
     if (!online() || tab.connected === false) return;
-    var want = state.resultsText[siteOf(tab)] === true;
+    var want = state.resultsText[siteOf(tab)] !== false; // text unless set to a file
     if (Boolean(tab.resultsAsText) === want || prefsAsked.get(tab.key) === want) return;
     prefsAsked.set(tab.key, want);
     req(tab.key, 'prefs', { resultsAsText: want }).then(function (r) {
@@ -1377,10 +1377,18 @@
     placeCards(s);
     advanceNewChat();
     renderWaiting(s);
+    // Crossing the context limit: the AI hears it with its next message, even
+    // an automatic one, once per chat.
+    if (!s.ctxWarned && s.chatId && contextTotal(contextEstimate(s)) >= CONTEXT_MAX * CONTEXT_WARN) {
+      s.ctxWarned = s.chatId;
+      req(s.key, 'prefs', { note: 'This chat is near your context limit. From now on keep STATUS.md in the project folder up to date after every step, so a new chat can continue from it.' });
+    }
+    if (s.ctxWarned && s.ctxWarned !== s.chatId) s.ctxWarned = '';
     if (s.key === state.active) {
       renderWelcome();
       renderComposer();
       newContent(stick);
+      renderEnvironment();
     }
     renderSidebar();
   }
@@ -1804,7 +1812,8 @@
   // The side panel's first page: the chat folder's git repository, an
   // estimate of how much of the AI's context the chat uses, and the apps the
   // AI left running in the background.
-  var CONTEXT_MAX = 250000;
+  var CONTEXT_MAX = 100000;
+  var CONTEXT_WARN = 0.8;
   var envTimer = null;
 
   function envFolder() {
@@ -1893,10 +1902,22 @@
   function contextEstimate(s) {
     var parts = { messages: 0, instructions: 0, results: 0, files: 0, reminders: 0 };
     if (!s) return parts;
+    // Sites drop old messages from the page and the app re-reads a chat now
+    // and then, so the count keeps every finished message seen in this chat.
+    if (s.ledgerChat !== s.chatId) { s.ledger = new Map(); s.ledgerChat = s.chatId; }
+    var live = [];
     s.messages.forEach(function (m) {
+      if (m.role !== 'user' && !m.done) { live.push(m); return; }
+      var sig = m.role + '|' + String(m.markdown || '').replace(/\s+/g, ' ').slice(0, 160) + '|' + (m.files || []).join(',');
+      var before = s.ledger.get(sig);
+      if (!before || String(m.markdown || '').length > String(before.markdown || '').length) s.ledger.set(sig, { role: m.role, markdown: m.markdown, files: m.files });
+    });
+    var counted = [];
+    s.ledger.forEach(function (m) { counted.push(m); });
+    counted.concat(live).forEach(function (m) {
       var text = m.markdown || '';
       if (m.role === 'user' && AGENT_PROMPT.test(text)) { parts.instructions += text.length; return; }
-      var reminders = text.match(/\(WebLLM: (you can run shell commands|background apps still running)[^)]*\)/g) || [];
+      var reminders = text.match(/\(WebLLM: (you can run shell commands|background apps still running|this chat is near)[^)]*\)/g) || [];
       reminders.forEach(function (r) { parts.reminders += r.length; });
       var note = m.role === 'user' ? autoNote(text) : null;
       if (note) {
@@ -1937,7 +1958,7 @@
     head.appendChild(el('span', 'ctx-of', 'of ' + tokens(CONTEXT_MAX) + ' · ' + Math.min(100, Math.round(ratio * 100)) + '%'));
     card.appendChild(head);
     // The bar is made of the parts, in their colours.
-    var bar = el('div', 'ctx-bar' + (ratio >= 0.8 ? ' full' : ''));
+    var bar = el('div', 'ctx-bar' + (ratio >= CONTEXT_WARN ? ' full' : ''));
     bar.setAttribute('role', 'img');
     bar.setAttribute('aria-label', 'About ' + tokens(total) + ' of ' + tokens(CONTEXT_MAX) + ' tokens');
     CONTEXT_PARTS.forEach(function (p) {
@@ -1958,11 +1979,12 @@
       row.appendChild(el('span', 'ctx-value', tokens(parts[p.id])));
       card.appendChild(row);
     });
-    if (ratio >= 0.8) {
+    if (ratio >= CONTEXT_WARN) {
       var warn = el('div', 'ctx-warn');
-      warn.appendChild(el('span', '', ratio >= 1
+      warn.appendChild(el('span', '', (ratio >= 1
         ? 'This chat has more than the AI can keep in mind. It forgets the start; continue in a new chat.'
-        : 'This chat is getting long. The AI may start to forget the start of it; a new chat works better.'));
+        : 'This chat is getting long. The AI may start to forget the start of it; a new chat works better.') +
+        ' The AI is asked to keep STATUS.md up to date so a new chat can pick up from it.'));
       var fresh = button('New chat', 'btn small');
       fresh.onclick = function () { selectSession(null); };
       warn.appendChild(fresh);
@@ -1992,7 +2014,8 @@
       time.dataset.since = String(app.startedAt);
       row.appendChild(time);
       var stop = button('', 'app-stop', 'Stop this app; the AI gets its output');
-      stop.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg><span>Stop</span>';
+      stop.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+      stop.setAttribute('aria-label', 'Stop ' + app.command);
       stop.onclick = function () {
         stop.disabled = true;
         bridgeCall({ type: 'app.stop', id: app.id }).then(function (r) { if (!r.ok) toast('That app had already stopped.'); });
@@ -2342,7 +2365,7 @@
       seg.setAttribute('role', 'radiogroup');
       seg.setAttribute('aria-label', SITES[site].name + ' results');
       [['.md file', false], ['Text', true]].forEach(function (opt) {
-        var on = (state.resultsText[site] === true) === opt[1];
+        var on = (state.resultsText[site] !== false) === opt[1];
         var b = button(opt[0], 'set-seg-btn' + (on ? ' on' : ''));
         b.setAttribute('role', 'radio');
         b.setAttribute('aria-checked', String(on));
@@ -2965,6 +2988,19 @@
 
   // A folder opened in a briefed chat goes to Gemini as the first line of
   // your next message (sent or queued).
+  // Near the context limit the AI keeps STATUS.md current, so a new chat
+  // can pick up where this one stops.
+  function contextReminder(key) {
+    var s = state.sessions.get(key);
+    if (!s) return '';
+    var total = contextTotal(contextEstimate(s));
+    if (total < CONTEXT_MAX * CONTEXT_WARN) return '';
+    return '(WebLLM: this chat is near your context limit, about ' + tokens(total) + ' of ' + tokens(CONTEXT_MAX) + ' tokens. Keep STATUS.md in the project folder up to date after every step: what is done, what is next, decisions and open problems, so a new chat can continue from it.)';
+  }
+  function contextTotal(parts) {
+    return CONTEXT_PARTS.reduce(function (sum, p) { return sum + parts[p.id]; }, 0);
+  }
+
   function appsReminder(key) {
     var mine = state.apps.filter(function (a) { return a.key === key; });
     if (!mine.length) return '';
@@ -2983,6 +3019,8 @@
     if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + SHELL_REMINDER;
     var running = appsReminder(key);
     if (running && String(text || '').trim()) out += '\n\n' + running;
+    var full = contextReminder(key);
+    if (full && String(text || '').trim()) out += '\n\n' + full;
     return { text: out, note: note || '' };
   }
   function noteDelivered(key, note) {

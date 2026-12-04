@@ -354,9 +354,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .queued button { color: var(--muted); font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 10px; }
 .queued button:hover { background: var(--surface-2); color: var(--text); }
 .send.queue { background: var(--amber); color: #3b2f00; }
-.send.stop { background: var(--text); color: var(--bg); }
-.send.stop svg { fill: currentColor; stroke: none; width: 16px; height: 16px; }
-.send.stop:hover:not(:disabled) { background: #fff; }
+/* Stop is a plain white square, no circle behind it. */
+.send.stop { background: transparent; color: var(--text); box-shadow: none; }
+.send.stop svg { fill: currentColor; stroke: none; width: 22px; height: 22px; }
+.send.stop:hover:not(:disabled) { background: transparent; color: #fff; }
 .modes { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 12px; }
 .main:not(.empty) .modes { margin-top: 8px; }
 /* Chat / Agentic: a segmented control whose highlight slides to the active mode. */
@@ -746,10 +747,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .app-cmd { font: 13px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-dir { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-time { font: 13px var(--mono); color: var(--text-2); font-variant-numeric: tabular-nums; }
-.app-stop { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 10px; border-radius: 14px; background: var(--surface-2); font-size: 12px; font-weight: 500; color: var(--text); }
-.app-stop svg { width: 12px; height: 12px; color: var(--red); }
+.app-stop { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; background: none; color: var(--text-2); }
+.app-stop svg { width: 18px; height: 18px; }
 .app-stop svg rect { fill: currentColor; stroke: none; }
-.app-stop:hover:not(:disabled) { background: var(--surface-3); }
+.app-stop:hover:not(:disabled) { color: #fff; }
 
 /* ------------------------------------------------------ press feedback */
 /* Every button dips a little while it is pressed. */

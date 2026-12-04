@@ -61,6 +61,9 @@
       composer: 'div:has(> div > div > textarea):has(' + ROUND + ')',
       // One card per attached file.
       attachment: '.ds-animated-size-item',
+      // A file DeepSeek could not take shows this on its card; clicking the
+      // card tries again.
+      failedUpload: /server busy|upload failed|failed to upload|network error|try again/i,
       // Send results as an attached .md file, falling back to text.
       attachResults: true,
       fileInput: 'input[type="file"]',

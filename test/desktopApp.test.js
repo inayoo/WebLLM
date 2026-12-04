@@ -328,7 +328,7 @@ describe('desktop app renderer', () => {
     expect(app.$('#top-title').textContent).toContain('Fix login');
     expect(app.$('#model-name').textContent).toBe('Hydrogen');
     expect(app.$('.mode.on').dataset.mode).toBe('chat');
-    expect(app.requests[0]).toMatchObject({ type: 'tab.request', key: '1:10', action: 'history' });
+    expect(app.requests.find((r) => r.action === 'history')).toMatchObject({ type: 'tab.request', key: '1:10', action: 'history' });
   });
 
   it('renders the mirrored chat, folds LLM2Shell notes, and updates a streaming reply', async () => {
@@ -968,17 +968,35 @@ describe('desktop app renderer', () => {
     expect(app.$('.ctx-warn').textContent).toContain('new chat');
   });
 
+  it('keeps counting messages the site no longer shows, so the estimate only grows', () => {
+    const app = boot();
+    online(app);
+    const msg = (id, role, text) => ({ id, role, markdown: text, files: [], done: true });
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [msg('u0', 'user', 'a'.repeat(4000)), msg('m1', 'model', 'b'.repeat(4000))] });
+    const total = () => app.$('.ctx-total').textContent;
+    expect(total()).toBe('2.0K');
+    // The page dropped the old turns and the chat was read again.
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [msg('u0', 'user', 'c'.repeat(4000))] });
+    expect(total()).toBe('3.0K');
+    expect(app.$('.ctx-of').textContent).toBe('of 100K · 3%');
+  });
+
   it('sends results as text or a .md file, as set for each AI', async () => {
     const app = boot();
     online(app, [{ ...TABS[0], site: 'claude', resultsAsText: false }]);
     app.key(',');
     app.$$('.set-nav-item').find((b) => b.textContent === 'Replies').click();
     expect(app.$$('.set-reply-name').map((n) => n.textContent)).toEqual(['Gemini', 'ChatGPT', 'Claude', 'DeepSeek']);
-    const claudeRow = app.$$('.set-reply-row').find((r) => r.textContent.includes('Claude'));
-    [...claudeRow.querySelectorAll('.set-seg-btn')].find((b) => b.textContent === 'Text').click();
+    // Text is the default: the tab was told so when it connected.
     await app.until(() => app.actions('prefs').length === 1);
     expect(app.actions('prefs')[0]).toMatchObject({ key: '1:10', payload: { resultsAsText: true } });
-    expect(JSON.parse(app.win.localStorage.getItem('llm2shell.resultsText'))).toEqual({ claude: true });
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], site: 'claude', resultsAsText: true }] });
+    const claudeRow = app.$$('.set-reply-row').find((r) => r.textContent.includes('Claude'));
+    expect(claudeRow.querySelector('.set-seg-btn.on').textContent).toBe('Text');
+    [...claudeRow.querySelectorAll('.set-seg-btn')].find((b) => b.textContent === '.md file').click();
+    await app.until(() => app.actions('prefs').length === 2);
+    expect(app.actions('prefs')[1]).toMatchObject({ key: '1:10', payload: { resultsAsText: false } });
+    expect(JSON.parse(app.win.localStorage.getItem('llm2shell.resultsText'))).toEqual({ claude: false });
   });
 
   it('reminds the AI of its running background apps with each message, out of view', async () => {

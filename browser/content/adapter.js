@@ -41,6 +41,7 @@
 
   var state = {
     config: {},
+    lastSentAt: 0, // when a message last went to the site, for the gap between sends
     connected: false,
     sessionId: null,
     sessions: [],
@@ -341,6 +342,27 @@
       var style = window.getComputedStyle ? window.getComputedStyle(node) : null;
       if (style && (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0)) return false;
     }
+    return true;
+  }
+
+  // An attached file the site could not take ("Server busy" on DeepSeek):
+  // clicking its card asks the site to try again.
+  var AUTO_GAP_MS = 3500;
+  function failedUpload(composer, config) {
+    if (!config.failedUpload) return null;
+    var cards = composer.querySelectorAll(config.attachment);
+    for (var i = 0; i < cards.length; i++) {
+      var match = (cards[i].textContent || '').match(config.failedUpload);
+      if (match) return { card: cards[i], reason: match[0].toLowerCase() };
+    }
+    return null;
+  }
+  function retryUpload(broken, retries) {
+    if (retries.tries >= 3) return false;
+    retries.tries++;
+    var target = broken.card.querySelector('[role="button"]') || broken.card.firstElementChild || broken.card;
+    appendOut('[WebLLM] ' + ai() + ' could not take a file (' + broken.reason + '); trying again (' + retries.tries + ' of 3).\n', 'stderr');
+    try { target.click(); } catch (e) { /* the next check sees it */ }
     return true;
   }
 
@@ -1084,6 +1106,8 @@
       var settle = attachments ? SETTLE_POLLS : 0;
       // A hidden tab uploads slowly; give Send about three minutes there.
       if (tabHidden()) maxAttempts = Math.max(maxAttempts, 720);
+      var retries = { tries: 0 };
+      var gapWaits = 0;
       function submitWhenReady() {
         if (state.autoSend !== autoSend || autoSend.pending !== pending || !sameChat(autoSend.url, window.location.href)) return;
         if (!input.isConnected || comparableInput(readInput(input)) !== expected ||
@@ -1092,10 +1116,19 @@
           finish('Auto-send skipped because the ' + ai() + ' composer changed. The result is in this panel.');
           return;
         }
+        var broken = attachments && failedUpload(composer, config);
+        if (broken) {
+          if (retryUpload(broken, retries)) { later(submitWhenReady, 3000); return; }
+          finish(ai() + ' could not take the file (' + broken.reason + ') after ' + retries.tries + ' tries. The result is in this panel; retry the file in the ' + ai() + ' tab.');
+          return;
+        }
         var button = composer.querySelector(config.sendButton);
         var uploading = attachments && uploadingNow(composer, config);
         if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
           if (settle > 0) { settle--; later(submitWhenReady, 250); return; }
+          // Sites refuse messages that come too fast ("Messages too frequent").
+          var gap = state.lastSentAt + AUTO_GAP_MS - Date.now();
+          if (gap > 0 && gapWaits < 3) { gapWaits++; later(submitWhenReady, gap); return; }
           pressSend(composer, input, config, function (ok) {
             finish(ok ? done : ai() + ' did not take the message after several tries. The draft is in the ' + ai() + ' tab; press Send there.');
           });
@@ -1185,6 +1218,7 @@
     }
     function click() {
       clicks++;
+      state.lastSentAt = Date.now();
       var button = composer.querySelector(config.sendButton);
       if (button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) button.click();
       var checks = 0;
@@ -1532,6 +1566,8 @@
     }
     var response = latestGeminiResponse();
     if (!response || autoRun.seen.has(response)) return;
+    var replyKey = responseKey(response);
+    if (replyKey && autoRun.seenKeys && autoRun.seenKeys.has(replyKey)) { autoRun.seen.add(response); return; }
 
     // Agentic runs one shell block per reply. A reply with more runs none of
     // them, and the AI is told why, once the reply has settled.
@@ -1563,6 +1599,7 @@
     }
 
     autoRun.seen.add(response);
+    if (replyKey) (autoRun.seenKeys = autoRun.seenKeys || new Set()).add(replyKey);
     autoRun.candidate = null;
     if (autoRun.folderScope) {
       prepareAutomaticCommand(autoRun, response, pre, command, lang, block.request);
@@ -1581,6 +1618,16 @@
       return;
     }
     prepareAutomaticCommand(autoRun, response, pre, command, lang);
+  }
+
+  // The site's own number for a reply, when it has one: the same reply read
+  // from the page or from stored history has the same number.
+  function responseKey(response) {
+    if (response.dataset && response.dataset.awtKey) return chatIdFromUrl() + ':' + response.dataset.awtKey;
+    var attr = state.config.mirror && state.config.mirror.key;
+    var item = attr && response.closest && response.closest('[' + attr + ']');
+    var value = item && item.getAttribute(attr);
+    return value && !/^-/.test(value) ? chatIdFromUrl() + ':' + value : '';
   }
 
   function latestGeminiResponse() {
@@ -3175,6 +3222,7 @@
     var el = stored.els.get(key);
     if (el) return el;
     el = document.createElement('div');
+    el.dataset.awtKey = last.key;
     var fence = /```([^\n`]*)\n([\s\S]*?)```/g;
     var at = 0;
     var match;
@@ -3325,6 +3373,7 @@
       typeMessage(input, text);
       var attempts = 0;
       var retypes = 0;
+      var retries = { tries: 0 };
       var settle = attachments ? SETTLE_POLLS : 0; // see typeAndSubmit
       (function submit() {
         // A page that is still starting up can swap its message box, or put
@@ -3338,6 +3387,12 @@
           }
           typeMessage(input, text);
           later(submit, 300);
+          return;
+        }
+        var broken = attachments && failedUpload(composer, config);
+        if (broken) {
+          if (retryUpload(broken, retries)) { later(submit, 3000); return; }
+          respond({ ok: false, message: ai() + ' could not take a file (' + broken.reason + ') after ' + retries.tries + ' tries. Retry it in the ' + ai() + ' tab, or send it again.' });
           return;
         }
         var button = composer.querySelector(config.sendButton);

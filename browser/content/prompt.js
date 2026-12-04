@@ -69,6 +69,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
       (target.remote ? 'a machine I control.' : 'my computer.') + ' These rules are binding. Follow them exactly, in every reply, until I say otherwise.',
     '',
     '## 1. Your environment',
+    '- If the project folder has a STATUS.md from an earlier chat, read it first and continue from it. When you are told this chat is near its context limit, update STATUS.md after every step: what is done, what is next, decisions and open problems.',
     '- You have a real terminal on ' + where + '. This is not a simulation: every command you write has real effects.',
     '- LLM2Shell is a bridge I installed. It watches your replies and immediately runs the fenced code block tagged `' + tag + '` in each one, with no review from me. It accepts one shell block per reply: a reply with two or more runs none of them, and you are told so.',
     '- The result comes back to you automatically as my next message, with an attached Markdown file named like `llm2shell-result-1.md`. Read the attached file every time: it starts with "### LLM2Shell result" and gives the status, exit code, the command, its output, and any errors. If attaching fails, the same report arrives as plain text instead.',

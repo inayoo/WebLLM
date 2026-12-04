@@ -649,6 +649,11 @@ function createBridgeServer(options = {}) {
           } else if (background && session && session.type === 'ssh') {
             res = { exitCode: 1, stdout: '', stderr: 'Background apps run on this computer only. Select a local session.\n' };
             onData(res.stderr, 'stderr');
+          } else if (background && apps.list().some((a) => a.command === command && a.cwd === cwd && a.key === key)) {
+            // The same app is already running for this chat: never twice.
+            const same = apps.list().find((a) => a.command === command && a.cwd === cwd && a.key === key);
+            res = { exitCode: 0, stdout: 'Background app ' + same.id + ' is already running this command, so it was not started again. Stop it first with llm2shell stop ' + same.id + ' if you want a fresh start.\n', stderr: '' };
+            onData(res.stdout, 'stdout');
           } else if (background) {
             const app = apps.start({ command, cwd, key, tabId: Number.isInteger(msg.tabId) ? msg.tabId : null, clientId: client.role === 'extension' ? client.id : null });
             res = {

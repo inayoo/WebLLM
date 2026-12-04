@@ -277,6 +277,31 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     clock.mockRestore();
   });
 
+  it('clicks a file DeepSeek could not take to try again, and gives up after three tries', async () => {
+    const page = setup();
+    page.win.DataTransfer = class {
+      constructor() { this.files = []; this.items = { add: (file) => this.files.push(file) }; }
+    };
+    const picker = page.composer.querySelector('input[type="file"]');
+    let chosen = [];
+    Object.defineProperty(picker, 'files', { get: () => chosen, set: (list) => { chosen = list; }, configurable: true });
+    const cards = page.composer.querySelector('._6d1b417');
+    let clicks = 0;
+    picker.addEventListener('change', () => {
+      const card = page.doc.createElement('div');
+      card.className = 'ds-animated-size-item';
+      card.innerHTML = '<div role="button"><div>shot.png</div><div>Server busy</div></div>';
+      card.querySelector('[role="button"]').addEventListener('click', () => { clicks++; });
+      cards.appendChild(card);
+      page.send.classList.remove('ds-button--disabled');
+    });
+    const reply = await page.request('send', { text: 'Look', files: [{ name: 'shot.png', type: 'image/png', data: Buffer.from('png').toString('base64') }] });
+    expect(clicks).toBe(3);
+    expect(reply).toMatchObject({ ok: false });
+    expect(reply.message).toContain('could not take a file (server busy) after 3 tries');
+    expect(page.sent).toEqual([]);
+  });
+
   it('passes a note from WebLLM on with the next message only', async () => {
     const page = setup();
     await page.request('prefs', { note: 'The user switched the git branch of me/shop from main to dev.' });

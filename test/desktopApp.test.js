@@ -951,6 +951,9 @@ describe('desktop app renderer', () => {
     app.$('.app-stop').click();
     await app.until(() => app.sent.some((m) => m.type === 'app.stop'));
     expect(app.sent.find((m) => m.type === 'app.stop')).toMatchObject({ id: 3 });
+    // After the AI changes directory, git is read where the shell is now.
+    app.event({ type: 'term', key: '1:10', source: 'agentic', event: { type: 'run.started', reqId: 'r9', command: 'cd game', cwd: 'C:\\code\\shop\\game' } });
+    await app.until(() => app.sent.some((m) => m.type === 'git.info' && m.cwd === 'C:\\code\\shop\\game'));
   });
 
   it('warns when a chat is near the context limit, with the bar split by what fills it', () => {

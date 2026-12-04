@@ -203,13 +203,21 @@ class SessionStore {
     const s = id ? this.get(id) : this.list()[0];
     if (!s) return false;
 
-    const m = /^\s*cd(?:\s+(.+?))?\s*$/i.exec(String(command || ''));
+    // cd, chdir, PowerShell's Set-Location / sl, with an optional -Path.
+    const m = /^\s*(?:cd|chdir|sl|set-location)(?:\s+(?:-(?:literal)?path\s+)?(.+?))?\s*;?\s*$/i.exec(String(command || ''));
     if (!m) return false;
 
     let target = (m[1] || '~').replace(/^["']|["']$/g, '').trim();
     if (target === '~') target = homeDir();
-    // Expand Windows-style %VAR% references.
-    target = target.replace(/%([^%]+)%/g, (_, v) => process.env[v] || '');
+    // ~\ or ~/ at the start, $HOME / ${HOME}, PowerShell's $env:NAME, and
+    // Windows %NAME%: the forms the AI writes for the home folder and others.
+    const env = (name) => process.env[name] != null ? process.env[name]
+      : process.env[Object.keys(process.env).find((k) => k.toLowerCase() === String(name).toLowerCase())] || '';
+    target = target
+      .replace(/^~(?=[\\/])/, homeDir())
+      .replace(/\$\{?HOME\}?(?![\w])/gi, homeDir())
+      .replace(/\$env:([A-Za-z_]\w*)/gi, (_, v) => env(v))
+      .replace(/%([^%]+)%/g, (_, v) => env(v));
 
     const next = path.isAbsolute(target) ? path.normalize(target) : path.resolve(s.cwd, target);
     try {

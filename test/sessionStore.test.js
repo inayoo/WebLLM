@@ -51,6 +51,33 @@ describe('SessionStore', () => {
     expect(store.resolveCwd(id)).toBe(before);
   });
 
+  it('applyCd follows the home folder however it is written, and Set-Location', () => {
+    const os = require('os');
+    const fs = require('fs');
+    const home = os.homedir();
+    const sub = fs.mkdtempSync(path.join(home, '.webllm-cd-test-'));
+    const name = path.basename(sub);
+    try {
+      const store = new SessionStore({ cwd: process.cwd() });
+      const id = store.list()[0].id;
+      const forms = [
+        'cd "$HOME' + path.sep + name + '"',
+        'cd ${HOME}/' + name,
+        'Set-Location -Path $env:USERPROFILE' + path.sep + name,
+        'cd ~' + path.sep + name,
+        'sl "' + sub + '"'
+      ];
+      for (const form of forms) {
+        store.applyCd(id, 'cd "' + process.cwd() + '"');
+        if (form.includes('USERPROFILE') && !process.env.USERPROFILE) continue;
+        expect(store.applyCd(id, form), form).toBe(true);
+        expect(store.resolveCwd(id), form).toBe(path.normalize(sub));
+      }
+    } finally {
+      fs.rmSync(sub, { recursive: true, force: true });
+    }
+  });
+
   it('applyCd ignores compound commands', () => {
     const store = new SessionStore({ cwd: process.cwd() });
     const id = store.list()[0].id;

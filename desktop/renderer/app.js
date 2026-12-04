@@ -1819,9 +1819,11 @@
   var CONTEXT_WARN = 0.8;
   var envTimer = null;
 
+  // Where the chat's shell is now (after any cd), else its workspace.
   function envFolder() {
     var tab = activeTab();
-    return tab ? (workspaceOf(tab) || (activeSession() && activeSession().lastCwd) || '') : defaultFolder();
+    var s = activeSession();
+    return tab ? ((s && s.lastCwd) || sessionCwd(tab) || workspaceOf(tab) || '') : defaultFolder();
   }
 
   function renderEnvironment(force) {

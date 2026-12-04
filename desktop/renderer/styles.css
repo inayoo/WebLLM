@@ -18,7 +18,7 @@
   --display: 'Google Sans Display', 'Google Sans', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
   --mono: 'Cascadia Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
   --sidebar-w: 272px;
-  --drawer-w: 440px;
+  --drawer-w: 340px;
   --controls-w: 140px; /* Windows caption buttons */
   --top-h: 48px;
 }

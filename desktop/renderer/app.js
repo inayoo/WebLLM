@@ -3694,7 +3694,7 @@
       e.preventDefault();
       grip.classList.add('dragging');
       function move(ev) {
-        var width = Math.max(320, Math.min(window.innerWidth - 640, window.innerWidth - ev.clientX));
+        var width = Math.max(280, Math.min(window.innerWidth - 640, window.innerWidth - ev.clientX));
         document.documentElement.style.setProperty('--drawer-w', width + 'px');
         store.set('llm2shell.drawerWidth', String(Math.round(width)));
       }

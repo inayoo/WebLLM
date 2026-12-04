@@ -2080,7 +2080,9 @@
       };
       tools.appendChild(clear);
     } else {
-      var folder = button('Open folder', 'small');
+      var folder = button('', 'icon-btn drawer-icon', 'Open the media folder');
+      folder.setAttribute('aria-label', 'Open the media folder');
+      folder.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
       folder.onclick = openMediaFolder;
       tools.appendChild(folder);
     }

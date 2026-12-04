@@ -758,3 +758,8 @@ button, [role="button"] { transition-property: scale, background, color, opacity
 button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 .nav-item:active:not(:disabled), .tab-item:active, .set-nav-item:active, .menu-item:active:not(:disabled) { scale: 0.98; }
 @media (prefers-reduced-motion: reduce) { button:active:not(:disabled), [role="button"]:active { scale: 1; } }
+
+/* Icon-only tools in the side panel header (the media folder). */
+.drawer-tools .drawer-icon { width: 30px; height: 30px; color: var(--text-2); }
+.drawer-tools .drawer-icon:hover { background: var(--surface-2); color: var(--text); }
+.drawer-tools .drawer-icon svg { width: 17px; height: 17px; }

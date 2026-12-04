@@ -154,21 +154,29 @@ jobs:
 
           Start-Process -FilePath (Join-Path $dir 'WebLLM.exe') | Out-Null
           $log = Join-Path $env:APPDATA 'WebLLM\update.log'
+          # Two ways an update can arrive. Since 0.3.20 the app checks at launch
+          # and installs before its window opens ("startup install", then
+          # "new version is open"). Older releases download in the background
+          # ("ready") and install when the app closes.
+          $ver = [regex]::Escape($env:VERSION)
+          $logHas = { param($pattern) (Test-Path $log) -and (Select-String -Path $log -Pattern $pattern -Quiet) }
           $deadline = (Get-Date).AddMinutes(6)
           while ((Get-Date) -lt $deadline) {
-            if ((Test-Path $log) -and (Select-String -Path $log -Pattern "ready $([regex]::Escape($env:VERSION))" -Quiet)) { break }
+            if ((& $logHas "ready $ver") -or ((& $logHas "startup install $ver") -and (& $logHas 'new version is open'))) { break }
             Start-Sleep -Seconds 5
           }
           if (Test-Path $log) { Get-Content $log }
-          if (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern "ready $([regex]::Escape($env:VERSION))" -Quiet))) { throw 'The app did not download the update.' }
+          $atLaunch = (& $logHas "startup install $ver") -and (& $logHas 'new version is open')
+          if (-not ($atLaunch -or (& $logHas "ready $ver"))) { throw 'The app did not download the update.' }
 
-          # Close the app normally: the update installs on quit. Electron's
-          # helper processes refuse a normal close; the main one quits.
+          # Close the app normally: a background download installs on quit.
+          # Electron's helper processes refuse a normal close; the main one quits.
           taskkill /im WebLLM.exe 2>&1 | Out-Null
           $global:LASTEXITCODE = 0
           $deadline = (Get-Date).AddMinutes(5)
           while ((Get-Date) -lt $deadline -and (& $versionOf) -ne $env:VERSION) { Start-Sleep -Seconds 5 }
           Start-Sleep -Seconds 5  # let the installer finish writing
           $now = & $versionOf
+          if ($atLaunch) { "Installed at launch, before the window opened." }
           if ($now -ne $env:VERSION) { throw "Still on $now after closing; expected $env:VERSION." }
           "Updated itself from $previous to $now."

@@ -421,7 +421,8 @@ function createBridgeServer(options = {}) {
         // Reload the extension in every connected browser (after an update).
         case 'extension.reload': {
           if (client.role !== 'desktop') return;
-          const targets = extensions();
+          // All connected browsers, or the one named (the WebLLM browser).
+          const targets = msg.clientId ? extensions().filter((c) => c.id === msg.clientId) : extensions();
           for (const ext of targets) ext.send({ type: 'extension.reload' });
           send({ type: 'extension.reloading', reqId, count: targets.length });
           return;

@@ -401,13 +401,23 @@ function handleDesktopRequest(msg) {
 
 // A hidden chat's window: minimized, holding the extension's hold page, whose
 // title the app looks for to move the window off the screen. Opera GX opens
-// its start page in a minimized window instead of the page asked for, so the
-// window's tabs are checked and the hold page put in a new tab when missing.
+// every new window with its start page in front and the page asked for in a
+// second tab a moment later, so the extension waits for the hold page's tab
+// and puts it in front. (Opera does not let an extension change or close its
+// start page tab, so that stays behind it.) If it never comes, it opens one.
 function holdBase() { return chrome.runtime.getURL('hold.html'); }
 function isHoldTab(tab) { return Boolean(tab) && String(tab.url || tab.pendingUrl || '').indexOf(holdBase()) === 0; }
 function lastErrorText() {
   const e = chrome.runtime.lastError;
   return e && e.message ? ' (' + e.message + ')' : '';
+}
+const KEEP_IN_FRONT_MS = 20000;
+const keepInFront = new Map(); // windowId -> { tabId, until }
+function guardFront(info) {
+  const guard = info && keepInFront.get(info.windowId);
+  if (!guard) return;
+  if (Date.now() > guard.until) { keepInFront.delete(info.windowId); return; }
+  if (info.tabId !== guard.tabId) chrome.tabs.update(guard.tabId, { active: true }, () => void chrome.runtime.lastError);
 }
 function openHoldWindow(site, reply, fail) {
   const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -417,20 +427,35 @@ function openHoldWindow(site, reply, fail) {
     holdTabs.add(tabId);
     reply({ ok: true, tabId, windowId, marker: HOLD_PREFIX + nonce });
   };
+  const ours = (tab) => Boolean(tab) && (tab.url || tab.pendingUrl) === url;
+  // The hold page in front, so the window has its title. Opera brings its
+  // start page forward again a few seconds later; for a while the hold tab
+  // (later the chat) is put back in front whenever that happens.
+  const settle = (windowId, hold) => {
+    keepInFront.set(windowId, { tabId: hold.id, until: Date.now() + KEEP_IN_FRONT_MS });
+    const bringForward = () => chrome.tabs.update(hold.id, { active: true }, () => void chrome.runtime.lastError);
+    bringForward();
+    setTimeout(bringForward, 400);
+    setTimeout(bringForward, 1200);
+    done(windowId, hold.id);
+  };
   chrome.windows.create({ url, focused: false, state: 'minimized' }, (win) => {
     if (chrome.runtime.lastError || !win) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat' + lastErrorText() + '.');
     const first = win.tabs && win.tabs[0];
-    if (isHoldTab(first)) return done(win.id, first.id);
-    chrome.tabs.query({ windowId: win.id }, (tabs) => {
-      const list = tabs || [];
-      const hold = list.find(isHoldTab);
-      if (hold) return done(win.id, hold.id);
-      chrome.tabs.create({ windowId: win.id, url, active: true }, (tab) => {
-        if (chrome.runtime.lastError || !tab) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat' + lastErrorText() + '.');
-        for (const other of list) chrome.tabs.remove(other.id, () => void chrome.runtime.lastError);
-        done(win.id, tab.id);
+    if (ours(first) && win.tabs.length === 1) return done(win.id, first.id);
+    let tries = 0;
+    (function look() {
+      chrome.tabs.query({ windowId: win.id }, (tabs) => {
+        const list = tabs || [];
+        const hold = list.find(ours);
+        if (hold) return settle(win.id, hold);
+        if (++tries < 25) return setTimeout(look, 150);
+        chrome.tabs.create({ windowId: win.id, url, active: true }, (tab) => {
+          if (chrome.runtime.lastError || !tab) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat' + lastErrorText() + '.');
+          settle(win.id, tab);
+        });
       });
-    });
+    })();
   });
 }
 // The chat goes into the hold window's tab. Should the browser refuse to
@@ -521,7 +546,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 chrome.runtime.onStartup.addListener(() => { ensureConnection(); findMarkPage(); });
 findMarkPage();
 try {
-  if (chrome.windows && chrome.windows.onRemoved) chrome.windows.onRemoved.addListener((windowId) => hiddenWindows.delete(windowId));
+  if (chrome.windows && chrome.windows.onRemoved) chrome.windows.onRemoved.addListener((windowId) => { hiddenWindows.delete(windowId); keepInFront.delete(windowId); });
 } catch (_) { /* older browsers */ }
 
 // The browser puts this worker to sleep about 30 seconds after the bridge
@@ -566,7 +591,7 @@ function wakeAndConnect() {
   ensureConnection();
 }
 try {
-  chrome.tabs.onActivated.addListener(() => wakeAndConnect());
+  chrome.tabs.onActivated.addListener((info) => { guardFront(info); wakeAndConnect(); });
   chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
     noteMarkPage((info && info.url) || (tab && tab.url));
     if (info && info.status === 'complete') wakeAndConnect();

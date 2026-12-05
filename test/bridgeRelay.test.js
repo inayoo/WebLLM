@@ -294,6 +294,19 @@ describe('bridge relay between the desktop app and browser tabs', () => {
     ext.close(); odd.close(); desktop.close();
   });
 
+  it('reloads the extension in every browser, or only the one the app names', async () => {
+    const desktop = await connect(bridge.port, { client: 'desktop' });
+    const normal = await connect(bridge.port, { client: 'extension', browser: 'Opera GX' });
+    const webllm = await connect(bridge.port, { client: 'extension', browser: 'Opera GX', mark: 'webllmmark0123456' });
+    desktop.send({ type: 'extension.reload', reqId: 'x1', clientId: webllm.hello.clientId });
+    await expect(desktop.next((m) => m.type === 'extension.reloading')).resolves.toMatchObject({ reqId: 'x1', count: 1 });
+    await webllm.next((m) => m.type === 'extension.reload');
+    expect(normal.inbox.some((m) => m.type === 'extension.reload')).toBe(false);
+    desktop.send({ type: 'extension.reload', reqId: 'x2' });
+    await expect(desktop.next((m) => m.type === 'extension.reloading' && m.reqId === 'x2')).resolves.toMatchObject({ count: 2 });
+    normal.close(); webllm.close(); desktop.close();
+  });
+
   it('serves the WebLLM browser setup page and nothing else new', async () => {
     const get = (p) => new Promise((resolve, reject) => {
       require('http').get('http://127.0.0.1:' + bridge.port + p, (res) => {

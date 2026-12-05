@@ -51,6 +51,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   let refuseUpdate = '';
   const tabUrls = new Map();
   const removedTabs = [];
+  const activatedListeners = [];
   const chrome = {
     runtime: {
       lastError: null,
@@ -67,7 +68,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
       query: (q, callback) => callback(q && q.windowId ? [...tabUrls].map(([id, url]) => ({ id, url })) : openTabs),
       get: (id, callback) => callback(tabUrls.has(id) ? { id, url: tabUrls.get(id) } : undefined),
       onRemoved: { addListener: (listener) => removed.push(listener) },
-      onActivated: { addListener: (listener) => woken.push(() => listener({ tabId: 1 })) },
+      onActivated: { addListener: (listener) => { activatedListeners.push(listener); woken.push(() => listener({ tabId: 1 })); } },
       onUpdated: { addListener: (listener) => { tabUpdated.push(listener); woken.push(() => listener(1, { status: 'complete' })); } },
       sendMessage: (tabId, message, callback) => {
         tabMessages.push({ tabId, message });
@@ -85,7 +86,14 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
     },
     windows: {
       update: (windowId, options, callback) => { windowUpdates.push({ windowId, options }); callback(); },
-      create: (options, callback) => { windowsMade.push(options); const tab = { id: 55, url: startPage || options.url }; tabUrls.set(55, tab.url); callback({ id: 3, tabs: [tab] }); },
+      create: (options, callback) => {
+        windowsMade.push(options);
+        // Opera GX: its start page in front, the page asked for in a second tab.
+        const tab = { id: 55, url: startPage || options.url };
+        tabUrls.set(55, tab.url);
+        if (startPage) tabUrls.set(56, options.url);
+        callback({ id: 3, tabs: [tab] });
+      },
       get: (windowId, callback) => callback({ id: windowId, left: windowLeft }),
       onRemoved: { addListener() {} },
       onFocusChanged: { addListener: (listener) => woken.push(() => listener(1)) }
@@ -100,7 +108,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   );
 
   const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
-  return { windowsMade, windowUpdates, removedTabs, tabUrls, setStartPage: (u) => { startPage = u; }, refuseUpdates: (m) => { refuseUpdate = m; }, setWindowLeft: (x) => { windowLeft = x; }, setOpenTabs: (t) => { openTabs = t; }, pageUpdated: (url) => tabUpdated.forEach((l) => l(2, { url }, { id: 2, url })),
+  return { windowsMade, windowUpdates, removedTabs, tabUrls, activate: (info) => activatedListeners.forEach((l) => l(info)), setStartPage: (u) => { startPage = u; }, refuseUpdates: (m) => { refuseUpdate = m; }, setWindowLeft: (x) => { windowLeft = x; }, setOpenTabs: (t) => { openTabs = t; }, pageUpdated: (url) => tabUpdated.forEach((l) => l(2, { url }, { id: 2, url })),
     messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
 }
 
@@ -461,17 +469,40 @@ describe('the WebLLM browser', () => {
     expect(worker.windowUpdates.at(-1)).toEqual({ windowId: 3, options: { state: 'normal', focused: true } });
   });
 
-  it('puts the hold page in a new tab when the browser opens its start page instead (Opera GX)', async () => {
+  it('keeps the hold page in front when the browser puts its start page there (Opera GX)', async () => {
     const worker = await connectedWorker();
-    worker.setStartPage('opera://startpage/');
+    worker.setStartPage('https://gxcorner.games/');
     worker.socket.receive({ type: 'browser.request', relayId: 'o1', action: 'newTab', payload: { site: 'deepseek', hidden: true } });
     const hold = worker.windowsMade[0].url;
+    // The hold page's own tab, brought to the front; the start page is left alone.
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'o1', ok: true, tabId: 56, windowId: 3, marker: 'WebLLM-hold-' + hold.split('#')[1] });
+    expect(worker.updates).toEqual([{ tabId: 56, options: { active: true } }]);
+    expect(worker.removedTabs).toEqual([]);
+    expect(worker.created).toEqual([]);
+    // Opera brings its start page forward again: the hold tab goes back in front.
+    worker.activate({ tabId: 55, windowId: 3 });
+    expect(worker.updates.at(-1)).toEqual({ tabId: 56, options: { active: true } });
+    const count = worker.updates.length;
+    worker.activate({ tabId: 56, windowId: 3 });
+    worker.activate({ tabId: 7, windowId: 8 });
+    expect(worker.updates).toHaveLength(count);
+
+    worker.socket.receive({ type: 'browser.request', relayId: 'o2', action: 'load', payload: { tabId: 56, site: 'deepseek' } });
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'o2', ok: true, tabId: 56 });
+    expect(worker.tabUrls.get(56)).toBe('https://chat.deepseek.com/');
+  });
+
+  it('opens the hold page itself when it never shows up in the new window', async () => {
+    const worker = await connectedWorker();
+    worker.setStartPage('https://gxcorner.games/');
+    worker.tabUrls.clear();
+    const realSet = worker.tabUrls.set.bind(worker.tabUrls);
+    worker.tabUrls.set = (id, url) => (id === 56 ? worker.tabUrls : realSet(id, url));
+    worker.socket.receive({ type: 'browser.request', relayId: 'n1', action: 'newTab', payload: { site: 'gemini', hidden: true } });
+    for (let i = 0; i < 30; i++) worker.flush();
+    const hold = worker.windowsMade[0].url;
     expect(worker.created).toEqual([hold]);
-    expect(worker.removedTabs).toEqual([55]);
-    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'o1', ok: true, tabId: 99, windowId: 3, marker: 'WebLLM-hold-' + hold.split('#')[1] });
-    worker.socket.receive({ type: 'browser.request', relayId: 'o2', action: 'load', payload: { tabId: 99, site: 'deepseek' } });
-    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'o2', ok: true, tabId: 99 });
-    expect(worker.tabUrls.get(99)).toBe('https://chat.deepseek.com/');
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'n1', ok: true, tabId: 99 });
   });
 
   it('lets the hold page go to the chat itself when the browser will not navigate it, and says why if that fails too', async () => {

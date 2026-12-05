@@ -350,24 +350,11 @@ function handleDesktopRequest(msg) {
       // title the app looks for to move the window off the screen. The app
       // then asks for the chat ("load").
       if (msg.action === 'newTab' && payload.hidden && chrome.windows && chrome.windows.create) {
-        const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-        chrome.windows.create({ url: chrome.runtime.getURL('hold.html') + '#' + nonce, focused: false, state: 'minimized' }, (win) => {
-          const tab = win && win.tabs && win.tabs[0];
-          if (chrome.runtime.lastError || !tab) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat.');
-          hiddenWindows.add(win.id);
-          holdTabs.add(tab.id);
-          reply({ ok: true, tabId: tab.id, windowId: win.id, marker: HOLD_PREFIX + nonce });
-        });
+        openHoldWindow(site, reply, fail);
         return;
       }
       if (msg.action === 'load') {
-        const tabId = Number(payload.tabId);
-        if (!holdTabs.has(tabId)) return fail('That window is not one WebLLM opened.');
-        holdTabs.delete(tabId);
-        chrome.tabs.update(tabId, { url: NEW_CHAT_URLS[site] }, (tab) => {
-          if (chrome.runtime.lastError || !tab) return fail('Could not open ' + SITE_NAMES[site] + ' in its window.');
-          reply({ ok: true, tabId });
-        });
+        loadInHoldWindow(Number(payload.tabId), site, reply, fail);
         return;
       }
       if (msg.action !== 'newTab') return fail('Unknown browser request.');
@@ -410,6 +397,67 @@ function handleDesktopRequest(msg) {
   } catch (error) {
     fail(error.message);
   }
+}
+
+// A hidden chat's window: minimized, holding the extension's hold page, whose
+// title the app looks for to move the window off the screen. Opera GX opens
+// its start page in a minimized window instead of the page asked for, so the
+// window's tabs are checked and the hold page put in a new tab when missing.
+function holdBase() { return chrome.runtime.getURL('hold.html'); }
+function isHoldTab(tab) { return Boolean(tab) && String(tab.url || tab.pendingUrl || '').indexOf(holdBase()) === 0; }
+function lastErrorText() {
+  const e = chrome.runtime.lastError;
+  return e && e.message ? ' (' + e.message + ')' : '';
+}
+function openHoldWindow(site, reply, fail) {
+  const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  const url = holdBase() + '#' + nonce;
+  const done = (windowId, tabId) => {
+    hiddenWindows.add(windowId);
+    holdTabs.add(tabId);
+    reply({ ok: true, tabId, windowId, marker: HOLD_PREFIX + nonce });
+  };
+  chrome.windows.create({ url, focused: false, state: 'minimized' }, (win) => {
+    if (chrome.runtime.lastError || !win) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat' + lastErrorText() + '.');
+    const first = win.tabs && win.tabs[0];
+    if (isHoldTab(first)) return done(win.id, first.id);
+    chrome.tabs.query({ windowId: win.id }, (tabs) => {
+      const list = tabs || [];
+      const hold = list.find(isHoldTab);
+      if (hold) return done(win.id, hold.id);
+      chrome.tabs.create({ windowId: win.id, url, active: true }, (tab) => {
+        if (chrome.runtime.lastError || !tab) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat' + lastErrorText() + '.');
+        for (const other of list) chrome.tabs.remove(other.id, () => void chrome.runtime.lastError);
+        done(win.id, tab.id);
+      });
+    });
+  });
+}
+// The chat goes into the hold window's tab. Should the browser refuse to
+// navigate it, the hold page asks where to go and goes there itself.
+const holdNext = new Map(); // tabId -> chat address
+function loadInHoldWindow(tabId, site, reply, fail) {
+  const url = NEW_CHAT_URLS[site];
+  chrome.tabs.get(tabId, (tab) => {
+    if (chrome.runtime.lastError || !tab || !(holdTabs.has(tabId) || isHoldTab(tab)) || (tab.url && !isHoldTab(tab))) {
+      return fail('That window is not one WebLLM opened.');
+    }
+    holdTabs.delete(tabId);
+    holdNext.set(tabId, url);
+    chrome.tabs.update(tabId, { url }, (updated) => {
+      if (!chrome.runtime.lastError && updated) { holdNext.delete(tabId); return reply({ ok: true, tabId }); }
+      const why = lastErrorText();
+      let tries = 0;
+      (function check() {
+        chrome.tabs.get(tabId, (now) => {
+          void chrome.runtime.lastError;
+          if (now && !isHoldTab(now)) { holdNext.delete(tabId); return reply({ ok: true, tabId }); }
+          if (++tries > 20) { holdNext.delete(tabId); return fail('Could not open ' + SITE_NAMES[site] + ' in its window' + why + '.'); }
+          setTimeout(check, 300);
+        });
+      })();
+    });
+  });
 }
 
 function handleFolderRequest(message, sender, reply) {
@@ -529,6 +577,13 @@ try {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
   if (message.type.startsWith('awt:folder.')) return handleFolderRequest(message, sender, sendResponse);
+  if (message.type === 'awt:hold.next') {
+    const own = sender && sender.id === chrome.runtime.id && sender.tab && String(sender.url || '').indexOf(holdBase()) === 0;
+    const next = own ? holdNext.get(sender.tab.id) || '' : '';
+    if (next) holdNext.delete(sender.tab.id);
+    sendResponse({ url: next });
+    return false;
+  }
 
   if (message.type === 'awt:run' || message.type === 'awt:run.auto' || message.type === 'awt:run.any') {
     // Automatic runs are never queued: a command replayed after a reconnect

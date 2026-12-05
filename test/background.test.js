@@ -47,6 +47,10 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   const tabUpdated = [];
   let windowLeft = 100;
   let openTabs = [];
+  let startPage = '';
+  let refuseUpdate = '';
+  const tabUrls = new Map();
+  const removedTabs = [];
   const chrome = {
     runtime: {
       lastError: null,
@@ -60,7 +64,8 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
       set: (values, callback) => { Object.assign(stored, values); if (callback) callback(); }
     } },
     tabs: {
-      query: (_, callback) => callback(openTabs),
+      query: (q, callback) => callback(q && q.windowId ? [...tabUrls].map(([id, url]) => ({ id, url })) : openTabs),
+      get: (id, callback) => callback(tabUrls.has(id) ? { id, url: tabUrls.get(id) } : undefined),
       onRemoved: { addListener: (listener) => removed.push(listener) },
       onActivated: { addListener: (listener) => woken.push(() => listener({ tabId: 1 })) },
       onUpdated: { addListener: (listener) => { tabUpdated.push(listener); woken.push(() => listener(1, { status: 'complete' })); } },
@@ -69,19 +74,25 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
         if (callback) callback({ ok: true, echo: message.action });
         return { catch() {} };
       },
-      create: (options, callback) => { created.push(options.url); callback({ id: 99, ...options }); },
-      update: (tabId, options, callback) => { updates.push({ tabId, options }); callback({ id: tabId, windowId: 3 }); },
-      remove: (tabId, callback) => callback()
+      create: (options, callback) => { created.push(options.url); if (options.windowId) tabUrls.set(99, options.url); callback({ id: 99, ...options }); },
+      update: (tabId, options, callback) => {
+        updates.push({ tabId, options });
+        if (refuseUpdate && options.url) { chrome.runtime.lastError = { message: refuseUpdate }; callback(undefined); chrome.runtime.lastError = null; return; }
+        if (options.url && tabUrls.has(tabId)) tabUrls.set(tabId, options.url);
+        callback({ id: tabId, windowId: 3 });
+      },
+      remove: (tabId, callback) => { removedTabs.push(tabId); tabUrls.delete(tabId); callback(); }
     },
     windows: {
       update: (windowId, options, callback) => { windowUpdates.push({ windowId, options }); callback(); },
-      create: (options, callback) => { windowsMade.push(options); callback({ id: 3, tabs: [{ id: 55 }] }); },
+      create: (options, callback) => { windowsMade.push(options); const tab = { id: 55, url: startPage || options.url }; tabUrls.set(55, tab.url); callback({ id: 3, tabs: [tab] }); },
       get: (windowId, callback) => callback({ id: windowId, left: windowLeft }),
       onRemoved: { addListener() {} },
       onFocusChanged: { addListener: (listener) => woken.push(() => listener(1)) }
     }
   };
   chrome.runtime.getURL = (p) => 'chrome-extension://abc/' + p;
+  chrome.runtime.id = 'abc';
   new Function('chrome', 'WebSocket', 'setTimeout', 'clearTimeout', source)(
     chrome, Socket,
     (callback) => { timers.add(callback); return callback; },
@@ -89,7 +100,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   );
 
   const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
-  return { windowsMade, windowUpdates, setWindowLeft: (x) => { windowLeft = x; }, setOpenTabs: (t) => { openTabs = t; }, pageUpdated: (url) => tabUpdated.forEach((l) => l(2, { url }, { id: 2, url })),
+  return { windowsMade, windowUpdates, removedTabs, tabUrls, setStartPage: (u) => { startPage = u; }, refuseUpdates: (m) => { refuseUpdate = m; }, setWindowLeft: (x) => { windowLeft = x; }, setOpenTabs: (t) => { openTabs = t; }, pageUpdated: (url) => tabUpdated.forEach((l) => l(2, { url }, { id: 2, url })),
     messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
 }
 
@@ -448,5 +459,40 @@ describe('the WebLLM browser', () => {
     worker.setWindowLeft(300);
     socket.receive({ type: 'tab.request', relayId: 'f2', tabId: 4, action: 'focus' });
     expect(worker.windowUpdates.at(-1)).toEqual({ windowId: 3, options: { state: 'normal', focused: true } });
+  });
+
+  it('puts the hold page in a new tab when the browser opens its start page instead (Opera GX)', async () => {
+    const worker = await connectedWorker();
+    worker.setStartPage('opera://startpage/');
+    worker.socket.receive({ type: 'browser.request', relayId: 'o1', action: 'newTab', payload: { site: 'deepseek', hidden: true } });
+    const hold = worker.windowsMade[0].url;
+    expect(worker.created).toEqual([hold]);
+    expect(worker.removedTabs).toEqual([55]);
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'o1', ok: true, tabId: 99, windowId: 3, marker: 'WebLLM-hold-' + hold.split('#')[1] });
+    worker.socket.receive({ type: 'browser.request', relayId: 'o2', action: 'load', payload: { tabId: 99, site: 'deepseek' } });
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'o2', ok: true, tabId: 99 });
+    expect(worker.tabUrls.get(99)).toBe('https://chat.deepseek.com/');
+  });
+
+  it('lets the hold page go to the chat itself when the browser will not navigate it, and says why if that fails too', async () => {
+    const worker = await connectedWorker();
+    worker.socket.receive({ type: 'browser.request', relayId: 'g1', action: 'newTab', payload: { site: 'gemini', hidden: true } });
+    const hold = worker.windowsMade[0].url;
+    worker.refuseUpdates('Tabs cannot be edited right now.');
+    worker.socket.receive({ type: 'browser.request', relayId: 'g2', action: 'load', payload: { tabId: 55, site: 'gemini' } });
+    // Only its own hold page may ask.
+    const ask = (sender) => new Promise((resolve) => worker.request({ type: 'awt:hold.next' }, sender, resolve));
+    expect(await ask({ id: 'other', tab: { id: 55 }, url: hold })).toEqual({ url: '' });
+    expect(await ask({ id: 'abc', tab: { id: 55 }, url: 'https://evil.example/' })).toEqual({ url: '' });
+    expect(await ask({ id: 'abc', tab: { id: 55 }, url: hold })).toEqual({ url: 'https://gemini.google.com/app' });
+    worker.tabUrls.set(55, 'https://gemini.google.com/app');
+    worker.flush();
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'g2', ok: true, tabId: 55 });
+
+    // Neither way: the browser's reason reaches the app.
+    worker.socket.receive({ type: 'browser.request', relayId: 'g3', action: 'newTab', payload: { site: 'claude', hidden: true } });
+    worker.socket.receive({ type: 'browser.request', relayId: 'g4', action: 'load', payload: { tabId: 55, site: 'claude' } });
+    for (let i = 0; i < 25; i++) worker.flush();
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'g4', ok: false, message: 'Could not open Claude in its window (Tabs cannot be edited right now.).' });
   });
 });

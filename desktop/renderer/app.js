@@ -79,6 +79,9 @@
     sending: false,
     sandbox: store.get('llm2shell.sandbox') !== 'off', // the AI may write only in its folder and temp
     bubble: store.get('llm2shell.bubble') || '',      // your chat bubble colour ('' = default)
+    bgChats: store.get('llm2shell.bgChats') === 'on', // new chats open hidden in the WebLLM browser
+    bgBrowserId: store.get('llm2shell.bgBrowserId') || '',
+    bgInfo: null,                                     // { mark, browsers } from the app
     home: ''
   };
 
@@ -2474,7 +2477,8 @@
     connected.forEach(function (ext) {
       var chip = el('div', 'set-browser');
       chip.appendChild(el('span', 'dot-ok'));
-      chip.appendChild(el('span', '', ext.browser || 'Browser'));
+      var isBg = state.bgInfo && ext.mark && ext.mark === state.bgInfo.mark;
+      chip.appendChild(el('span', '', (isBg ? 'WebLLM browser · ' : '') + (ext.browser || 'Browser')));
       list.appendChild(chip);
     });
     browsers.appendChild(list);
@@ -2484,6 +2488,84 @@
     add.onclick = function () { closeSettings(); openOnboarding(); };
     browsers.appendChild(add);
     panel.appendChild(browsers);
+    if (api.openWebllmBrowser) settingsBackground(panel);
+  }
+
+  function setBgChats(on) {
+    state.bgChats = on;
+    store.set('llm2shell.bgChats', on ? 'on' : '');
+    renderSettings();
+  }
+  function settingsBackground(panel) {
+    if (!state.bgInfo) loadBgInfo().then(function () { if (settingsOpen()) renderSettings(); });
+    var box = el('section', 'set-section');
+    box.appendChild(el('h3', '', 'Background chats'));
+    box.appendChild(settingRow('Keep chats working in the background',
+      'New chats open in a separate WebLLM browser that keeps running while hidden. Each chat gets its own window, moved off the screen.',
+      settingSwitch(state.bgChats, 'Keep chats working in the background', setBgChats)));
+    if (state.bgChats) {
+      var card = el('div', 'set-bg');
+      var list = (state.bgInfo && state.bgInfo.browsers) || [];
+      var choice = bgBrowserChoice();
+      if (state.bgInfo && !list.length) {
+        card.appendChild(el('div', 'set-note', 'No Chromium browser (Chrome, Edge, Brave, Vivaldi or Opera) was found on this computer.'));
+      } else if (list.length) {
+        var pick = el('div', 'set-bg-pick');
+        pick.appendChild(el('span', 'set-bg-label', 'Browser'));
+        var seg = el('div', 'set-seg');
+        seg.setAttribute('role', 'radiogroup');
+        seg.setAttribute('aria-label', 'Browser for background chats');
+        list.forEach(function (b) {
+          var on = choice && choice.id === b.id;
+          var opt = button(b.name, 'set-seg-btn' + (on ? ' on' : ''));
+          opt.setAttribute('role', 'radio');
+          opt.setAttribute('aria-checked', String(Boolean(on)));
+          opt.onclick = function () { state.bgBrowserId = b.id; store.set('llm2shell.bgBrowserId', b.id); renderSettings(); };
+          seg.appendChild(opt);
+        });
+        pick.appendChild(seg);
+        card.appendChild(pick);
+      }
+      var ext = bgExtension();
+      var status = el('div', 'set-bg-status');
+      status.appendChild(el('span', ext ? 'dot-ok' : 'dot-idle'));
+      status.appendChild(el('span', '', ext ? 'Ready. New chats open here, out of view.' : 'Not set up yet. Once, in the WebLLM browser:'));
+      card.appendChild(status);
+      var actions = el('div', 'set-bg-actions');
+      if (ext) {
+        card.appendChild(el('div', 'set-note', 'Chats already open in your other browsers stay where they are. To look at a chat, open it in the browser from the chat.'));
+        var show = button('Show WebLLM browser', 'btn small');
+        show.onclick = function () { openBgBrowser(false).then(function (r) { if (!r.ok) toast(r.message, true); }); };
+        actions.appendChild(show);
+      } else {
+        var name = choice ? choice.name : 'the browser';
+        var steps = el('ol', 'set-bg-steps');
+        ['Open the WebLLM browser.',
+          'Sign in to the AIs you use.',
+          'Add the extension: paste ' + (choice ? choice.extensionsUrl : 'the extensions address') + ' (copied for you) into the address bar, turn on Developer mode, and drag the WebLLM folder onto the page.'
+        ].forEach(function (text) { steps.appendChild(el('li', '', text)); });
+        card.appendChild(steps);
+        var open = button('Open WebLLM browser', 'btn small primary');
+        open.disabled = !choice;
+        open.onclick = function () {
+          if (!online()) toast('Turn on the bridge first, so the extension can connect.', true);
+          openBgBrowser(true).then(function (r) {
+            if (!r.ok) toast(r.message, true);
+            else toast(name + ' opened with the WebLLM profile. Its extensions address is on the clipboard.');
+          });
+        };
+        actions.appendChild(open);
+        var drag = button('Drag extension folder', 'btn small');
+        drag.title = 'Drag this onto the extensions page in the WebLLM browser';
+        drag.draggable = true;
+        drag.ondragstart = function (e) { e.preventDefault(); api.dragExtension(); };
+        drag.onclick = function () { api.showExtension(); };
+        actions.appendChild(drag);
+      }
+      card.appendChild(actions);
+      box.appendChild(card);
+    }
+    panel.appendChild(box);
   }
 
   function settingsAppearance(panel) {
@@ -2838,7 +2920,7 @@
       : Promise.resolve(true);
     return ready.then(function (ok) {
       if (!ok) throw new Error('Agentic mode is not allowed by the bridge.');
-      return api.request({ type: 'browser.request', action: 'newTab', payload: { site: pending.site } });
+      return openChatTab(pending.site);
     }).then(function (reply) {
       if (!reply.ok) throw new Error(reply.message || 'Could not open a ' + ai() + ' tab.');
       pending.tabId = reply.tabId;
@@ -2853,6 +2935,60 @@
       toast(error.message, true);
       restoreDraft(text, files);
       renderAll();
+    });
+  }
+
+  // ------------------------------------------------- background chats
+  // With "Keep chats working in the background" on, a new chat opens in the
+  // WebLLM browser (a separate profile of the user's browser, started with
+  // background throttling off), in a window of its own that the app moves off
+  // the screen before the chat loads.
+  function loadBgInfo() {
+    if (state.bgInfo || !api.webllmBrowserInfo) return Promise.resolve(state.bgInfo);
+    return api.webllmBrowserInfo().then(function (info) { state.bgInfo = info || null; return state.bgInfo; }, function () { return null; });
+  }
+  function bgExtension() {
+    var mark = state.bgInfo && state.bgInfo.mark;
+    if (!mark) return null;
+    return (state.extensions || []).filter(function (e) { return e.mark === mark; })[0] || null;
+  }
+  function bgBrowserChoice() {
+    var list = (state.bgInfo && state.bgInfo.browsers) || [];
+    return list.filter(function (b) { return b.id === state.bgBrowserId; })[0] || list[0] || null;
+  }
+  function openBgBrowser(copy) {
+    var choice = bgBrowserChoice();
+    if (!choice) return Promise.resolve({ ok: false, message: 'No Chromium browser (Chrome, Edge, Brave, Vivaldi or Opera) was found.' });
+    // A first extension there gets the bridge token by pairing.
+    if (online() && !bgExtension()) api.send({ type: 'pair.start', seconds: 300, reqId: randomId('pair_') });
+    return api.openWebllmBrowser(choice.id, { copy: Boolean(copy) });
+  }
+  // The WebLLM browser's extension, starting the browser if it is not open.
+  function ensureBgBrowser() {
+    return loadBgInfo().then(function () {
+      if (bgExtension()) return bgExtension();
+      return openBgBrowser(false).then(function (reply) {
+        if (!reply || !reply.ok) throw new Error((reply && reply.message) || 'Could not start the WebLLM browser.');
+        return waitFor(function () { return Boolean(bgExtension()); }, 25000);
+      }).then(function (ok) {
+        if (!ok) throw new Error('The WebLLM browser has no WebLLM extension connected yet. Finish setting it up in Settings, under Browsers, or turn off background chats there.');
+        return bgExtension();
+      });
+    });
+  }
+  function openChatTab(site) {
+    if (!state.bgChats || !api.openWebllmBrowser) return api.request({ type: 'browser.request', action: 'newTab', payload: { site: site } });
+    var ext;
+    return ensureBgBrowser().then(function (found) {
+      ext = found;
+      return api.request({ type: 'browser.request', clientId: ext.clientId, action: 'newTab', payload: { site: site, hidden: true } });
+    }).then(function (reply) {
+      if (!reply.ok || !reply.marker) return reply;
+      // Off the screen first; if that fails the window stays minimized, which
+      // still works, so the chat goes ahead either way.
+      return api.hideChatWindow(reply.marker).then(function () {
+        return api.request({ type: 'browser.request', clientId: ext.clientId, action: 'load', payload: { tabId: reply.tabId, site: site } });
+      }).then(function (loaded) { return loaded && loaded.ok ? reply : loaded; });
     });
   }
 
@@ -3667,6 +3803,7 @@
       case 'extensions':
         state.extensions = Array.isArray(msg.extensions) ? msg.extensions : [];
         if (onboarding.open) renderOnboarding();
+        if (settingsOpen() && state.settingsSection === 'browsers') renderSettings();
         reloadExtensionAfterUpdate();
         renderWelcome();
         break;
@@ -3883,6 +4020,7 @@
       api.updateState().then(renderUpdate);
     }
     maybeOnboard();
+    loadBgInfo();
   }
 
   start();

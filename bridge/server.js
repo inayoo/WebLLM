@@ -90,6 +90,28 @@ function loadToken() {
  * Start the Bridge.
  * @returns {Promise<{server, wss, token, host, port, sessions, close}>}
  */
+const WEBLLM_BROWSER_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>WebLLM browser</title>
+<style>
+  body { margin: 0; background: #131314; color: #e3e3e3; font: 15px/1.55 system-ui, sans-serif; }
+  main { max-width: 620px; margin: 56px auto; padding: 0 24px; }
+  h1 { font-size: 26px; font-weight: 500; margin: 0 0 8px; }
+  p, li { color: #c4c7c5; }
+  .muted { color: #8e918f; font-size: 13.5px; }
+  ol { padding-left: 22px; } li { margin-bottom: 10px; }
+  a { color: #a8c7fa; }
+  code { background: #252628; padding: 2px 6px; border-radius: 6px; }
+</style></head><body><main>
+<h1>WebLLM browser</h1>
+<p>WebLLM opens new chats in this browser, each in its own window moved off the screen. It is a separate profile, started so that hidden pages keep working.</p>
+<ol>
+  <li>Sign in to the AIs you use: <a href="https://gemini.google.com/app">Gemini</a>, <a href="https://chatgpt.com/">ChatGPT</a>, <a href="https://claude.ai/new">Claude</a>, <a href="https://chat.deepseek.com/">DeepSeek</a>.</li>
+  <li>Add the WebLLM extension: paste the extensions address the app copied into the address bar, turn on Developer mode, and drag the WebLLM folder from the app onto that page.</li>
+  <li>Go back to WebLLM. Settings, under Browsers, says Ready when the extension is connected.</li>
+</ol>
+<p class="muted">You can keep this window open or close it. To look at a chat, open it from WebLLM.</p>
+</main></body></html>`;
+
 function createBridgeServer(options = {}) {
   const host = options.host || DEFAULT_HOST;
   const port = options.port == null ? DEFAULT_PORT : options.port;
@@ -148,7 +170,7 @@ function createBridgeServer(options = {}) {
   }
   // The desktop app shows which browsers have the extension connected.
   function extensionList() {
-    return extensions().map((c) => ({ clientId: c.id, browser: c.browser || 'Browser' }));
+    return extensions().map((c) => ({ clientId: c.id, browser: c.browser || 'Browser', ...(c.mark ? { mark: c.mark } : {}) }));
   }
   function announceExtensions() {
     broadcastDesktops({ type: 'extensions', extensions: extensionList() });
@@ -199,6 +221,12 @@ function createBridgeServer(options = {}) {
   moveSharedSession(builtInRoot, null);
 
   const server = http.createServer((req, res) => {
+    // The page the WebLLM browser opens with: how to set it up.
+    if (req.method === 'GET' && /^\/webllm-browser\/?(\?|$)/.test(req.url || '')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'X-Frame-Options': 'DENY' });
+      res.end(WEBLLM_BROWSER_PAGE);
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(`LLM2Shell bridge ${VERSION}\nStatus: running\nSessions: ${sessions.list().length}\n`);
   });
@@ -256,6 +284,8 @@ function createBridgeServer(options = {}) {
           clearTimeout(authTimer);
           if (msg.client === 'desktop' || msg.client === 'extension') client.role = msg.client;
           client.browser = String(msg.browser || '').slice(0, 40);
+          // The WebLLM browser's extension carries the mark the app gave it.
+          if (typeof msg.mark === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(msg.mark)) client.mark = msg.mark;
           clients.add(client);
           send({
             type: 'hello.ok', version: VERSION, sessions: sessions.list(), allowAnyCommand, sandbox: { ...sandboxState }, clientId: client.id,

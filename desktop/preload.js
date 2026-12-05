@@ -35,5 +35,8 @@ contextBridge.exposeInMainWorld('llm2shell', {
   copyText: (text) => ipcRenderer.invoke('setup:copy', text),
   showExtension: () => ipcRenderer.invoke('setup:showExtension'),
   dragExtension: () => ipcRenderer.send('setup:dragExtension'),
+  webllmBrowserInfo: () => ipcRenderer.invoke('webllmBrowser:info'),
+  openWebllmBrowser: (id, opts) => ipcRenderer.invoke('webllmBrowser:open', id, opts || {}),
+  hideChatWindow: (marker) => ipcRenderer.invoke('webllmBrowser:hide', marker),
   onBridgeExit: (listener) => ipcRenderer.on('bridge:child', (_event, info) => listener(info))
 });

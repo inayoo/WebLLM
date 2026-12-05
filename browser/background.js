@@ -37,6 +37,32 @@ const NEW_CHAT_URLS = { gemini: 'https://gemini.google.com/app', chatgpt: 'https
 const SITE_NAMES = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude', deepseek: 'DeepSeek' };
 const AI_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*', 'https://chat.deepseek.com/*'];
 
+// The WebLLM browser: a separate profile the desktop app starts with
+// background throttling turned off, so chats keep working out of view. The
+// app opens its setup page with a mark after the #; the extension there keeps
+// the mark and says it in its hello, and the app opens new chats in it.
+const MARK_PAGE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/webllm-browser#([A-Za-z0-9_-]{8,64})$/;
+let browserMark = '';
+function noteMarkPage(url) {
+  const match = MARK_PAGE.exec(url || '');
+  if (!match || match[1] === browserMark) return;
+  browserMark = match[1];
+  chrome.storage.local.set({ webllmBrowserMark: browserMark }, () => {
+    // Say hello again with the mark.
+    if (ws) { try { ws.close(); } catch (_) { /* already closed */ } }
+  });
+}
+function findMarkPage() {
+  try { chrome.tabs.query({}, (tabs) => { for (const tab of tabs || []) noteMarkPage(tab.url); }); } catch (_) { /* no tabs permission */ }
+}
+// In the WebLLM browser each new chat gets a window of its own, which the app
+// moves off the screen. These are the windows it has moved.
+const HOLD_PREFIX = 'WebLLM-hold-';
+const hiddenWindows = new Set();
+const holdTabs = new Set();
+// The app moves a hidden chat window thousands of pixels left of every screen.
+const OFF_SCREEN_LEFT = -4000;
+
 function browserName() {
   const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
   const brands = ((typeof navigator !== 'undefined' && navigator.userAgentData && navigator.userAgentData.brands) || [])
@@ -84,7 +110,8 @@ function sendTabs() {
 
 function getConfig() {
   return new Promise((resolve) => {
-    chrome.storage.local.get(['bridgeUrl', 'bridgeToken', 'bridgePort'], (r) => {
+    chrome.storage.local.get(['bridgeUrl', 'bridgeToken', 'bridgePort', 'webllmBrowserMark'], (r) => {
+      if (r.webllmBrowserMark && !browserMark) browserMark = String(r.webllmBrowserMark);
       const custom = Boolean(r.bridgeUrl && r.bridgeUrl !== DEFAULT_URL);
       const ports = [...new Set([Number(r.bridgePort) || 0, ...BRIDGE_PORTS].filter(Boolean))];
       const url = custom ? r.bridgeUrl : 'ws://127.0.0.1:' + ports[portIndex % ports.length];
@@ -122,7 +149,7 @@ function connect(cfg) {
     opened = true;
     try {
       if (cfg.token && !tokenRejected) {
-        socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName() }));
+        socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName(), ...(browserMark ? { mark: browserMark } : {}) }));
       } else {
         socket.send(JSON.stringify({ type: 'pair', client: 'extension', browser: browserName() }));
       }
@@ -227,7 +254,7 @@ function handleBridgeMessage(msg) {
     // Paired: keep the token and sign in on this same socket.
     tokenRejected = false;
     chrome.storage.local.set({ bridgeToken: msg.token }, () => {
-      send({ type: 'hello', token: msg.token, client: 'extension', browser: browserName() }, false);
+      send({ type: 'hello', token: msg.token, client: 'extension', browser: browserName(), ...(browserMark ? { mark: browserMark } : {}) }, false);
     });
     return;
   }
@@ -316,9 +343,34 @@ function handleDesktopRequest(msg) {
   const fail = (message) => reply({ ok: false, message });
   try {
     if (msg.type === 'browser.request') {
-      if (msg.action !== 'newTab') return fail('Unknown browser request.');
-      const wanted = msg.payload && msg.payload.site;
+      const payload = msg.payload || {};
+      const wanted = payload.site;
       const site = NEW_CHAT_URLS[wanted] ? wanted : 'gemini';
+      // A hidden chat: a minimized window of its own holding a page whose
+      // title the app looks for to move the window off the screen. The app
+      // then asks for the chat ("load").
+      if (msg.action === 'newTab' && payload.hidden && chrome.windows && chrome.windows.create) {
+        const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+        chrome.windows.create({ url: chrome.runtime.getURL('hold.html') + '#' + nonce, focused: false, state: 'minimized' }, (win) => {
+          const tab = win && win.tabs && win.tabs[0];
+          if (chrome.runtime.lastError || !tab) return fail('Could not open a window for the ' + SITE_NAMES[site] + ' chat.');
+          hiddenWindows.add(win.id);
+          holdTabs.add(tab.id);
+          reply({ ok: true, tabId: tab.id, windowId: win.id, marker: HOLD_PREFIX + nonce });
+        });
+        return;
+      }
+      if (msg.action === 'load') {
+        const tabId = Number(payload.tabId);
+        if (!holdTabs.has(tabId)) return fail('That window is not one WebLLM opened.');
+        holdTabs.delete(tabId);
+        chrome.tabs.update(tabId, { url: NEW_CHAT_URLS[site] }, (tab) => {
+          if (chrome.runtime.lastError || !tab) return fail('Could not open ' + SITE_NAMES[site] + ' in its window.');
+          reply({ ok: true, tabId });
+        });
+        return;
+      }
+      if (msg.action !== 'newTab') return fail('Unknown browser request.');
       chrome.tabs.create({ url: NEW_CHAT_URLS[site], active: true }, (tab) => {
         if (chrome.runtime.lastError || !tab) return fail('Could not open a ' + SITE_NAMES[site] + ' tab.');
         reply({ ok: true, tabId: tab.id });
@@ -330,7 +382,20 @@ function handleDesktopRequest(msg) {
     if (msg.action === 'focus') {
       chrome.tabs.update(tabId, { active: true }, (tab) => {
         if (chrome.runtime.lastError || !tab) return fail('Could not switch to the tab.');
-        chrome.windows.update(tab.windowId, { focused: true }, () => reply({ ok: true }));
+        const show = (onScreen) => {
+          // A chat window moved off the screen comes back onto it first.
+          const bounds = onScreen ? {} : { left: 80, top: 60, width: 1200, height: 860 };
+          chrome.windows.update(tab.windowId, { ...bounds, state: 'normal', focused: true }, () => {
+            void chrome.runtime.lastError;
+            hiddenWindows.delete(tab.windowId);
+            reply({ ok: true });
+          });
+        };
+        if (!browserMark || !chrome.windows.get) return chrome.windows.update(tab.windowId, { focused: true }, () => reply({ ok: true }));
+        chrome.windows.get(tab.windowId, (win) => {
+          void chrome.runtime.lastError;
+          show(!(hiddenWindows.has(tab.windowId) || (win && win.left <= OFF_SCREEN_LEFT)));
+        });
       });
       return;
     }
@@ -387,12 +452,14 @@ function handleFolderRequest(message, sender, reply) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  holdTabs.delete(tabId);
   if (tickTabs.has(tabId)) setTicking(tabId, false);
   if (tabStates.delete(tabId)) sendTabs();
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
   ensureConnection();
+  findMarkPage();
   // After an install or reload, open AI tabs still run the old content
   // scripts (or none). Refresh them so LLM2Shell works there right away.
   if (details && (details.reason === 'update' || details.reason === 'install')) {
@@ -403,7 +470,11 @@ chrome.runtime.onInstalled.addListener((details) => {
     } catch (_) { /* no tabs permission */ }
   }
 });
-chrome.runtime.onStartup.addListener(() => { ensureConnection(); });
+chrome.runtime.onStartup.addListener(() => { ensureConnection(); findMarkPage(); });
+findMarkPage();
+try {
+  if (chrome.windows && chrome.windows.onRemoved) chrome.windows.onRemoved.addListener((windowId) => hiddenWindows.delete(windowId));
+} catch (_) { /* older browsers */ }
 
 // The browser puts this worker to sleep about 30 seconds after the bridge
 // goes away (the desktop app closed), and its retry timer sleeps with it.
@@ -448,7 +519,10 @@ function wakeAndConnect() {
 }
 try {
   chrome.tabs.onActivated.addListener(() => wakeAndConnect());
-  chrome.tabs.onUpdated.addListener((tabId, info) => { if (info && info.status === 'complete') wakeAndConnect(); });
+  chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+    noteMarkPage((info && info.url) || (tab && tab.url));
+    if (info && info.status === 'complete') wakeAndConnect();
+  });
   if (chrome.windows && chrome.windows.onFocusChanged) chrome.windows.onFocusChanged.addListener(() => wakeAndConnect());
 } catch (_) { /* older browsers */ }
 

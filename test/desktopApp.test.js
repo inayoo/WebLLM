@@ -29,6 +29,7 @@ function boot(options = {}) {
   const win = dom.window;
   if (options.consent) win.localStorage.setItem('llm2shell.agenticWarning', 'hidden');
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
+  if (options.bgChats) win.localStorage.setItem('llm2shell.bgChats', 'on');
   const listeners = { status: [], event: [], update: [] };
   const sent = [];
   const requests = [];
@@ -67,6 +68,12 @@ function boot(options = {}) {
     updateState: () => Promise.resolve({ state: 'idle' }),
     installUpdate: () => { requests.push({ type: 'installUpdate' }); return Promise.resolve(true); },
     onUpdate: (fn) => listeners.update.push(fn),
+    webllmBrowserInfo: () => Promise.resolve({ mark: 'webllmmark0123456', browsers: [
+      { id: 'chrome', name: 'Chrome', extensionsUrl: 'chrome://extensions' },
+      { id: 'edge', name: 'Microsoft Edge', extensionsUrl: 'edge://extensions' }
+    ] }),
+    openWebllmBrowser: (id, opts) => { requests.push({ type: 'openWebllmBrowser', id, opts }); return Promise.resolve({ ok: true, id, name: 'Chrome', extensionsUrl: 'chrome://extensions' }); },
+    hideChatWindow: (marker) => { requests.push({ type: 'hideChatWindow', marker }); return Promise.resolve({ ok: true }); },
     pickFolder: (start) => { requests.push({ type: 'pickFolder', start }); return Promise.resolve(options.folder || null); },
     onBridgeExit: () => {}
   };
@@ -1515,5 +1522,105 @@ describe('desktop app renderer', () => {
     app.event({ type: 'tabs', tabs: [TABS[1]] });
     expect(app.$$('.tab-item')).toHaveLength(1);
     expect(app.$$('.chat-view')).toHaveLength(1);
+  });
+
+  describe('background chats in the WebLLM browser', () => {
+    const MARK = 'webllmmark0123456';
+    const marked = { clientId: 5, browser: 'Chrome', mark: MARK };
+    const openBrowsers = async (app) => {
+      app.$('#btn-settings').click();
+      app.$$('.set-nav-item').find((b) => b.textContent === 'Browsers').click();
+      await app.flush();
+    };
+    const send = (app, text) => {
+      app.$('#input').value = text;
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    };
+
+    it('is a switch under Browsers that sets up the WebLLM browser, then says it is ready', async () => {
+      const app = boot();
+      online(app, []);
+      await openBrowsers(app);
+      const sw = () => app.$$('.set-row').find((r) => r.textContent.includes('Keep chats working in the background')).querySelector('.switch');
+      expect(sw().getAttribute('aria-checked')).toBe('false');
+      expect(app.$('.set-bg')).toBeNull();
+
+      sw().click();
+      expect(app.win.localStorage.getItem('llm2shell.bgChats')).toBe('on');
+      expect(app.$('.set-bg-status').textContent).toContain('Not set up yet');
+      expect(app.$$('.set-bg-steps li')).toHaveLength(3);
+      expect(app.$('.set-bg-steps').textContent).toContain('chrome://extensions');
+      // Another browser can be picked; its extensions page is named instead.
+      app.$$('.set-bg .set-seg-btn').find((b) => b.textContent === 'Microsoft Edge').click();
+      expect(app.win.localStorage.getItem('llm2shell.bgBrowserId')).toBe('edge');
+      expect(app.$('.set-bg-steps').textContent).toContain('edge://extensions');
+
+      app.$$('.set-bg button').find((b) => b.textContent === 'Open WebLLM browser').click();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'openWebllmBrowser')).toEqual({ type: 'openWebllmBrowser', id: 'edge', opts: { copy: true } });
+      // Pairing is open so the new extension there gets the token.
+      expect(app.sent.find((m) => m.type === 'pair.start')).toMatchObject({ seconds: 300 });
+
+      app.event({ type: 'extensions', extensions: [{ clientId: 2, browser: 'Opera GX' }, marked] });
+      expect(app.$('.set-bg-status').textContent).toContain('Ready');
+      expect(app.$('.set-bg-steps')).toBeNull();
+      expect(app.$$('.set-browser').map((c) => c.textContent)).toEqual(['Opera GX', 'WebLLM browser · Chrome']);
+
+      sw().click();
+      expect(app.win.localStorage.getItem('llm2shell.bgChats')).toBe('');
+      expect(app.$('.set-bg')).toBeNull();
+    });
+
+    it('opens a new chat hidden in the WebLLM browser: a window moved off the screen, then the chat', async () => {
+      const app = boot({ consent: true, bgChats: true });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [{ clientId: 2, browser: 'Opera GX' }, marked] });
+      await app.flush();
+      pickSite(app, 'deepseek');
+      app.setAnswer((msg) => {
+        if (msg.action === 'newTab') return { ok: true, tabId: 80, windowId: 9, marker: 'WebLLM-hold-abcdefgh12' };
+        if (msg.action === 'load') return { ok: true, tabId: 80 };
+        return { ok: true };
+      });
+      send(app, 'Hello');
+      await app.until(() => app.requests.some((r) => r.action === 'load'));
+      const order = app.requests.filter((r) => r.type === 'browser.request' || r.type === 'hideChatWindow');
+      expect(order).toEqual([
+        { type: 'browser.request', clientId: 5, action: 'newTab', payload: { site: 'deepseek', hidden: true } },
+        { type: 'hideChatWindow', marker: 'WebLLM-hold-abcdefgh12' },
+        { type: 'browser.request', clientId: 5, action: 'load', payload: { tabId: 80, site: 'deepseek' } }
+      ]);
+      expect(app.requests.some((r) => r.type === 'openWebllmBrowser')).toBe(false);
+    });
+
+    it('starts the WebLLM browser when it is not open, and waits for its extension', async () => {
+      const app = boot({ consent: true, bgChats: true });
+      online(app, []);
+      await app.flush();
+      pickSite(app, 'gemini');
+      app.setAnswer((msg) => (msg.action === 'newTab' ? { ok: true, tabId: 81, marker: 'WebLLM-hold-zzzzzzzz34' } : { ok: true, tabId: 81 }));
+      send(app, 'Hi');
+      await app.until(() => app.requests.some((r) => r.type === 'openWebllmBrowser'));
+      expect(app.requests.find((r) => r.type === 'openWebllmBrowser')).toEqual({ type: 'openWebllmBrowser', id: 'chrome', opts: { copy: false } });
+      expect(app.requests.some((r) => r.type === 'browser.request')).toBe(false);
+      app.event({ type: 'extensions', extensions: [marked] });
+      await app.until(() => app.requests.some((r) => r.action === 'load'));
+      expect(app.requests.find((r) => r.action === 'newTab')).toMatchObject({ clientId: 5, payload: { hidden: true } });
+    });
+
+    it('opens new chats as before while the switch is off', async () => {
+      const app = boot({ consent: true });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [marked] });
+      await app.flush();
+      pickSite(app, 'gemini');
+      app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 70 } : { ok: true }));
+      send(app, 'Hello');
+      await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
+      const req = app.requests.find((r) => r.type === 'browser.request');
+      expect(req.clientId).toBeUndefined();
+      expect(req.payload.hidden).toBeUndefined();
+      expect(app.requests.some((r) => r.type === 'hideChatWindow')).toBe(false);
+    });
   });
 });

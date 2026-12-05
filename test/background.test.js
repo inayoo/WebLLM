@@ -30,6 +30,10 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
     receive(message) {
       this.onmessage({ data: JSON.stringify(message) });
     }
+
+    close() {
+      this.closed = true;
+    }
   }
 
   const tabMessages = [];
@@ -38,6 +42,11 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   const created = [];
   const woken = [];
   const pings = [];
+  const windowsMade = [];
+  const windowUpdates = [];
+  const tabUpdated = [];
+  let windowLeft = 100;
+  let openTabs = [];
   const chrome = {
     runtime: {
       lastError: null,
@@ -51,10 +60,10 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
       set: (values, callback) => { Object.assign(stored, values); if (callback) callback(); }
     } },
     tabs: {
-      query: (_, callback) => callback([]),
+      query: (_, callback) => callback(openTabs),
       onRemoved: { addListener: (listener) => removed.push(listener) },
       onActivated: { addListener: (listener) => woken.push(() => listener({ tabId: 1 })) },
-      onUpdated: { addListener: (listener) => woken.push(() => listener(1, { status: 'complete' })) },
+      onUpdated: { addListener: (listener) => { tabUpdated.push(listener); woken.push(() => listener(1, { status: 'complete' })); } },
       sendMessage: (tabId, message, callback) => {
         tabMessages.push({ tabId, message });
         if (callback) callback({ ok: true, echo: message.action });
@@ -64,8 +73,15 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
       update: (tabId, options, callback) => { updates.push({ tabId, options }); callback({ id: tabId, windowId: 3 }); },
       remove: (tabId, callback) => callback()
     },
-    windows: { update: (windowId, options, callback) => callback(), onFocusChanged: { addListener: (listener) => woken.push(() => listener(1)) } }
+    windows: {
+      update: (windowId, options, callback) => { windowUpdates.push({ windowId, options }); callback(); },
+      create: (options, callback) => { windowsMade.push(options); callback({ id: 3, tabs: [{ id: 55 }] }); },
+      get: (windowId, callback) => callback({ id: windowId, left: windowLeft }),
+      onRemoved: { addListener() {} },
+      onFocusChanged: { addListener: (listener) => woken.push(() => listener(1)) }
+    }
   };
+  chrome.runtime.getURL = (p) => 'chrome-extension://abc/' + p;
   new Function('chrome', 'WebSocket', 'setTimeout', 'clearTimeout', source)(
     chrome, Socket,
     (callback) => { timers.add(callback); return callback; },
@@ -73,7 +89,8 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   );
 
   const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
-  return { messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
+  return { windowsMade, windowUpdates, setWindowLeft: (x) => { windowLeft = x; }, setOpenTabs: (t) => { openTabs = t; }, pageUpdated: (url) => tabUpdated.forEach((l) => l(2, { url }, { id: 2, url })),
+    messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
 }
 
 async function connectedWorker() {
@@ -361,5 +378,75 @@ describe('desktop app relay', () => {
     worker.socket.receive({ type: 'browser.request', relayId: 'r5', action: 'newTab', payload: { site: 'chatgpt' } });
     worker.socket.receive({ type: 'browser.request', relayId: 'r6', action: 'newTab', payload: { site: 'elsewhere' } });
     expect(worker.created).toEqual(['https://gemini.google.com/app', 'https://chatgpt.com/', 'https://gemini.google.com/app']);
+  });
+});
+
+describe('the WebLLM browser', () => {
+  const MARK_URL = 'http://127.0.0.1:8765/webllm-browser#webllmmark0123456';
+
+  it('keeps the mark from its setup page and says it in its hello', async () => {
+    const worker = coldWorker();
+    worker.pageUpdated('https://example.com/#webllmmark0123456');
+    worker.pageUpdated('http://127.0.0.1:8765/elsewhere#webllmmark0123456');
+    expect(worker.stored.webllmBrowserMark).toBeUndefined();
+    worker.pageUpdated(MARK_URL);
+    expect(worker.stored.webllmBrowserMark).toBe('webllmmark0123456');
+
+    const later = coldWorker({ bridgeToken: 'fixture', webllmBrowserMark: 'webllmmark0123456' });
+    later.request({ type: 'awt:status', waitForBridge: true }, {}, () => {});
+    await Promise.resolve();
+    later.sockets[0].open();
+    expect(later.messages[0]).toMatchObject({ type: 'hello', client: 'extension', mark: 'webllmmark0123456' });
+
+    // A browser without the mark says nothing about it.
+    const plain = await connectedWorker();
+    expect(plain.messages[0].mark).toBeUndefined();
+  });
+
+  it('says hello again once it finds the page, so the app learns which browser it is', async () => {
+    const worker = await connectedWorker();
+    worker.pageUpdated(MARK_URL);
+    expect(worker.socket.closed).toBe(true);
+  });
+
+  it('opens a hidden chat as a minimized window, loads the chat when asked, and only in its own windows', async () => {
+    const worker = await connectedWorker();
+    worker.socket.receive({ type: 'browser.request', relayId: 'h1', action: 'newTab', payload: { site: 'deepseek', hidden: true } });
+    expect(worker.windowsMade).toHaveLength(1);
+    expect(worker.windowsMade[0]).toMatchObject({ focused: false, state: 'minimized' });
+    expect(worker.windowsMade[0].url).toMatch(/^chrome-extension:\/\/abc\/hold\.html#[a-z0-9]{8,}$/);
+    const reply = worker.messages.at(-1);
+    expect(reply).toMatchObject({ type: 'relay.reply', relayId: 'h1', ok: true, tabId: 55, windowId: 3 });
+    expect(reply.marker).toBe('WebLLM-hold-' + worker.windowsMade[0].url.split('#')[1]);
+
+    worker.socket.receive({ type: 'browser.request', relayId: 'h2', action: 'load', payload: { tabId: 55, site: 'deepseek' } });
+    expect(worker.updates.at(-1)).toEqual({ tabId: 55, options: { url: 'https://chat.deepseek.com/' } });
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'h2', ok: true, tabId: 55 });
+    // Not twice, and never a tab it did not open.
+    worker.socket.receive({ type: 'browser.request', relayId: 'h3', action: 'load', payload: { tabId: 55, site: 'gemini' } });
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'h3', ok: false });
+    worker.socket.receive({ type: 'browser.request', relayId: 'h4', action: 'load', payload: { tabId: 4, site: 'gemini' } });
+    expect(worker.messages.at(-1)).toMatchObject({ relayId: 'h4', ok: false });
+    expect(worker.updates).toHaveLength(1);
+  });
+
+  it('brings a chat window that is off the screen back onto it when the app opens the chat', async () => {
+    const worker = coldWorker({ bridgeToken: 'fixture', webllmBrowserMark: 'webllmmark0123456' });
+    worker.request({ type: 'awt:status', waitForBridge: true }, {}, () => {});
+    await Promise.resolve();
+    const socket = worker.sockets[0];
+    socket.open();
+    socket.receive({ type: 'hello.ok', allowAnyCommand: true });
+    worker.request({ type: 'awt:tab.state', state: { title: 'Plan' } }, { tab: { id: 4 } }, () => {});
+
+    worker.setWindowLeft(-7400);
+    socket.receive({ type: 'tab.request', relayId: 'f1', tabId: 4, action: 'focus' });
+    expect(worker.windowUpdates.at(-1)).toEqual({ windowId: 3, options: { left: 80, top: 60, width: 1200, height: 860, state: 'normal', focused: true } });
+    expect(worker.messages.at(-1)).toEqual({ type: 'relay.reply', relayId: 'f1', ok: true });
+
+    // On the screen already: only focused, where it is.
+    worker.setWindowLeft(300);
+    socket.receive({ type: 'tab.request', relayId: 'f2', tabId: 4, action: 'focus' });
+    expect(worker.windowUpdates.at(-1)).toEqual({ windowId: 3, options: { state: 'normal', focused: true } });
   });
 });

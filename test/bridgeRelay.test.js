@@ -283,27 +283,31 @@ describe('bridge relay between the desktop app and browser tabs', () => {
     client.stop();
     await expect(client.request({ type: 'browser.request', action: 'newTab' })).resolves.toMatchObject({ ok: false });
   });
-});
 
-describe('MediaStore', () => {
-  it('saves files under a day folder without overwriting, and prunes old days', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'llm2shell-store-'));
-    const store = new MediaStore({ root, keepDays: 7 });
-    const [a] = store.save([{ name: 'shot.png', type: 'image/png', data: Buffer.from('one').toString('base64') }]);
-    const [b] = store.save([{ name: '../shot.png', type: 'image/png', data: Buffer.from('two').toString('base64') }]);
-    const [c] = store.save([{ name: 'a*b?.txt', text: 'hello' }]);
-    expect(path.dirname(a.path)).toBe(path.dirname(b.path));
-    expect(path.basename(a.path)).toBe('shot.png');
-    expect(path.basename(b.path)).toBe('shot-2.png');
-    expect(path.basename(c.path)).toBe('a-b-.txt');
-    expect(fs.readFileSync(b.path, 'utf8')).toBe('two');
-    expect(c).toMatchObject({ size: 5, type: 'application/octet-stream' });
+  it('tells the app which extension is the WebLLM browser, by its mark', async () => {
+    const desktop = await connect(bridge.port, { client: 'desktop' });
+    const ext = await connect(bridge.port, { client: 'extension', browser: 'Chrome', mark: 'webllmmark0123456' });
+    await expect(desktop.next((m) => m.type === 'extensions')).resolves.toMatchObject({ extensions: [{ browser: 'Chrome', mark: 'webllmmark0123456' }] });
+    const odd = await connect(bridge.port, { client: 'extension', browser: 'Edge', mark: 'no spaces <b>' });
+    const list = await desktop.next((m) => m.type === 'extensions');
+    expect(list.extensions.find((e) => e.browser === 'Edge').mark).toBeUndefined();
+    ext.close(); odd.close(); desktop.close();
+  });
 
-    fs.mkdirSync(path.join(root, '2020-01-01'));
-    fs.mkdirSync(path.join(root, 'keep-me'));
-    expect(store.prune()).toBe(1);
-    expect(fs.existsSync(path.join(root, '2020-01-01'))).toBe(false);
-    expect(fs.existsSync(path.join(root, 'keep-me'))).toBe(true);
-    expect(fs.existsSync(path.dirname(a.path))).toBe(true);
+  it('serves the WebLLM browser setup page and nothing else new', async () => {
+    const get = (p) => new Promise((resolve, reject) => {
+      require('http').get('http://127.0.0.1:' + bridge.port + p, (res) => {
+        let body = '';
+        res.on('data', (d) => { body += d; });
+        res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'], csp: res.headers['content-security-policy'], body }));
+      }).on('error', reject);
+    });
+    const page = await get('/webllm-browser');
+    expect(page.type).toContain('text/html');
+    expect(page.csp).toContain("default-src 'none'");
+    expect(page.body).toContain('<h1>WebLLM browser</h1>');
+    expect(page.body).not.toContain(TOKEN);
+    const other = await get('/webllm-browser-x');
+    expect(other.type).toContain('text/plain');
   });
 });

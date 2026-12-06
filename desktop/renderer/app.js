@@ -30,6 +30,7 @@
   // the AI can forget that it runs commands. The app hides it in its view.
   var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you. Start servers, apps and anything that keeps running with llm2shell start.)';
   var GITHUB_URL = 'https://github.com/inayoo/WebLLM';
+  var TOOL_REMINDER = '(WebLLM: you can run shell commands on my computer. Use your tools for each step; start servers, apps and anything that keeps running with start_app.)';
   var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)/g;
   // While apps the AI started keep running, each message you send says so.
   var APPS_REMINDER_RE = /\s*\(WebLLM: (background apps still running:|this chat is near)[^)]*\)/g;
@@ -3149,7 +3150,7 @@
   function localPart(m) {
     var text = String(m.markdown || '');
     if (m.role === 'user' && AGENT_PROMPT.test(text)) return 'instructions';
-    if (m.role === 'user' && /^### LLM2Shell result/.test(text)) return 'results';
+    if (m.role === 'tool' || (m.role === 'user' && /^### LLM2Shell result/.test(text))) return 'results';
     return 'messages';
   }
   // Exact once the model has counted each message; until then, estimates.
@@ -3219,7 +3220,7 @@
   // The chat as the app's chat view sees it.
   function localEmit(chat, messages, reset) {
     applyChatUpdate({ key: 'local:' + chat.id, chatId: 'local-' + chat.id, reset: Boolean(reset), busy: Boolean(chat.busy),
-      messages: (messages || chat.messages).map(function (m) { return { id: m.id, role: m.role, markdown: m.markdown, files: m.files || [], done: m.done !== false }; }) });
+      messages: (messages || chat.messages).map(function (m) { return { id: m.id, role: m.role === 'tool' ? 'user' : m.role, markdown: m.markdown, files: m.files || [], done: m.done !== false }; }) });
   }
   function createLocalChat() {
     var id = Date.now();
@@ -3319,16 +3320,24 @@
     var history = chat.messages.filter(function (m) { return m !== reply && !(system && m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')); });
     var systemSize = system ? (localSystemTokens(system) || Math.ceil(system.length / 3)) : 0;
     var kept = LOCAL.fit(history, localBudget() - systemSize, function (m) { return (m.tokens != null ? m.tokens : Math.ceil(String(m.markdown || '').length / 3)) + 8; });
+    // A tool result whose call was left out cannot go alone.
+    while (kept.length > 1 && kept[1].role === 'tool') kept.splice(1, 1);
     chat.dropped = history.length - kept.length;
     chat.lastSent = kept.map(function (m) { return m.id; });
     chat.lastSystem = Boolean(system);
-    var messages = kept.map(function (m) { return { role: m.role === 'user' ? 'user' : 'assistant', content: m.markdown }; });
+    var messages = kept.map(localApiMessage);
     if (system) messages.unshift({ role: 'system', content: system });
-    api.localAiChat(replyId, messages).then(function (result) {
+    // In Agentic mode it works through native tools (LOCAL.TOOLS).
+    api.localAiChat(replyId, messages, chat.agentic ? LOCAL.TOOLS : null).then(function (result) {
       if (result && result.usage) chat.prompt = result.usage.prompt;
       localReplies.delete(replyId);
       if (state.localAi.speed) { state.localAi.speed.live = false; paintUsageSoon(); }
       var stopped = result && !result.ok && /stopped|aborted|socket hang up/i.test(result.message || '');
+      var looped = reply.looped != null && reply.looped !== false;
+      if (looped) {
+        reply.markdown = reply.markdown.slice(0, reply.looped).replace(/\s+$/, '') + '\n\n_Stopped: ' + SITES.local.name + ' repeated itself._';
+        delete reply.looped;
+      }
       if (result && !result.ok && !stopped) {
         reply.markdown = (reply.markdown ? reply.markdown + '\n\n' : '') + '_' + result.message + '_';
         toast(result.message, true);
@@ -3340,7 +3349,16 @@
       refreshLocal();
       localEmit(chat, [reply]);
       countLocalTokens(chat);
-      if (chat.agentic && !stopped && result && result.ok) localAgenticStep(chat, reply);
+      if (looped && chat.agentic && (chat.nudges || 0) < 2) {
+        // Twice at most in a row: tell it why, and let it try again.
+        chat.nudges = (chat.nudges || 0) + 1;
+        localSend(chat, '(WebLLM: your reply repeated itself and was stopped. Call run_command for the next step.)', []);
+        return;
+      }
+      if (!looped && result && result.ok) chat.nudges = 0;
+      var calls = chat.agentic && !stopped && !looped && result && result.ok && result.toolCalls && result.toolCalls.length ? result.toolCalls : null;
+      if (calls) localToolSteps(chat, reply, result.text || '', calls);
+      else if (chat.agentic && !stopped && !looped && result && result.ok) localAgenticStep(chat, reply);
       else localFlushQueue(chat);
     });
   }
@@ -3351,12 +3369,66 @@
     var r = localReplies.get(d.id);
     if (!r) return;
     if (d.text) r.message.markdown += d.text;
+    // A reply caught repeating itself is stopped (checked once a second).
+    if (d.text && !r.message.looped && Date.now() - (r.checked || 0) > 1000) {
+      r.checked = Date.now();
+      var cut = LOCAL.repeatsFrom(r.message.markdown);
+      if (cut >= 0) { r.message.looped = cut; if (api.localAiAbort) api.localAiAbort(d.id); }
+    }
     if (d.speed) { state.localAi.speed = { tps: d.speed, live: true }; paintUsageSoon(); }
     if (localPaint) return;
     localPaint = setTimeout(function () {
       localPaint = null;
       localReplies.forEach(function (x) { localEmit(x.chat, [x.message]); });
     }, 80);
+  }
+
+  // A message as the model's API takes it.
+  function localApiMessage(m) {
+    if (m.role === 'user') return { role: 'user', content: m.markdown };
+    if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId, content: m.markdown };
+    if (!m.toolCalls) return { role: 'assistant', content: m.markdown };
+    return { role: 'assistant', content: m.raw || '', tool_calls: m.toolCalls.map(function (c) {
+      return { id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } };
+    }) };
+  }
+  // How a call shows in the chat: the command it runs.
+  function localCallText(call) {
+    var cmd = LOCAL.toolCommand(call.name, call.arguments);
+    return '```powershell\n' + (cmd.command || call.name + ' ' + call.arguments) + '\n```';
+  }
+  // Agentic mode with tools: each call runs through the bridge in turn, its
+  // result goes back as the call's answer, then the model continues.
+  function localToolSteps(chat, reply, text, calls) {
+    reply.raw = text;
+    reply.toolCalls = calls;
+    reply.markdown = [text.trim()].concat(calls.map(localCallText)).filter(Boolean).join('\n\n');
+    localEmit(chat, [reply]);
+    saveLocal(chat);
+    var i = 0;
+    (function next() {
+      if (!localChats.has(chat.id)) return;
+      if (i >= calls.length) {
+        var queued = chat.queued;
+        chat.queued = '';
+        if (queued) localSend(chat, queued, []);
+        else localAnswer(chat);
+        return;
+      }
+      var call = calls[i++];
+      var cmd = LOCAL.toolCommand(call.name, call.arguments);
+      var done = function (report) {
+        chat.seq++;
+        var answer = { id: 't' + chat.seq, role: 'tool', toolCallId: call.id, name: call.name, markdown: report, done: true };
+        chat.messages.push(answer);
+        localEmit(chat, [answer]);
+        saveLocal(chat);
+        if (chat.stopStep) { chat.stopStep = false; localFlushQueue(chat); return; }
+        next();
+      };
+      if (cmd.error) { done('### LLM2Shell result\n\n**Status:** not executed\n\n' + cmd.error); return; }
+      localRun(chat, cmd.command, 'powershell', 'run.any').then(function (rec) { if (rec) done(LOCAL.report(rec)); });
+    })();
   }
 
   // Agentic mode: the reply's one shell block runs; its result goes back.
@@ -3366,20 +3438,32 @@
     if (found.length > 1) { localSendResult(chat, LOCAL.report({ multiple: found.length })); return; }
     localStep(chat, found[0].code, found[0].lang, 'run.any');
   }
-  function localStep(chat, command, lang, type) {
-    if (!command.trim()) return;
-    if (!online()) { toast('The bridge is not connected, so the command did not run.', true); return; }
+  // One command through the bridge, for this chat: its safety net, sandbox
+  // and Terminal panel apply. Resolves with the result, or null when the
+  // bridge is off.
+  function localRun(chat, command, lang, type) {
+    if (!online()) {
+      toast('The bridge is not connected, so the command did not run.', true);
+      return Promise.resolve({ command: command, exitCode: -1, stderr: 'The bridge is not connected, so nothing ran. Ask the user to turn it on.' });
+    }
     chat.working = true;
     chat.stopStep = false;
     refreshLocal();
     var reqId = randomId('lr_');
-    new Promise(function (resolve) {
+    return new Promise(function (resolve) {
       localRuns.set(reqId, { resolve: resolve, stdout: '', stderr: '' });
       api.send({ type: type, reqId: reqId, command: command, lang: lang, key: 'local:' + chat.id, sessionId: chat.sessionId || undefined, source: 'agentic' });
       setTimeout(function () { if (localRuns.has(reqId)) { localRuns.delete(reqId); resolve({ command: command, exitCode: -1, stderr: 'No result came back from the bridge.' }); } }, 15 * 60 * 1000);
     }).then(function (rec) {
       chat.working = false;
       refreshLocal();
+      return rec;
+    });
+  }
+  function localStep(chat, command, lang, type) {
+    if (!command.trim()) return;
+    if (!online()) { toast('The bridge is not connected, so the command did not run.', true); return; }
+    localRun(chat, command, lang, type).then(function (rec) {
       if (chat.stopStep || !localChats.has(chat.id)) { chat.stopStep = false; localFlushQueue(chat); return; }
       if (type === 'run' && !chat.agentic) { localFlushQueue(chat); return; }
       localSendResult(chat, LOCAL.report(rec));
@@ -3782,7 +3866,10 @@
       (list || []).forEach(function (c) {
         var chat = { id: Number(c.id), title: c.title || '', created: c.created, agentic: Boolean(c.agentic), sessionId: c.sessionId || null,
           sessions: c.sessions || [], workspace: c.workspace || '',
-          messages: (c.messages || []).map(function (m) { return { id: m.id, role: m.role, markdown: m.markdown, done: true, tokens: typeof m.tokens === 'number' ? m.tokens : null }; }),
+          messages: (c.messages || []).map(function (m) {
+            return { id: m.id, role: m.role, markdown: m.markdown, done: true, tokens: typeof m.tokens === 'number' ? m.tokens : null,
+              raw: m.raw, toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls : undefined, toolCallId: m.toolCallId, name: m.name };
+          }),
           seq: Number(c.seq) || (c.messages || []).length, queued: '',
           prompt: typeof c.prompt === 'number' ? c.prompt : null, lastSent: Array.isArray(c.lastSent) ? c.lastSent : [], lastSystem: Boolean(c.lastSystem), dropped: Number(c.dropped) || 0 };
         localChats.set(chat.id, chat);
@@ -4183,7 +4270,7 @@
       var minutes = Math.max(0, Math.round((Date.now() - a.startedAt) / 60000));
       return 'app ' + a.id + ' `' + String(a.command).replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) + '` for ' + (minutes < 1 ? 'under a minute' : minutes + ' min');
     }).join('; ');
-    return '(WebLLM: background apps still running: ' + list + '. Their output comes back when they stop; stop one with llm2shell stop <number>.)';
+    return '(WebLLM: background apps still running: ' + list + '. Their output comes back when they stop; stop one with ' + (isLocalKey(key) ? 'stop_app' : 'llm2shell stop <number>') + '.)';
   }
 
   function withNote(key, text) {
@@ -4191,7 +4278,7 @@
     var note = s ? [s.workspaceNote, s.sandboxNote].filter(Boolean).join('\n') : '';
     var tab = state.tabs.get(key);
     var out = note ? note + '\n\n' + text : text;
-    if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + SHELL_REMINDER;
+    if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + (isLocalKey(key) ? TOOL_REMINDER : SHELL_REMINDER);
     var running = appsReminder(key);
     if (running && String(text || '').trim()) out += '\n\n' + running;
     var full = contextReminder(key);

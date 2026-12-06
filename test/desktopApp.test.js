@@ -941,6 +941,65 @@ describe('desktop app renderer', () => {
       expect(app.$('#tab-list .tab-row')).toBeNull();
     });
 
+    it('runs Qwen\'s native tool calls through the bridge and answers each call', async () => {
+      const app = boot({ consent: true, localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
+      online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      pickSite(app, 'qwen4 35b');
+      app.$('.mode[data-mode=agentic]').click();
+      app.$('#input').value = 'What day is it?';
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+      await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
+      const first = app.requests.find((r) => r.type === 'localAiChat');
+      expect(first.messages[1].content).toContain('Use your tools for each step');
+      expect(first.messages[0].content).toContain('`run_command` runs one PowerShell command');
+      app.localAnswers.shift()({ ok: true, text: 'Checking the date.', toolCalls: [{ id: 'c1', name: 'run_command', arguments: '{"command":"Get-Date"}' }] });
+      // The call runs as an Agentic command of this chat (safety net, sandbox, Terminal panel).
+      await app.until(() => app.sent.some((m) => m.type === 'run.any'));
+      const run = app.sent.find((m) => m.type === 'run.any');
+      expect(run).toMatchObject({ command: 'Get-Date', lang: 'powershell', source: 'agentic' });
+      expect(run.key).toMatch(/^local:\d+$/);
+      app.event({ type: 'term', key: run.key, source: 'agentic', event: { type: 'result', reqId: run.reqId, command: 'Get-Date', exitCode: 0, stdout: 'Saturday\n', stderr: '' } });
+      // Its result answers the call, and Qwen continues.
+      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 2);
+      const second = app.requests.filter((r) => r.type === 'localAiChat')[1];
+      expect(second.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
+      expect(second.messages[2]).toEqual({ role: 'assistant', content: 'Checking the date.', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run_command', arguments: '{"command":"Get-Date"}' } }] });
+      expect(second.messages[3].tool_call_id).toBe('c1');
+      expect(second.messages[3].content).toMatch(/^### LLM2Shell result\n\n\*\*Status:\*\* success/);
+      expect(second.messages[3].content).toContain('Saturday');
+      // The chat shows the command it ran.
+      expect(app.$('#chat-views').textContent).toContain('Get-Date');
+      app.localAnswers.shift()({ ok: true, text: 'It is Saturday.' });
+      await app.until(() => app.requests.some((r) => r.type === 'localAiSaveChat' && r.chat.messages.length === 4));
+      const saved = app.requests.filter((r) => r.type === 'localAiSaveChat').at(-1).chat;
+      expect(saved.messages.map((m) => m.role)).toEqual(['user', 'model', 'tool', 'model']);
+      expect(saved.messages[1].toolCalls[0].name).toBe('run_command');
+      expect(app.sent.filter((m) => m.type === 'run.any').length).toBe(1);
+    });
+
+    it('stops a reply that repeats itself, and tells Qwen why in Agentic mode', async () => {
+      const app = boot({ consent: true, localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
+      online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      pickSite(app, 'qwen4 35b');
+      app.$('.mode[data-mode=agentic]').click();
+      app.$('#input').value = 'Make a folder';
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+      await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
+      const first = app.requests.find((r) => r.type === 'localAiChat');
+      app.local('delta', { id: first.id, text: 'First step.\n\n' + '<!-- tool_use_id: toolu_01 -->\n\n'.repeat(8) });
+      await app.until(() => app.requests.some((r) => r.type === 'localAiAbort' && r.id === first.id));
+      app.localAnswers.shift()({ ok: false, message: 'stopped' });
+      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 2);
+      const second = app.requests.filter((r) => r.type === 'localAiChat')[1];
+      expect(second.messages.at(-2).content).toBe('First step.\n\n<!-- tool_use_id: toolu_01 -->\n\n_Stopped: Qwen4 35B repeated itself._');
+      expect(second.messages.at(-1).content).toMatch(/^\(WebLLM: your reply repeated itself and was stopped\./);
+      expect(app.sent.some((m) => m.type === 'run.any')).toBe(false);
+    });
+
     it('lists Qwen greyed out until it is installed', async () => {
       const app = boot({ localAi: () => info() });
       online(app, []);

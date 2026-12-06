@@ -555,9 +555,11 @@ function createServer({ root, spawn, idleMs, onState, context }) {
 
   /**
    * One reply, streamed: onText(delta) for the answer, onThinking(delta) for
-   * its reasoning. Resolves with { ok, text } or { ok: false, message }.
+   * its reasoning. With tools (OpenAI format) it may call them: the calls come
+   * back as toolCalls [{ id, name, arguments }]. Resolves with
+   * { ok, text, toolCalls, usage, ctx } or { ok: false, message }.
    */
-  async function chat({ messages, onText, onThinking, onSpeed, signal }) {
+  async function chat({ messages, tools, onText, onThinking, onSpeed, signal }) {
     const started = await start();
     if (!started.ok) return started;
     busy++;
@@ -565,7 +567,10 @@ function createServer({ root, spawn, idleMs, onState, context }) {
     try {
       return await new Promise((resolve) => {
         // include_usage: the last event gives the exact tokens of the chat.
-        const body = JSON.stringify({ messages, stream: true, stream_options: { include_usage: true }, timings_per_token: true });
+        const request = { messages, stream: true, stream_options: { include_usage: true }, timings_per_token: true };
+        if (Array.isArray(tools) && tools.length) Object.assign(request, { tools, tool_choice: 'auto', parallel_tool_calls: false });
+        const body = JSON.stringify(request);
+        const calls = []; // by index, as the stream builds them
         let text = '';
         let usage = null;
         const req = http.request({ host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST',
@@ -588,9 +593,17 @@ function createServer({ root, spawn, idleMs, onState, context }) {
             if (!delta) return;
             if (delta.reasoning_content && onThinking) onThinking(delta.reasoning_content);
             if (delta.content) { text += delta.content; if (onText) onText(delta.content); }
+            (delta.tool_calls || []).forEach((piece) => {
+              const i = piece.index || 0;
+              const call = calls[i] || (calls[i] = { id: '', name: '', arguments: '' });
+              if (piece.id) call.id = piece.id;
+              if (piece.function && piece.function.name) call.name += piece.function.name;
+              if (piece.function && piece.function.arguments) call.arguments += piece.function.arguments;
+            });
           });
           res.on('data', feed);
-          res.on('end', () => resolve({ ok: true, text, usage, ctx: limits ? limits.ctx : 0 }));
+          res.on('end', () => resolve({ ok: true, text, usage, ctx: limits ? limits.ctx : 0,
+            toolCalls: calls.filter(Boolean).map((c, i) => ({ id: c.id || 'call_' + i, name: c.name, arguments: c.arguments || '{}' })) }));
           res.on('error', (e) => resolve({ ok: false, message: e.message }));
         });
         req.on('error', (e) => resolve({ ok: false, message: signal && signal.aborted ? 'stopped' : e.message }));

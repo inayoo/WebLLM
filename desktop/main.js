@@ -176,12 +176,12 @@ ipcMain.handle('localAi:watch', async (_event, on) => {
   return { ok: true };
 });
 ipcMain.handle('localAi:stop', () => localServer.stop());
-ipcMain.handle('localAi:chat', async (event, id, messages) => {
+ipcMain.handle('localAi:chat', async (event, id, messages, tools) => {
   const controller = new AbortController();
   localChats.set(id, controller);
   const send = (payload) => { if (!event.sender.isDestroyed()) event.sender.send('localAi:delta', Object.assign({ id }, payload)); };
   try {
-    return await localServer.chat({ messages: Array.isArray(messages) ? messages : [], signal: controller.signal,
+    return await localServer.chat({ messages: Array.isArray(messages) ? messages : [], tools: Array.isArray(tools) ? tools : null, signal: controller.signal,
       onText: (text) => send({ text }), onThinking: (thinking) => send({ thinking }), onSpeed: (speed) => send({ speed }) });
   } finally {
     localChats.delete(id);

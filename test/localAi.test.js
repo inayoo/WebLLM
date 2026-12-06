@@ -225,6 +225,13 @@ describe('local AI: the model server', () => {
           if (req.url === '/tokenize') { res.writeHead(200); res.end(JSON.stringify({ tokens: new Array(JSON.parse(body).content.length).fill(1) })); return; }
           chatBody = JSON.parse(body);
           res.writeHead(200, { 'content-type': 'text/event-stream' });
+          if (chatBody.tools) {
+            res.write('data: {"choices":[{"delta":{"content":"Checking."}}]}\n\n');
+            res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"run_command","arguments":"{\\"comm"}}]}}]}\n\n');
+            res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"and\\":\\"Get-Date\\"}"}}]}}]}\n\n');
+            res.end('data: [DONE]\n\n');
+            return;
+          }
           res.write('data: {"choices":[{"delta":{"content":"Hi"}}],"timings":{"predicted_per_second":24.5}}\n\n');
           res.write('data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":2,"total_tokens":122}}\n\n');
           res.end('data: [DONE]\n\n');
@@ -244,9 +251,15 @@ describe('local AI: the model server', () => {
     expect(states.at(-1)).toMatchObject({ state: 'running', ctx: 131072, ctxTrain: 1048576 });
     const speeds = [];
     const r = await srv.chat({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'hello' }], onSpeed: (v) => speeds.push(v) });
-    expect(r).toEqual({ ok: true, text: 'Hi', usage: { prompt: 120, completion: 2, total: 122 }, ctx: 131072 });
+    expect(r).toEqual({ ok: true, text: 'Hi', usage: { prompt: 120, completion: 2, total: 122 }, ctx: 131072, toolCalls: [] });
     expect(speeds).toEqual([24.5]);
     expect(chatBody).toMatchObject({ stream: true, stream_options: { include_usage: true }, timings_per_token: true });
+    // With tools it may call them; the streamed pieces come back whole.
+    const t = await srv.chat({ messages: [{ role: 'user', content: 'date?' }], tools: H.TOOLS });
+    expect(t.text).toBe('Checking.');
+    expect(t.toolCalls).toEqual([{ id: 'c1', name: 'run_command', arguments: '{"command":"Get-Date"}' }]);
+    expect(chatBody.tool_choice).toBe('auto');
+    expect(chatBody.tools.map((x) => x.function.name)).toEqual(['run_command', 'start_app', 'stop_app', 'show_files', 'mcp']);
     expect(await srv.tokenize(['hello', 'abc'])).toEqual({ ok: true, counts: [5, 3] });
     srv.stop();
     expect(srv.limits()).toBe(null);
@@ -334,6 +347,26 @@ describe('local AI: chat helpers', () => {
     expect(H.report({ multiple: 2 })).toContain('**Status:** not executed (more than one shell block)');
     expect(H.report({ held: 'WebLLM held a command for you.' })).toContain('held by the safety net');
     expect(H.report({ command: 'x', exitCode: 1, stdout: '', stderr: 'boom', sandbox: true })).toContain('**Status:** not allowed (sandbox)');
+  });
+
+  it('finds where a reply starts repeating itself', () => {
+    const loop = 'Plan.\n\n' + '<!-- tool_use_id: toolu_01 -->\n\n'.repeat(12);
+    expect(loop.slice(0, H.repeatsFrom(loop))).toBe('Plan.\n\n<!-- tool_use_id: toolu_01 -->\n\n');
+    expect(H.repeatsFrom('Plan.\n' + '-'.repeat(200))).toBe(-1); // a ruler
+    expect(H.repeatsFrom('One step.\n```powershell\nGet-Date\n```')).toBe(-1);
+    expect(H.repeatsFrom('row one is here\n'.repeat(3))).toBe(-1); // a few repeats are fine
+  });
+
+  it('turns each tool call into one bridge command', () => {
+    expect(H.toolCommand('run_command', '{"command":"Get-Date"}')).toEqual({ command: 'Get-Date' });
+    expect(H.toolCommand('start_app', { command: 'npm run dev' })).toEqual({ command: 'llm2shell start npm run dev' });
+    expect(H.toolCommand('stop_app', '{"number":2}')).toEqual({ command: 'llm2shell stop 2' });
+    expect(H.toolCommand('show_files', '{"paths":["C:\\\\a b\\\\x.png","y.md"]}')).toEqual({ command: 'llm2shell show "C:\\a b\\x.png" "y.md"' });
+    expect(H.toolCommand('mcp', '{}')).toEqual({ command: 'llm2shell mcp' });
+    expect(H.toolCommand('mcp', '{"server":"fs","tool":"read","arguments":{"path":"a"}}')).toEqual({ command: 'llm2shell mcp "fs" "read" {"path":"a"}' });
+    expect(H.toolCommand('run_command', '{bad')).toMatchObject({ error: expect.stringContaining('not valid JSON') });
+    expect(H.toolCommand('run_command', '{}')).toEqual({ error: 'run_command needs a command.' });
+    expect(H.toolCommand('screenshot', '{}').error).toContain('There is no tool named screenshot');
   });
 
   it('keeps the briefing and the newest messages that fit', () => {

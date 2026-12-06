@@ -89,7 +89,70 @@
     return keep;
   }
 
-  var api = { shellBlocks: shellBlocks, report: report, gb: gb, eta: eta, fit: fit };
+  // Where a reply starts repeating itself without end (the same chunk of 12
+  // to 300 characters six or more times at its end), or -1.
+  function repeatsFrom(text) {
+    text = String(text || '');
+    var tail = text.slice(-4000);
+    var m = /([\s\S]{12,300}?)\1{5,}$/.exec(tail);
+    // A ruler of one character (----, ====) is not a loop.
+    var chars = {};
+    m && m[1].replace(/\s/g, '').split('').forEach(function (c) { chars[c] = true; });
+    if (!m || Object.keys(chars).length < 3) return -1;
+    return text.length - tail.length + m.index + m[1].length; // keep the first one
+  }
+
+  // ---------------------------------------------------------------- tools
+  // Agentic mode gives the model native tools. Each becomes one command for
+  // the bridge, which runs it with the same safety net, sandbox and Terminal
+  // panel as a shell block.
+  function fn(name, description, properties, required) {
+    return { type: 'function', function: { name: name, description: description,
+      parameters: { type: 'object', properties: properties, required: required || [] } } };
+  }
+  var TOOLS = [
+    fn('run_command', 'Run one complete Windows PowerShell 5.1 command on the user\'s computer, in a fresh non-interactive shell stopped after about 60 seconds. Returns the status, exit code, output and errors.',
+      { command: { type: 'string', description: 'The command. Chain steps with ; (PowerShell 5.1 has no && or ||).' } }, ['command']),
+    fn('start_app', 'Start something that keeps running (a dev or web server, an app, a watcher) in its own hidden terminal. Returns at once with its number; its output comes later, when it stops.',
+      { command: { type: 'string', description: 'The command that starts it, for example npm run dev.' } }, ['command']),
+    fn('stop_app', 'Stop a background app started with start_app. Its output then comes back.',
+      { number: { type: 'integer', description: 'The number start_app gave.' } }, ['number']),
+    fn('show_files', 'Show files to the user in the WebLLM app, under your reply. You only get a confirmation.',
+      { paths: { type: 'array', items: { type: 'string' }, description: 'Absolute paths, or paths relative to the current folder.' } }, ['paths']),
+    fn('mcp', 'Use the MCP servers the user set up. No server: lists them. Server only: shows its tools and their input. Server and tool: calls it.',
+      { server: { type: 'string' }, tool: { type: 'string' }, arguments: { type: 'object', description: 'The tool\'s input.' } })
+  ];
+
+  // The bridge command for a tool call: { command } or { error }.
+  function toolCommand(name, argumentsJson) {
+    var a;
+    try { a = typeof argumentsJson === 'string' ? JSON.parse(argumentsJson || '{}') : (argumentsJson || {}); }
+    catch (e) { return { error: 'The arguments of ' + name + ' are not valid JSON: ' + e.message }; }
+    var text = function (v) { return typeof v === 'string' ? v.trim() : ''; };
+    var quote = function (p) { return '"' + String(p).replace(/"/g, '') + '"'; };
+    switch (name) {
+      case 'run_command':
+        return text(a.command) ? { command: text(a.command) } : { error: 'run_command needs a command.' };
+      case 'start_app':
+        return text(a.command) ? { command: 'llm2shell start ' + text(a.command) } : { error: 'start_app needs a command.' };
+      case 'stop_app':
+        return /^\d+$/.test(String(a.number)) ? { command: 'llm2shell stop ' + a.number } : { error: 'stop_app needs the app\'s number.' };
+      case 'show_files': {
+        var paths = (Array.isArray(a.paths) ? a.paths : [a.paths]).filter(function (p) { return typeof p === 'string' && p.trim(); });
+        return paths.length ? { command: 'llm2shell show ' + paths.map(quote).join(' ') } : { error: 'show_files needs paths.' };
+      }
+      case 'mcp': {
+        var cmd = 'llm2shell mcp';
+        if (text(a.server)) cmd += ' ' + quote(text(a.server));
+        if (text(a.server) && text(a.tool)) cmd += ' ' + quote(text(a.tool)) + ' ' + JSON.stringify(a.arguments && typeof a.arguments === 'object' ? a.arguments : {});
+        return { command: cmd };
+      }
+      default:
+        return { error: 'There is no tool named ' + name + '. Use run_command, start_app, stop_app, show_files or mcp.' };
+    }
+  }
+
+  var api = { shellBlocks: shellBlocks, report: report, gb: gb, eta: eta, fit: fit, repeatsFrom: repeatsFrom, TOOLS: TOOLS, toolCommand: toolCommand };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.WebLLMLocal = api;
 })(typeof window !== 'undefined' ? window : this);

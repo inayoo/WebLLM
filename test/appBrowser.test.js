@@ -1,0 +1,159 @@
+import { describe, it, expect } from 'vitest';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION } = require('../desktop/appBrowser.js');
+
+// A small stand-in for the parts of Electron the module uses.
+function fakeElectron() {
+  let nextId = 1;
+  const log = { loaded: [], workers: [], external: [], windows: [], permission: null, check: null, partition: null };
+  class View {
+    constructor() { this.children = []; }
+    addChildView(v) { this.removeChildView(v); this.children.push(v); v.parent = this; }
+    removeChildView(v) { this.children = this.children.filter((c) => c !== v); if (v.parent === this) v.parent = null; }
+  }
+  class WebContents {
+    constructor() {
+      this.id = ++nextId; this.url = ''; this.title = ''; this.handlers = {}; this.destroyed = false;
+      this.history = { back: false, forward: false };
+      this.navigationHistory = { canGoBack: () => this.history.back, canGoForward: () => this.history.forward, goBack: () => { this.went = 'back'; }, goForward: () => { this.went = 'forward'; } };
+    }
+    on(name, fn) { (this.handlers[name] = this.handlers[name] || []).push(fn); }
+    fire(name) { (this.handlers[name] || []).forEach((fn) => fn()); }
+    setWindowOpenHandler(fn) { this.openHandler = fn; }
+    loadURL(url) { this.url = url; return Promise.resolve(); }
+    getURL() { return this.url; }
+    getTitle() { return this.title; }
+    isLoading() { return false; }
+    isDestroyed() { return this.destroyed; }
+    reload() { this.reloaded = true; }
+    close() { this.destroyed = true; this.fire('destroyed'); }
+  }
+  class WebContentsView {
+    constructor(opts) { this.opts = opts; this.webContents = new WebContents(); this.bounds = null; }
+    setBounds(b) { this.bounds = b; }
+  }
+  class BrowserWindow {
+    constructor(opts) { this.opts = opts; this.contentView = new View(); this.destroyed = false; this.handlers = {}; log.windows.push(this); }
+    setPosition(x, y) { this.position = [x, y]; }
+    showInactive() { this.shown = true; }
+    on(name, fn) { this.handlers[name] = fn; }
+    isDestroyed() { return this.destroyed; }
+    destroy() { this.destroyed = true; }
+  }
+  const ses = {
+    setPermissionRequestHandler: (fn) => { log.permission = fn; },
+    setPermissionCheckHandler: (fn) => { log.check = fn; },
+    extensions: { loadExtension: (dir) => { log.loaded.push(dir); return Promise.resolve({ id: 'abc', url: 'chrome-extension://abc/' }); } },
+    serviceWorkers: { startWorkerForScope: (scope) => { log.workers.push(scope); return Promise.resolve({}); } }
+  };
+  const electron = {
+    session: { fromPartition: (p) => { log.partition = p; return ses; } },
+    WebContentsView, BrowserWindow,
+    screen: { getAllDisplays: () => [{ bounds: { x: 0, y: 0 } }, { bounds: { x: -1920, y: 0 } }] },
+    shell: { openExternal: (url) => log.external.push(url) }
+  };
+  const main = new BrowserWindow({ main: true });
+  return { electron, log, main };
+}
+
+function setup() {
+  const fake = fakeElectron();
+  const events = [];
+  const browser = createAppBrowser({ electron: fake.electron, extensionDir: 'C:\\app\\browser', getWindow: () => fake.main, emit: (s) => events.push(s) });
+  return { ...fake, events, browser, host: () => fake.log.windows[1] };
+}
+
+describe('the browser inside the app', () => {
+  it('parks chats left of every screen and checks the bounds it is given', () => {
+    expect(parkPosition([{ bounds: { x: 0, y: 0 } }, { bounds: { x: -1920, y: -200 } }])).toEqual({ x: -1920 - PARK_SIZE.width - 6000, y: -140 });
+    expect(validBounds({ x: 10.4, y: 20, width: 560, height: 600 })).toEqual({ x: 10, y: 20, width: 560, height: 600 });
+    expect(validBounds({ x: 0, y: 0, width: 10, height: 600 })).toBeNull();
+    expect(validBounds({ x: 'a', y: 0, width: 100, height: 100 })).toBeNull();
+    expect(validBounds(null)).toBeNull();
+  });
+
+  it('loads the extension once into its own session, starts its worker, and refuses other permissions', async () => {
+    const t = setup();
+    expect(await t.browser.start()).toEqual({ ok: true });
+    await t.browser.start();
+    expect(t.log.partition).toBe(PARTITION);
+    expect(t.log.loaded).toEqual(['C:\\app\\browser']);
+    expect(t.log.workers).toEqual(['chrome-extension://abc/']);
+    const answers = [];
+    t.log.permission(null, 'media', (ok) => answers.push(ok));
+    t.log.permission(null, 'clipboard-sanitized-write', (ok) => answers.push(ok));
+    expect(answers).toEqual([false, true]);
+    expect(t.log.check(null, 'geolocation')).toBe(false);
+  });
+
+  it('opens only the sites that can run in the app, out of sight', async () => {
+    const t = setup();
+    expect(await t.browser.open('gemini')).toMatchObject({ ok: false });
+    const reply = await t.browser.open('deepseek');
+    expect(reply.ok).toBe(true);
+    const host = t.host();
+    // An off-screen window that keeps drawing: shown, without focus or a taskbar button.
+    expect(host.opts).toMatchObject({ skipTaskbar: true, focusable: false, frame: false });
+    expect(host.opts.webPreferences.backgroundThrottling).toBe(false);
+    expect(host.position[0]).toBeLessThan(-1920 - PARK_SIZE.width);
+    expect(host.shown).toBe(true);
+    const view = host.contentView.children[0];
+    expect(view.webContents.id).toBe(reply.tabId);
+    expect(view.webContents.url).toBe('https://chat.deepseek.com/');
+    expect(view.opts.webPreferences).toMatchObject({ sandbox: true, contextIsolation: true, backgroundThrottling: false });
+    expect(view.bounds).toEqual({ x: 0, y: 0, ...PARK_SIZE });
+    expect(t.events.at(-1)).toMatchObject({ tabId: reply.tabId, site: 'deepseek', url: 'https://chat.deepseek.com/' });
+    // New windows from the page open in the user's browser.
+    expect(view.webContents.openHandler({ url: 'https://example.com/' })).toEqual({ action: 'deny' });
+    expect(t.log.external).toEqual(['https://example.com/']);
+  });
+
+  it('moves the shown chat over the panel and back out of sight', async () => {
+    const t = setup();
+    const { tabId } = await t.browser.open('deepseek');
+    const view = t.host().contentView.children[0];
+    t.browser.show(tabId, { x: 700, y: 90, width: 560, height: 600 });
+    expect(t.main.contentView.children).toEqual([view]);
+    expect(t.host().contentView.children).toEqual([]);
+    expect(view.bounds).toEqual({ x: 700, y: 90, width: 560, height: 600 });
+    t.browser.show(tabId, { x: 640, y: 90, width: 620, height: 600 });
+    expect(view.bounds.width).toBe(620);
+    t.browser.show(null);
+    expect(t.main.contentView.children).toEqual([]);
+    expect(t.host().contentView.children).toEqual([view]);
+    expect(view.bounds).toEqual({ x: 0, y: 0, ...PARK_SIZE });
+    // Bad bounds put it away too.
+    t.browser.show(tabId, { x: 0, y: 0, width: 0, height: 0 });
+    expect(t.main.contentView.children).toEqual([]);
+  });
+
+  it('goes back, forward, reloads and opens the page outside', async () => {
+    const t = setup();
+    const { tabId } = await t.browser.open('deepseek');
+    const wc = t.host().contentView.children[0].webContents;
+    wc.history.back = true;
+    t.browser.navigate(tabId, 'back');
+    expect(wc.went).toBe('back');
+    t.browser.navigate(tabId, 'reload');
+    expect(wc.reloaded).toBe(true);
+    t.browser.navigate(tabId, 'external');
+    expect(t.log.external).toEqual(['https://chat.deepseek.com/']);
+    expect(t.browser.navigate(tabId, 'nope')).toMatchObject({ ok: false });
+    expect(t.browser.navigate(999, 'back')).toMatchObject({ ok: false });
+  });
+
+  it('closes a chat, says so, and closes everything with the main window', async () => {
+    const t = setup();
+    const a = await t.browser.open('deepseek');
+    const b = await t.browser.open('deepseek');
+    expect(t.browser.list().map((p) => p.tabId)).toEqual([a.tabId, b.tabId]);
+    expect(t.browser.close(a.tabId)).toEqual({ ok: true });
+    expect(t.events.at(-1)).toEqual({ tabId: a.tabId, closed: true });
+    expect(t.browser.has(a.tabId)).toBe(false);
+    t.browser.closeAll();
+    expect(t.browser.list()).toEqual([]);
+    expect(t.host().destroyed).toBe(true);
+  });
+});

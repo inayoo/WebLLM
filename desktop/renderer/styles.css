@@ -37,8 +37,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0; height: 100vh; position: relative; }
 .app.drawer-open { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--drawer-w); }
+/* A page needs room: the Browser panel is at least 560px wide. */
+.app.drawer-open.panel-browser { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) max(var(--drawer-w), 560px); }
 .app.sidebar-closed { grid-template-columns: 0 minmax(0, 1fr) 0; }
 .app.sidebar-closed.drawer-open { grid-template-columns: 0 minmax(0, 1fr) var(--drawer-w); }
+.app.sidebar-closed.drawer-open.panel-browser { grid-template-columns: 0 minmax(0, 1fr) max(var(--drawer-w), 560px); }
 .app.sidebar-closed .sidebar { visibility: hidden; overflow: hidden; padding: 0; }
 .titlebar { position: absolute; inset: 0 0 auto 0; height: 40px; -webkit-app-region: drag; z-index: 0; }
 
@@ -775,3 +778,22 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 .drawer-tools .drawer-icon { width: 30px; height: 30px; color: var(--text-2); }
 .drawer-tools .drawer-icon:hover { background: var(--surface-2); color: var(--text); }
 .drawer-tools .drawer-icon svg { width: 17px; height: 17px; }
+
+/* ------------------------------------------------------- browser panel */
+.browser-view { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 10px 10px; }
+.browser-view[hidden] { display: none; }
+.browser-bar { display: flex; align-items: center; gap: 2px; padding-bottom: 10px; }
+.browser-bar[hidden], .browser-page[hidden], .browser-empty[hidden] { display: none; }
+.browser-bar .icon-btn { width: 34px; height: 34px; color: var(--text-2); }
+.browser-bar .icon-btn:disabled { color: #5f6368; cursor: default; background: none; }
+.browser-address { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 16px; background: var(--surface); font-size: 13px; white-space: nowrap; overflow: hidden; }
+.browser-address svg { width: 14px; height: 14px; color: var(--muted); }
+.browser-host { color: var(--text-2); }
+.browser-path { color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* The page itself is a view of the app laid over this box. */
+.browser-page { flex: 1; min-height: 0; border-radius: 12px; background: #ffffff; }
+.browser-empty { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 56px 30px 40px; color: var(--muted); }
+.browser-empty > svg { width: 30px; height: 30px; color: var(--muted); }
+.browser-empty-title { color: var(--text); font-size: 15px; font-weight: 500; }
+.browser-empty-note { max-width: 380px; font-size: 13px; line-height: 1.45; }
+.browser-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-top: 8px; }

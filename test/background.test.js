@@ -3,7 +3,7 @@ const path = require('path');
 
 const source = fs.readFileSync(path.join(__dirname, '../browser/background.js'), 'utf8');
 
-function coldWorker(stored = { bridgeToken: 'fixture' }) {
+function coldWorker(stored = { bridgeToken: 'fixture' }, env = {}) {
   const messages = [];
   const timers = new Set();
   const sockets = [];
@@ -101,19 +101,23 @@ function coldWorker(stored = { bridgeToken: 'fixture' }) {
   };
   chrome.runtime.getURL = (p) => 'chrome-extension://abc/' + p;
   chrome.runtime.id = 'abc';
-  new Function('chrome', 'WebSocket', 'setTimeout', 'clearTimeout', source)(
+  const intervals = [];
+  new Function('chrome', 'WebSocket', 'setTimeout', 'clearTimeout', 'navigator', 'setInterval', source)(
     chrome, Socket,
     (callback) => { timers.add(callback); return callback; },
-    (callback) => timers.delete(callback)
+    (callback) => timers.delete(callback),
+    { userAgent: env.userAgent || 'Mozilla/5.0 Chrome/140.0.7339.80 Safari/537.36' },
+    // Real intervals, also recorded so a test can run one at once.
+    (callback, ms) => { intervals.push({ callback, ms }); const id = setInterval(callback, ms); if (id.unref) id.unref(); return id; }
   );
 
   const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
   return { windowsMade, windowUpdates, removedTabs, tabUrls, activate: (info) => activatedListeners.forEach((l) => l(info)), setStartPage: (u) => { startPage = u; }, refuseUpdates: (m) => { refuseUpdate = m; }, setWindowLeft: (x) => { windowLeft = x; }, setOpenTabs: (t) => { openTabs = t; }, pageUpdated: (url) => tabUpdated.forEach((l) => l(2, { url }, { id: 2, url })),
-    messages, timers, sockets, stored, request: handlers[0], tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
+    messages, timers, sockets, stored, request: handlers[0], intervals, tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
 }
 
-async function connectedWorker() {
-  const worker = coldWorker();
+async function connectedWorker(env) {
+  const worker = coldWorker(undefined, env);
   worker.request({ type: 'awt:status', waitForBridge: true }, {}, () => {});
   await Promise.resolve();
   const [socket] = worker.sockets;
@@ -377,6 +381,28 @@ describe('desktop app relay', () => {
 
     worker.request({ type: 'awt:chat.update', chatId: 'c1', reset: true, messages: [{ id: 'u0' }] }, { tab: { id: 5 } }, () => {});
     expect(worker.messages.at(-1)).toEqual({ type: 'chat.update', tabId: 5, chatId: 'c1', reset: true, busy: false, messages: [{ id: 'u0' }] });
+  });
+
+  it('inside the WebLLM app, looks for closed tabs itself (Electron reports none)', async () => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) WebLLM/0.3.20 Chrome/156.0.8078.109 Electron/45.5.0 Safari/537.36';
+    const worker = await connectedWorker({ userAgent: ua });
+    expect(worker.sockets[0].sent || worker.messages.find((m) => m.type === 'hello')).toMatchObject({ browser: 'WebLLM' });
+    worker.tabUrls.set(4, 'https://chat.deepseek.com/');
+    worker.tabUrls.set(5, 'https://chat.deepseek.com/');
+    worker.request({ type: 'awt:tab.state', state: { title: 'Plan' } }, { tab: { id: 4 } }, () => {});
+    worker.request({ type: 'awt:tab.state', state: { title: 'Debug' } }, { tab: { id: 5 } }, () => {});
+    worker.flush();
+    const check = worker.intervals.find((i) => i.ms === 3000);
+    check.callback();
+    worker.flush();
+    expect(worker.messages.at(-1).tabs.map((tab) => tab.tabId)).toEqual([4, 5]);
+    worker.tabUrls.delete(4);
+    check.callback();
+    worker.flush();
+    expect(worker.messages.at(-1).tabs.map((tab) => tab.tabId)).toEqual([5]);
+
+    // In other browsers the closed-tab event does it; no check runs.
+    expect((await connectedWorker()).intervals.some((i) => i.ms === 3000)).toBe(false);
   });
 
   it('forwards desktop requests to the tab and relays the answer', async () => {

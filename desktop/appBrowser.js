@@ -1,0 +1,210 @@
+'use strict';
+
+/**
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The browser inside the app. A chat can run in a view of the app itself,
+ * with the WebLLM extension loaded into its own session, so it reaches the
+ * bridge like any other browser. Each chat is a WebContentsView:
+ *
+ * - The one the Browser panel shows sits in the main window, over the panel.
+ * - The rest wait in a helper window moved off every screen. Chromium stops
+ *   drawing views that are hidden or in a hidden window, and some sites
+ *   (DeepSeek) stop showing new replies then. A shown window off the screen
+ *   keeps drawing once Windows' occlusion check is off (see OCCLUSION_SWITCH).
+ */
+
+const PARTITION = 'persist:webllm-app';
+// The sites that can run in the app for now.
+const SITE_URLS = { deepseek: 'https://chat.deepseek.com/' };
+// What a page may ask for. Everything else (camera, location, notifications…)
+// is refused without asking.
+const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+// The size chats lay out at while they wait off the screen.
+const PARK_SIZE = { width: 1200, height: 860 };
+// The app sets this before it starts: without it Windows reports the helper
+// window as covered and Chromium stops drawing it.
+const OCCLUSION_SWITCH = ['disable-features', 'CalculateNativeWinOcclusion'];
+
+function parkPosition(displays) {
+  const left = Math.min(0, ...displays.map((d) => d.bounds.x));
+  const top = Math.min(0, ...displays.map((d) => d.bounds.y));
+  return { x: left - PARK_SIZE.width - 6000, y: top + 60 };
+}
+
+function validBounds(b) {
+  if (!b || typeof b !== 'object') return null;
+  const n = (v) => Math.round(Number(v));
+  const out = { x: n(b.x), y: n(b.y), width: n(b.width), height: n(b.height) };
+  if (!Object.values(out).every(Number.isFinite) || out.width < 50 || out.height < 50) return null;
+  return out;
+}
+
+/**
+ * @param {object} deps
+ * @param {object} deps.electron  { session, WebContentsView, BrowserWindow, screen, shell }
+ * @param {string} deps.extensionDir  the unpacked WebLLM extension
+ * @param {() => object|null} deps.getWindow  the app's main window
+ * @param {(state: object) => void} deps.emit  page changes, for the panel
+ */
+function createAppBrowser({ electron, extensionDir, getWindow, emit }) {
+  const { session, WebContentsView, BrowserWindow, screen, shell } = electron;
+  const views = new Map(); // tabId (webContents id) -> { view, site }
+  let ses = null;
+  let loading = null;
+  let host = null;
+  let shown = null; // tabId shown in the panel
+
+  function start() {
+    if (loading) return loading;
+    ses = session.fromPartition(PARTITION);
+    ses.setPermissionRequestHandler((_wc, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
+    ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
+    const extensions = ses.extensions || ses;
+    loading = Promise.resolve()
+      .then(() => extensions.loadExtension(extensionDir, { allowFileAccess: false }))
+      .then((extension) => {
+        // Its worker starts on its own only when a page wakes it; start it now
+        // so it connects to the bridge before the first chat.
+        const workers = ses.serviceWorkers;
+        if (extension && extension.url && workers && workers.startWorkerForScope) {
+          return workers.startWorkerForScope(extension.url).catch(() => null);
+        }
+        return null;
+      })
+      .then(() => ({ ok: true }), (error) => {
+        loading = null;
+        return { ok: false, message: 'Could not load the WebLLM extension into the app: ' + (error && error.message) };
+      });
+    return loading;
+  }
+
+  function parking() {
+    if (host && !host.isDestroyed()) return host;
+    let displays = [];
+    try { displays = screen.getAllDisplays(); } catch (_) {}
+    const at = parkPosition(displays.length ? displays : [{ bounds: { x: 0, y: 0 } }]);
+    host = new BrowserWindow({
+      x: at.x, y: at.y, width: PARK_SIZE.width, height: PARK_SIZE.height,
+      show: false, frame: false, skipTaskbar: true, focusable: false, type: 'toolbar',
+      title: 'WebLLM chats', backgroundColor: '#ffffff',
+      webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false }
+    });
+    host.setPosition(at.x, at.y);
+    host.showInactive();
+    host.on('closed', () => { host = null; });
+    return host;
+  }
+
+  function park(tabId) {
+    const entry = views.get(tabId);
+    if (!entry) return;
+    const main = getWindow();
+    if (main && !main.isDestroyed()) { try { main.contentView.removeChildView(entry.view); } catch (_) {} }
+    const h = parking();
+    h.contentView.addChildView(entry.view);
+    entry.view.setBounds({ x: 0, y: 0, width: PARK_SIZE.width, height: PARK_SIZE.height });
+  }
+
+  function report(tabId, extra) {
+    const entry = views.get(tabId);
+    if (!entry) return emit({ tabId, closed: true, ...(extra || {}) });
+    const wc = entry.view.webContents;
+    if (wc.isDestroyed()) return;
+    const nav = wc.navigationHistory || wc;
+    emit({
+      tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
+      canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
+    });
+  }
+
+  async function open(site) {
+    const url = SITE_URLS[site];
+    if (!url) return { ok: false, message: 'That AI cannot run inside the app yet.' };
+    const started = await start();
+    if (!started.ok) return started;
+    const view = new WebContentsView({
+      webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+    });
+    const wc = view.webContents;
+    const tabId = wc.id;
+    views.set(tabId, { view, site });
+    // Links that open a new window go to the user's browser.
+    wc.setWindowOpenHandler(({ url: target }) => {
+      if (/^https?:\/\//i.test(target)) shell.openExternal(target);
+      return { action: 'deny' };
+    });
+    const update = () => report(tabId);
+    ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'].forEach((name) => wc.on(name, update));
+    wc.on('destroyed', () => {
+      views.delete(tabId);
+      if (shown === tabId) shown = null;
+      emit({ tabId, closed: true });
+    });
+    park(tabId);
+    wc.loadURL(url).catch(() => { /* reported through the page state */ });
+    update();
+    return { ok: true, tabId };
+  }
+
+  // Show one chat over the panel (bounds in the main window), or none.
+  function show(tabId, bounds) {
+    const main = getWindow();
+    const want = tabId != null && views.has(tabId) ? tabId : null;
+    const rect = validBounds(bounds);
+    if (shown != null && (shown !== want || !rect)) { park(shown); shown = null; }
+    if (want == null || !rect || !main || main.isDestroyed()) return { ok: want != null };
+    const entry = views.get(want);
+    if (shown !== want) {
+      if (host && !host.isDestroyed()) { try { host.contentView.removeChildView(entry.view); } catch (_) {} }
+      main.contentView.addChildView(entry.view);
+      shown = want;
+    }
+    entry.view.setBounds(rect);
+    return { ok: true };
+  }
+
+  function navigate(tabId, action) {
+    const entry = views.get(tabId);
+    if (!entry) return { ok: false, message: 'That page is no longer open.' };
+    const wc = entry.view.webContents;
+    const nav = wc.navigationHistory || wc;
+    if (action === 'back' && nav.canGoBack()) nav.goBack();
+    else if (action === 'forward' && nav.canGoForward()) nav.goForward();
+    else if (action === 'reload') wc.reload();
+    else if (action === 'external') {
+      const url = wc.getURL();
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    } else return { ok: false, message: 'Unknown action.' };
+    return { ok: true };
+  }
+
+  function close(tabId) {
+    const entry = views.get(tabId);
+    if (!entry) return { ok: false, message: 'That page is no longer open.' };
+    if (shown === tabId) shown = null;
+    for (const w of [getWindow(), host]) {
+      if (w && !w.isDestroyed()) { try { w.contentView.removeChildView(entry.view); } catch (_) {} }
+    }
+    entry.view.webContents.close();
+    return { ok: true };
+  }
+
+  function list() {
+    return [...views.keys()].map((tabId) => {
+      const wc = views.get(tabId).view.webContents;
+      return { tabId, site: views.get(tabId).site, url: wc.isDestroyed() ? '' : wc.getURL(), title: wc.isDestroyed() ? '' : wc.getTitle() };
+    });
+  }
+
+  // When the main window goes, the chats in the app go with it.
+  function closeAll() {
+    for (const tabId of [...views.keys()]) close(tabId);
+    if (host && !host.isDestroyed()) host.destroy();
+    host = null;
+  }
+
+  return { start, open, show, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
+}
+
+module.exports = { createAppBrowser, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

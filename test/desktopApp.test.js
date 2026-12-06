@@ -30,7 +30,8 @@ function boot(options = {}) {
   if (options.consent) win.localStorage.setItem('llm2shell.agenticWarning', 'hidden');
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
   if (options.bgChats) win.localStorage.setItem('llm2shell.bgChats', 'on');
-  const listeners = { status: [], event: [], update: [] };
+  if (options.bgBrowserId) win.localStorage.setItem('llm2shell.bgBrowserId', options.bgBrowserId);
+  const listeners = { status: [], event: [], update: [], appBrowser: [] };
   const sent = [];
   const requests = [];
   const notices = [];
@@ -77,6 +78,18 @@ function boot(options = {}) {
     pickFolder: (start) => { requests.push({ type: 'pickFolder', start }); return Promise.resolve(options.folder || null); },
     onBridgeExit: () => {}
   };
+  // The browser inside the app (the Browser panel).
+  if (options.appBrowser) {
+    Object.assign(win.llm2shell, {
+      appBrowserStart: () => { requests.push({ type: 'appBrowserStart' }); return Promise.resolve({ ok: true }); },
+      appBrowserOpen: (site) => { requests.push({ type: 'appBrowserOpen', site }); return Promise.resolve({ ok: true, tabId: 21 }); },
+      appBrowserShow: (tabId, bounds) => { requests.push({ type: 'appBrowserShow', tabId, bounds }); return Promise.resolve({ ok: true }); },
+      appBrowserNav: (tabId, action) => { requests.push({ type: 'appBrowserNav', tabId, action }); return Promise.resolve({ ok: true }); },
+      appBrowserClose: (tabId) => { requests.push({ type: 'appBrowserClose', tabId }); return Promise.resolve({ ok: true }); },
+      appBrowserList: () => Promise.resolve(options.appViews || []),
+      onAppBrowser: (fn) => listeners.appBrowser.push(fn)
+    });
+  }
   win.eval(markdownSrc);
   win.eval(appSrc);
   const doc = win.document;
@@ -94,6 +107,7 @@ function boot(options = {}) {
     status: (s) => listeners.status.forEach((fn) => fn(s)),
     update: (u) => listeners.update.forEach((fn) => fn(u)),
     event: (e) => listeners.event.forEach((fn) => fn(e)),
+    page: (p) => listeners.appBrowser.forEach((fn) => fn(p)),
     $: (sel) => doc.querySelector(sel),
     $$: (sel) => [...doc.querySelectorAll(sel)],
     actions: (action) => requests.filter((r) => r.action === action),
@@ -604,6 +618,96 @@ describe('desktop app renderer', () => {
     expect(app.requests.at(-1)).toEqual({ type: 'openExternal', url: 'https://github.com/inayoo/WebLLM' });
   });
 
+  describe('the Browser panel', () => {
+    const APP_TAB = { key: '9:21', tabId: 21, site: 'deepseek', title: 'Build fix', browser: 'WebLLM', connected: true, busy: false, sessions: [] };
+    const box = { left: 700, top: 90, width: 560, height: 600 };
+
+    it('has no globe when the app cannot open pages itself', () => {
+      const app = boot();
+      online(app);
+      expect(app.$('#btn-browser').hidden).toBe(true);
+      expect(app.$('#seg-browser').hidden).toBe(true);
+    });
+
+    it('opens from the globe, opens DeepSeek there, and lays the page over the panel', async () => {
+      const app = boot({ appBrowser: true });
+      online(app, []);
+      await app.flush();
+      expect(app.$('#btn-browser').hidden).toBe(false);
+      expect(app.$('#seg-browser').hidden).toBe(true); // shown only while the panel is open
+      app.$('#btn-browser').click();
+      expect(app.$('#app').classList.contains('panel-browser')).toBe(true);
+      expect(app.$('#btn-browser').classList.contains('on')).toBe(true);
+      expect(app.$('#seg-browser').classList.contains('on')).toBe(true);
+      expect(app.$('#browser-empty').textContent).toContain('Nothing is open here yet');
+      expect(app.$('#drawer-tools').children).toHaveLength(0);
+
+      app.$('#browser-page').getBoundingClientRect = () => box;
+      app.$$('#browser-empty button').find((b) => b.textContent === 'Open DeepSeek here').click();
+      await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
+      await app.flush();
+      expect(app.requests.some((r) => r.type === 'appBrowserStart')).toBe(true);
+      // Its first start gets the bridge token by pairing.
+      expect(app.sent.some((m) => m.type === 'pair.start')).toBe(true);
+      app.page({ tabId: 21, site: 'deepseek', url: 'https://chat.deepseek.com/sign_in', canGoBack: false, canGoForward: false });
+      expect(app.$('#browser-page').hidden).toBe(false);
+      expect(app.$('#browser-host').textContent).toBe('chat.deepseek.com');
+      expect(app.$('#browser-path').textContent).toBe('/sign_in');
+      expect(app.$('#browser-back').disabled).toBe(true);
+      expect(app.requests.filter((r) => r.type === 'appBrowserShow').at(-1)).toEqual({ type: 'appBrowserShow', tabId: 21, bounds: { x: 700, y: 90, width: 560, height: 600 } });
+
+      app.$('#browser-reload').click();
+      expect(app.requests.at(-1)).toEqual({ type: 'appBrowserNav', tabId: 21, action: 'reload' });
+      // Settings cover the panel: the page is put away, and comes back after.
+      app.$('#btn-settings').click();
+      await app.flush();
+      expect(app.requests.filter((r) => r.type === 'appBrowserShow').at(-1)).toMatchObject({ tabId: null });
+      app.doc.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Escape' }));
+      await new Promise((r) => setTimeout(r, 200));
+      expect(app.requests.filter((r) => r.type === 'appBrowserShow').at(-1)).toMatchObject({ tabId: 21 });
+      // The globe again closes the panel and puts the page away.
+      app.$('#btn-browser').click();
+      expect(app.$('#app').classList.contains('drawer-open')).toBe(false);
+      expect(app.requests.filter((r) => r.type === 'appBrowserShow').at(-1)).toMatchObject({ tabId: null });
+      // A page that closes leaves the panel.
+      app.page({ tabId: 21, closed: true });
+      app.$('#btn-browser').click();
+      expect(app.$('#browser-empty').hidden).toBe(false);
+    });
+
+    it('offers to show a chat that runs in another browser there', async () => {
+      const app = boot({ appBrowser: true });
+      online(app);
+      await app.flush();
+      app.$('#btn-browser').click();
+      expect(app.$('#browser-empty').textContent).toContain('This chat is open in Opera GX');
+      app.$$('#browser-empty button').find((b) => b.textContent === 'Show the chat in Opera GX').click();
+      await app.flush();
+      expect(app.actions('focus')[0]).toMatchObject({ key: '1:10' });
+    });
+
+    it('shows, and closes, chats that run inside the app', async () => {
+      const app = boot({ appBrowser: true, appViews: [{ tabId: 21, site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/abc' }] });
+      online(app, [APP_TAB]);
+      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      expect(app.$('#top-title').textContent).toContain('DeepSeek · inside WebLLM');
+      app.$('#browser-page').getBoundingClientRect = () => box;
+      // "Open this chat" shows its page in the panel instead of a browser window.
+      app.$('#btn-open-tab').click();
+      await app.flush();
+      expect(app.actions('focus')).toHaveLength(0);
+      expect(app.$('#browser-view').hidden).toBe(false);
+      expect(app.$('#browser-path').textContent).toBe('/a/chat/s/abc');
+      expect(app.requests.filter((r) => r.type === 'appBrowserShow').at(-1)).toMatchObject({ tabId: 21 });
+      // Closing it closes its page in the app; the extension there cannot close tabs.
+      app.$('.tab-row .tab-close').click();
+      await app.flush();
+      expect(app.requests.some((r) => r.type === 'appBrowserClose' && r.tabId === 21)).toBe(true);
+      expect(app.actions('close')).toHaveLength(0);
+    });
+  });
+
   it('slides new messages in, but not a whole chat loading at once', () => {
     const app = boot();
     online(app);
@@ -918,7 +1022,7 @@ describe('desktop app renderer', () => {
     const app = boot();
     online(app);
     expect(app.$('#app').classList.contains('drawer-open')).toBe(true);
-    expect(app.$$('.seg-btn').map((b) => b.textContent)).toEqual(['Environment', 'Terminal', 'Media']);
+    expect(app.$$('.seg-btn').filter((b) => !b.hidden).map((b) => b.textContent)).toEqual(['Environment', 'Terminal', 'Media']);
     expect(app.$('.seg-btn.on').dataset.panel).toBe('environment');
     expect(app.$('#env-view').hidden).toBe(false);
     expect(app.$('#drawer-tools select')).toBeNull(); // no folder drop-down
@@ -1606,6 +1710,58 @@ describe('desktop app renderer', () => {
       app.event({ type: 'extensions', extensions: [marked] });
       await app.until(() => app.requests.some((r) => r.action === 'load'));
       expect(app.requests.find((r) => r.action === 'newTab')).toMatchObject({ clientId: 5, payload: { hidden: true } });
+    });
+
+    it('opens new DeepSeek chats inside the app when "In the app" is picked', async () => {
+      const app = boot({ consent: true, appBrowser: true, bgChats: true, bgBrowserId: 'app' });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Opera GX' }, { clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      pickSite(app, 'deepseek');
+      send(app, 'Hi');
+      await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
+      expect(app.requests.find((r) => r.type === 'appBrowserOpen')).toEqual({ type: 'appBrowserOpen', site: 'deepseek' });
+      expect(app.requests.some((r) => r.type === 'browser.request')).toBe(false);
+      // Another browser has a tab with the same number: the app's own is the new chat.
+      const tab = { tabId: 21, site: 'deepseek', title: 'New chat', connected: true, busy: false, sessions: [] };
+      app.event({ type: 'tabs', tabs: [{ ...tab, key: '3:21', browser: 'Opera GX', title: 'Other' }, { ...tab, key: '9:21', browser: 'WebLLM' }] });
+      await app.until(() => app.$('#top-title').textContent.includes('inside WebLLM'));
+      expect(app.$('#top-title').textContent).toContain('DeepSeek · inside WebLLM');
+    });
+
+    it('opens other AIs in a browser outside the app, never in the app’s own extension', async () => {
+      const app = boot({ consent: true, appBrowser: true, bgChats: true, bgBrowserId: 'app' });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }, { clientId: 3, browser: 'Opera GX' }] });
+      await app.flush();
+      pickSite(app, 'gemini');
+      app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 70 } : { ok: true }));
+      send(app, 'Hello');
+      await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
+      expect(app.requests.find((r) => r.type === 'browser.request')).toMatchObject({ clientId: 3, action: 'newTab', payload: { site: 'gemini' } });
+      expect(app.requests.some((r) => r.type === 'appBrowserOpen')).toBe(false);
+    });
+
+    it('offers "In the app" under Background chats', async () => {
+      const app = boot({ appBrowser: true, bgChats: true });
+      online(app, []);
+      await openBrowsers(app);
+      const pick = app.$$('.set-bg .set-seg-btn');
+      expect(pick.map((b) => b.textContent)).toEqual(['In the app', 'Chrome', 'Microsoft Edge']);
+      expect(app.$('.set-bg .set-seg-btn.on').textContent).toBe('Chrome'); // the default stays a browser
+      pick[0].click();
+      await app.flush();
+      expect(app.win.localStorage.getItem('llm2shell.bgBrowserId')).toBe('app');
+      expect(app.requests.some((r) => r.type === 'appBrowserStart')).toBe(true);
+      expect(app.$('.set-bg-status').textContent).toContain('Connecting the browser inside the app');
+      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      expect(app.$('.set-bg-status').textContent).toContain('Ready. New DeepSeek chats open inside WebLLM.');
+      expect(app.$('.set-browsers').textContent).toContain('Inside WebLLM');
+      app.$$('.set-bg button').find((b) => b.textContent === 'Open the Browser panel').click();
+      await new Promise((r) => setTimeout(r, 200));
+      expect(app.$('#settings').hidden).toBe(true);
+      expect(app.$('#browser-view').hidden).toBe(false);
     });
 
     it('opens new chats as before while the switch is off', async () => {

@@ -67,6 +67,8 @@ function browserName() {
   const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
   const brands = ((typeof navigator !== 'undefined' && navigator.userAgentData && navigator.userAgentData.brands) || [])
     .map((b) => b.brand).join(' ');
+  // The browser inside the WebLLM desktop app.
+  if (/\bElectron\//.test(ua)) return 'WebLLM';
   if (/Opera GX/i.test(brands)) return 'Opera GX';
   if (/Opera/i.test(brands) || /OPR\//.test(ua)) return 'Opera';
   if (/Edge/i.test(brands) || /Edg\//.test(ua)) return 'Edge';
@@ -524,11 +526,24 @@ function handleFolderRequest(message, sender, reply) {
   return true;
 }
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+function forgetTab(tabId) {
   holdTabs.delete(tabId);
   if (tickTabs.has(tabId)) setTicking(tabId, false);
   if (tabStates.delete(tabId)) sendTabs();
-});
+}
+chrome.tabs.onRemoved.addListener(forgetTab);
+
+// The browser inside the WebLLM app never reports closed tabs (Electron has no
+// tabs.onRemoved event), so there the worker looks for them every few seconds.
+const CLOSED_TAB_CHECK_MS = 3000;
+function dropClosedTabs() {
+  for (const tabId of [...tabStates.keys()]) {
+    chrome.tabs.get(tabId, (tab) => {
+      if (chrome.runtime.lastError || !tab) forgetTab(tabId);
+    });
+  }
+}
+if (browserName() === 'WebLLM') setInterval(dropClosedTabs, CLOSED_TAB_CHECK_MS);
 
 chrome.runtime.onInstalled.addListener((details) => {
   ensureConnection();

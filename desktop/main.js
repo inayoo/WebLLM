@@ -18,10 +18,15 @@ const fs = require('fs');
 const cp = require('child_process');
 const os = require('os');
 const net = require('net');
-const { app, BrowserWindow, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const webllmBrowser = require('./webllmBrowser');
+const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
+
+// Chats inside the app wait in a window off the screen; Windows would report
+// it as covered and Chromium would stop drawing it (see appBrowser.js).
+if (process.platform === 'win32') app.commandLine.appendSwitch(...OCCLUSION_SWITCH);
 
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 const APP_ID = 'com.webllm.app';
@@ -56,6 +61,22 @@ if (process.platform === 'win32') app.setAppUserModelId(PACKAGED ? APP_ID : 'LLM
 function toRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
+
+// The browser inside the app (the Browser panel). The extension loads from the
+// app's own files: the app is not packed into an archive.
+const appBrowser = createAppBrowser({
+  electron: { session, WebContentsView, BrowserWindow, screen, shell },
+  extensionDir: path.join(__dirname, '..', 'browser'),
+  getWindow: () => win,
+  emit: (state) => toRenderer('appBrowser:state', state)
+});
+const tabIdOf = (value) => (Number.isInteger(value) && value > 0 ? value : null);
+ipcMain.handle('appBrowser:start', () => appBrowser.start());
+ipcMain.handle('appBrowser:open', (_event, site) => appBrowser.open(String(site || '')));
+ipcMain.handle('appBrowser:show', (_event, tabId, bounds) => appBrowser.show(tabIdOf(tabId), bounds));
+ipcMain.handle('appBrowser:nav', (_event, tabId, action) => appBrowser.navigate(tabIdOf(tabId), String(action || '')));
+ipcMain.handle('appBrowser:close', (_event, tabId) => appBrowser.close(tabIdOf(tabId)));
+ipcMain.handle('appBrowser:list', () => appBrowser.list());
 
 function createWindow() {
   // The window opens at the size and place it had when it last closed.
@@ -99,7 +120,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== win.webContents.getURL()) event.preventDefault();
   });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; appBrowser.closeAll(); });
 }
 
 function startBridge() {
@@ -116,7 +137,11 @@ function startBridge() {
     if (status.state === 'online' && bridge.hello) mediaDir = bridge.hello.mediaDir || mediaDir;
     toRenderer('bridge:status', { ...status, hello: bridge.hello });
   });
-  bridge.on('message', (msg) => toRenderer('bridge:event', msg));
+  bridge.on('message', (msg) => {
+    // Keep the connected browsers current, for a window that reloads.
+    if (msg.type === 'extensions' && bridge.hello && Array.isArray(msg.extensions)) bridge.hello.extensions = msg.extensions;
+    toRenderer('bridge:event', msg);
+  });
   bridge.start();
 }
 

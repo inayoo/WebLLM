@@ -38,5 +38,12 @@ contextBridge.exposeInMainWorld('llm2shell', {
   webllmBrowserInfo: () => ipcRenderer.invoke('webllmBrowser:info'),
   openWebllmBrowser: (id, opts) => ipcRenderer.invoke('webllmBrowser:open', id, opts || {}),
   hideChatWindow: (marker) => ipcRenderer.invoke('webllmBrowser:hide', marker),
+  appBrowserStart: () => ipcRenderer.invoke('appBrowser:start'),
+  appBrowserOpen: (site) => ipcRenderer.invoke('appBrowser:open', site),
+  appBrowserShow: (tabId, bounds) => ipcRenderer.invoke('appBrowser:show', tabId, bounds),
+  appBrowserNav: (tabId, action) => ipcRenderer.invoke('appBrowser:nav', tabId, action),
+  appBrowserClose: (tabId) => ipcRenderer.invoke('appBrowser:close', tabId),
+  appBrowserList: () => ipcRenderer.invoke('appBrowser:list'),
+  onAppBrowser: (listener) => ipcRenderer.on('appBrowser:state', (_event, state) => listener(state)),
   onBridgeExit: (listener) => ipcRenderer.on('bridge:child', (_event, info) => listener(info))
 });

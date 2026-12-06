@@ -64,6 +64,9 @@
           <button type="button" class="icon-btn" id="btn-open-tab" title="Open this chat in the browser" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
           </button>
+          <button type="button" class="icon-btn" id="btn-browser" title="Browser: the pages of chats that run inside WebLLM" aria-label="Show or hide the Browser panel" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5s1.1-6.1 3.4-8.5z"/></svg>
+          </button>
           <button type="button" class="icon-btn" id="btn-toggle-terminal" title="Show or hide the terminal (Ctrl+`)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M15 4.5v15"/></svg>
           </button>
@@ -144,6 +147,7 @@
           <button type="button" class="seg-btn" data-panel="environment" role="tab">Environment</button>
           <button type="button" class="seg-btn" data-panel="terminal" role="tab">Terminal</button>
           <button type="button" class="seg-btn" data-panel="media" role="tab">Media</button>
+          <button type="button" class="seg-btn" data-panel="browser" role="tab" id="seg-browser" hidden>Browser</button>
         </div>
         <div class="drawer-tools" id="drawer-tools"></div>
       </div>
@@ -151,6 +155,20 @@
         <div id="env-view" class="env-view"></div>
         <div id="term-views" class="term-views" hidden></div>
         <div id="media-views" class="media-views" hidden></div>
+        <div id="browser-view" class="browser-view" hidden>
+          <div class="browser-bar" id="browser-bar">
+            <button type="button" class="icon-btn" id="browser-back" title="Back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+            <button type="button" class="icon-btn" id="browser-forward" title="Forward" aria-label="Forward"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+            <button type="button" class="icon-btn" id="browser-reload" title="Reload" aria-label="Reload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5V9H15"/></svg></button>
+            <div class="browser-address" id="browser-address">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="11" width="12" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg>
+              <span class="browser-host" id="browser-host"></span><span class="browser-path" id="browser-path"></span>
+            </div>
+            <button type="button" class="icon-btn" id="browser-external" title="Open this page in your browser" aria-label="Open this page in your browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></button>
+          </div>
+          <div class="browser-page" id="browser-page"></div>
+          <div class="browser-empty" id="browser-empty" hidden></div>
+        </div>
       </div>
       <form class="term-input" id="term-form" autocomplete="off">
         <span class="term-prompt">❯</span>

@@ -98,7 +98,8 @@ function boot(options = {}) {
       localAiCancel: (remove) => { requests.push({ type: 'localAiCancel', remove }); return Promise.resolve({ ok: true }); },
       localAiRemove: () => { requests.push({ type: 'localAiRemove' }); return Promise.resolve({ ok: true }); },
       localAiStart: () => Promise.resolve({ ok: true }),
-      localAiStop: () => Promise.resolve({ ok: true }),
+      localAiStop: () => { requests.push({ type: 'localAiStop' }); return Promise.resolve({ ok: true }); },
+      localAiWatch: (on) => { requests.push({ type: 'localAiWatch', on }); return Promise.resolve({ ok: true }); },
       localAiChat: (id, messages) => new Promise((resolve) => { requests.push({ type: 'localAiChat', id, messages }); localAnswers.push(resolve); }),
       localAiAbort: (id) => { requests.push({ type: 'localAiAbort', id }); return Promise.resolve({ ok: true }); },
       localAiChats: () => Promise.resolve(options.localChats || []),
@@ -811,6 +812,52 @@ describe('desktop app renderer', () => {
       await new Promise((r) => setTimeout(r, 200));
       app.$('#btn-model').click();
       expect(app.$$('#model-menu .site-item .m-label').map((l) => l.textContent)).toContain('Qwen4 35B');
+    });
+
+    it('shows in the Environment panel what Qwen takes of this PC, and turns it off after a warning', async () => {
+      const app = boot({ localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
+      online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiWatch' && r.on === true));
+      expect(app.$('#local-usage .env-title').textContent).toBe('Local AI · Qwen4 35B');
+      app.local('state', { state: 'running', port: 5000 });
+      app.local('usage', { running: true,
+        ram: { totalGB: 31.9, usedGB: 25.9, usedPct: 81, qwenGB: 19.8, qwenPct: 62 },
+        vram: { totalGB: 12, usedGB: 10.6, usedPct: 88, qwenGB: 9.5, qwenPct: 79 },
+        gpu: { usedPct: 74, qwenPct: 71 },
+        paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.2, fileSizeGB: 2, readsPerSec: 0, active: false } });
+      const meters = () => app.$$('#local-usage .usage-meter').map((m) => [m.querySelector('b').textContent, m.querySelector('.usage-top span').textContent,
+        m.querySelector('.usage-legend').textContent, m.querySelector('.qwen').style.width, m.querySelector('.all').style.width]);
+      expect(meters()).toEqual([
+        ['Memory', '25.9 of 31.9 GB · 81%', 'Qwen 19.8 GB (62%)Everything else', '62%', '81%'],
+        ['Graphics memory', '10.6 of 12.0 GB · 88%', 'Qwen 9.5 GB (79%)Everything else', '79%', '88%'],
+        ['Graphics use', '74%', 'Qwen 71%Everything else', '71%', '74%']
+      ]);
+      expect(app.$('#local-usage .usage-state').textContent).toBe('Running');
+      expect(app.$('#local-usage .usage-paging').textContent).toBe('Not payingPage file on C: · 0.2 GB in use'.replace('paying', 'paging'));
+      // Paging to the system drive.
+      app.local('usage', { running: true, ram: { totalGB: 31.9, usedGB: 31, usedPct: 97, qwenGB: 22.4, qwenPct: 70 }, vram: null,
+        gpu: { usedPct: 45, qwenPct: 42 }, paging: { drive: 'C:', systemDrive: true, fileUsedGB: 2.9, fileSizeGB: 4, readsPerSec: 840, active: true } });
+      expect(app.$('#local-usage .usage-paging').classList.contains('active')).toBe(true);
+      expect(app.$('#local-usage .usage-paging b').textContent).toBe('Paging to the system drive (C:)');
+      expect(app.$('#local-usage .usage-paging span').textContent).toContain('2.9 GB of the page file in use · 840 reads a second.');
+      // Turn off: a warning first; Cancel keeps it running.
+      app.$('#local-usage .usage-off').click();
+      expect(app.$('#modal h2').textContent).toBe('Turn off Qwen4 35B?');
+      expect(app.$('#modal').textContent).toContain('This frees the 22.4 GB of memory it uses.');
+      expect(app.$('#modal .dialog-warn').textContent).toBe('Your next message to it loads it again, which takes a minute or two.');
+      app.dialogButton('Cancel').click();
+      await app.flush();
+      expect(app.requests.some((r) => r.type === 'localAiStop')).toBe(false);
+      app.$('#local-usage .usage-off').click();
+      app.dialogButton('Turn off').click();
+      await app.until(() => app.requests.some((r) => r.type === 'localAiStop'));
+      await app.flush();
+      expect(app.$('#local-usage .usage-state').textContent).toBe('Off');
+      expect(app.$('#local-usage .usage-actions').textContent).toContain('Starts with your next message to it');
+      expect(app.$('#local-usage .usage-legend').textContent).toContain('Qwen 0.0 GB (0%)');
+      // Another panel: the monitor stops.
+      app.$('.seg-btn[data-panel=terminal]').click();
+      expect(app.requests.filter((r) => r.type === 'localAiWatch').at(-1)).toEqual({ type: 'localAiWatch', on: false });
     });
 
     it('warns when this PC is below the minimum', async () => {

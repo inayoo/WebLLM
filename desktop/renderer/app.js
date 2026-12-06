@@ -231,6 +231,12 @@
         label.appendChild(el('span', '', opts.checkbox));
         dialog.appendChild(label);
       }
+      if (opts.warning) {
+        var warn = el('div', 'dialog-warn');
+        warn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/></svg>';
+        warn.appendChild(el('span', '', opts.warning));
+        dialog.appendChild(warn);
+      }
       var actions = el('div', 'dialog-actions');
       var noBtn = button(no || 'Cancel', 'btn');
       var yesBtn = button(yes || 'OK', 'btn');
@@ -1968,6 +1974,7 @@
     if (!view) return;
     var visible = state.drawer && state.panel === 'environment';
     if (envTimer && !visible) { clearInterval(envTimer); envTimer = null; }
+    watchLocalUsage(visible && localInstalled() && !document.hidden);
     if (!visible) return;
     if (!envTimer) envTimer = setInterval(tickApps, 1000);
     view.innerHTML = '';
@@ -1983,6 +1990,8 @@
     var info = cached && cached.info;
     if (info && info.remote) view.appendChild(gitCard(folder, info));
     view.appendChild(contextCard());
+    var usageBox = localUsageCard();
+    if (usageBox) view.appendChild(usageBox);
     view.appendChild(appsCard());
   }
 
@@ -3283,6 +3292,114 @@
     return true;
   }
 
+  // ----- Environment panel: what the local model takes of this PC
+  var localWatching = false;
+  function watchLocalUsage(on) {
+    if (!api.localAiWatch || on === localWatching) return;
+    localWatching = on;
+    api.localAiWatch(on);
+  }
+  function localUsageCard() {
+    if (!localInstalled()) return null;
+    var card = el('section', 'env-card');
+    card.id = 'local-usage';
+    paintLocalUsage(card);
+    return card;
+  }
+  function usageMeter(label, qwenPct, usedPct, qwenText, usedText) {
+    var m = el('div', 'usage-meter');
+    var top = el('div', 'usage-top');
+    top.appendChild(el('b', '', label));
+    top.appendChild(el('span', '', usedText));
+    m.appendChild(top);
+    var bar = el('div', 'usage-bar');
+    var all = el('span', 'all');
+    all.style.width = usedPct + '%';
+    var qwen = el('span', 'qwen');
+    qwen.style.width = Math.min(qwenPct, usedPct) + '%';
+    bar.appendChild(all);
+    bar.appendChild(qwen);
+    m.appendChild(bar);
+    var legend = el('div', 'usage-legend');
+    var a = el('span', '');
+    a.appendChild(el('i', 'qwen'));
+    a.appendChild(document.createTextNode(qwenText));
+    var b = el('span', '');
+    b.appendChild(el('i', ''));
+    b.appendChild(document.createTextNode('Everything else'));
+    legend.appendChild(a);
+    legend.appendChild(b);
+    m.appendChild(legend);
+    return m;
+  }
+  function paintLocalUsage(card) {
+    card.innerHTML = '';
+    var u = state.localAi.usage;
+    var server = state.localAi.server;
+    var on = server === 'running' || server === 'starting' || Boolean(u && u.running);
+    var head = el('div', 'usage-head');
+    head.appendChild(el('h4', 'env-title', 'Local AI · ' + SITES.local.name));
+    var st = el('span', 'usage-state' + (on ? ' on' : ''));
+    st.appendChild(el('span', on ? 'dot-ok' : 'dot-idle'));
+    st.appendChild(document.createTextNode(server === 'starting' ? 'Loading' : on ? 'Running' : 'Off'));
+    head.appendChild(st);
+    card.appendChild(head);
+    if (!u) { card.appendChild(el('div', 'env-note', 'Reading this PC…')); return; }
+    var q = on ? 1 : 0; // when off, the model takes nothing
+    card.appendChild(usageMeter('Memory', u.ram.qwenPct * q, u.ram.usedPct,
+      'Qwen ' + (u.ram.qwenGB * q).toFixed(1) + ' GB (' + u.ram.qwenPct * q + '%)', u.ram.usedGB.toFixed(1) + ' of ' + u.ram.totalGB.toFixed(1) + ' GB · ' + u.ram.usedPct + '%'));
+    if (u.vram) {
+      card.appendChild(usageMeter('Graphics memory', u.vram.qwenPct * q, u.vram.usedPct,
+        'Qwen ' + (u.vram.qwenGB * q).toFixed(1) + ' GB (' + u.vram.qwenPct * q + '%)', u.vram.usedGB.toFixed(1) + ' of ' + u.vram.totalGB.toFixed(1) + ' GB · ' + u.vram.usedPct + '%'));
+    }
+    card.appendChild(usageMeter('Graphics use', u.gpu.qwenPct * q, u.gpu.usedPct, 'Qwen ' + u.gpu.qwenPct * q + '%', u.gpu.usedPct + '%'));
+    var pg = u.paging;
+    var paging = el('div', 'usage-paging' + (pg.active ? ' active' : ''));
+    paging.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h.01M11 12h6"/></svg>';
+    var pt = el('div', '');
+    var where = pg.drive ? (pg.systemDrive ? 'the system drive (' + pg.drive + ')' : pg.drive) : 'disk';
+    pt.appendChild(el('b', '', pg.active ? 'Paging to ' + where : 'Not paging'));
+    pt.appendChild(el('span', '', pg.active
+      ? pg.fileUsedGB.toFixed(1) + ' GB of the page file in use · ' + pg.readsPerSec + ' reads a second. Everything slows down: use a smaller size or close other apps.'
+      : (pg.drive ? 'Page file on ' + pg.drive + ' · ' + pg.fileUsedGB.toFixed(1) + ' GB in use' : 'No page file') + (pg.readsPerSec ? ' · ' + pg.readsPerSec + ' reads a second' : '')));
+    paging.appendChild(pt);
+    card.appendChild(paging);
+    var acts = el('div', 'usage-actions');
+    if (on) {
+      var off = button('', 'usage-off', 'Stop ' + SITES.local.name + ' and free the memory it uses');
+      off.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 7.3a8 8 0 1 0 11.4 0"/></svg>';
+      off.appendChild(document.createTextNode('Turn off Qwen'));
+      off.onclick = function () { turnOffLocal(off); };
+      acts.appendChild(off);
+      acts.appendChild(document.createTextNode('Frees its memory now'));
+    } else {
+      acts.appendChild(document.createTextNode('Starts with your next message to it (loading takes a minute or two).'));
+    }
+    card.appendChild(acts);
+  }
+  // Turn off, after a warning: what it frees, and what it interrupts.
+  function turnOffLocal(off) {
+    var u = state.localAi.usage;
+    var busy = [];
+    localChats.forEach(function (c) { if (c.busy || c.working) busy.push('“' + (c.title || 'New chat') + '”'); });
+    var frees = u && u.running ? 'This frees the ' + u.ram.qwenGB.toFixed(1) + ' GB of memory' + (u.vram ? ' and ' + u.vram.qwenGB.toFixed(1) + ' GB of graphics memory' : '') + ' it uses.' : 'This frees the memory it uses.';
+    var warning = (busy.length
+      ? 'It is answering in ' + busy.join(', ') + ': that answer stops, and an Agentic step there will not get its result. '
+      : '') + 'Your next message to it loads it again, which takes a minute or two.';
+    confirmDialog('Turn off ' + SITES.local.name + '?', [frees], 'Turn off', 'Cancel', { warning: warning }).then(function (yes) {
+      if (!yes) return;
+      if (off) off.disabled = true;
+      localChats.forEach(function (c) { if (c.replyId && api.localAiAbort) api.localAiAbort(c.replyId); if (c.working) c.stopStep = true; });
+      api.localAiStop().then(function () {
+        state.localAi.server = 'off';
+        if (state.localAi.usage) state.localAi.usage.running = false;
+        toast(SITES.local.name + ' is off; its memory is free.');
+        var card = $('local-usage');
+        if (card) paintLocalUsage(card);
+      });
+    });
+  }
+
   // ----- Settings: Local AI
   function loadLocalInfo(force) {
     if (!api.localAiCheck) return Promise.resolve(null);
@@ -3294,6 +3411,7 @@
       if (!state.localAi.chosen && info) state.localAi.chosen = (info.installed && info.installed.variant) || info.assess.recommended || info.assess.variants[0].id;
       if (settingsOpen() && state.settingsSection === 'local') renderSettings();
       renderComposer();
+      renderEnvironment();
       return info;
     }, function () { state.localAi.loading = null; return null; });
     return state.localAi.loading;
@@ -3490,10 +3608,19 @@
       else if (kind === 'delta') onLocalDelta(data);
       else if (kind === 'state') {
         state.localAi.server = data.state;
+        if (data.state === 'off' && state.localAi.usage) state.localAi.usage.running = false;
         if (settingsOpen() && state.settingsSection === 'local') renderSettings();
+        var stateCard = $('local-usage');
+        if (stateCard) paintLocalUsage(stateCard);
+      } else if (kind === 'usage') {
+        state.localAi.usage = data;
+        var card = $('local-usage');
+        if (card) paintLocalUsage(card);
       }
     });
     loadLocalInfo();
+    // No readings while the window is minimized or hidden.
+    document.addEventListener('visibilitychange', function () { renderEnvironment(); });
     // Local chats from earlier.
     api.localAiChats().then(function (list) {
       (list || []).forEach(function (c) {

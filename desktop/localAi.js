@@ -441,10 +441,12 @@ function createServer({ root, spawn, idleMs, onState }) {
       tell({ state: 'starting' });
       child = (spawn || cp.spawn)(exe, args, { cwd: path.dirname(exe), windowsHide: true, stdio: ['ignore', log, log] });
       const proc = child;
+      try { fs.writeFileSync(path.join(root, 'server.pid'), String(proc.pid)); } catch (_) {}
       let exited = null;
       proc.on('exit', (code) => {
         exited = code;
         try { fs.closeSync(log); } catch (_) {}
+        try { fs.rmSync(path.join(root, 'server.pid'), { force: true }); } catch (_) {}
         if (child === proc) { child = null; ready = null; tell({ state: 'off', code }); }
       });
       // Loading tens of GB from disk takes a while the first time.
@@ -469,6 +471,7 @@ function createServer({ root, spawn, idleMs, onState }) {
   function stop() {
     clearTimeout(idleTimer);
     if (child) { try { child.kill(); } catch (_) {} }
+    try { fs.rmSync(path.join(root, 'server.pid'), { force: true }); } catch (_) {}
     child = null;
     ready = null;
     tell({ state: 'off' });
@@ -518,11 +521,105 @@ function createServer({ root, spawn, idleMs, onState }) {
     }
   }
 
-  return { start, stop, chat, running: () => Boolean(child), port: () => port };
+  return { start, stop, chat, running: () => Boolean(child), port: () => port, pid: () => (child ? child.pid : 0) };
+}
+
+// ------------------------------------------------------------ usage
+
+// One PowerShell process reads Windows' performance counters every couple
+// of seconds and prints a line of JSON: the GPU's busiest engine (as Task
+// Manager shows it) and how much of it the model uses, graphics memory in
+// use overall and by the model, the model's memory, and paging.
+const MONITOR_SCRIPT = [
+  "$ErrorActionPreference = 'SilentlyContinue'",
+  '$pf = $env:WEBLLM_PID_FILE',
+  "$paths = '\\GPU Engine(*)\\Utilization Percentage', '\\GPU Process Memory(*)\\Dedicated Usage', '\\GPU Adapter Memory(*)\\Dedicated Usage', '\\Memory\\Pages Input/sec', '\\Paging File(_Total)\\% Usage'",
+  'while ($true) {',
+  '  $q = 0; if ($pf -and (Test-Path $pf)) { $q = [int]((Get-Content $pf -Raw).Trim()) }',
+  '  $s = (Get-Counter -Counter $paths -MaxSamples 1).CounterSamples',
+  '  $eng = @{}; $qeng = @{}; $qv = 0; $vram = 0; $pages = 0; $pfPct = 0',
+  '  foreach ($x in $s) {',
+  '    $i = $x.InstanceName; $v = $x.CookedValue; $p = $x.Path',
+  "    if ($p -like '*gpu engine(*') { if ($i -match 'luid_(.+)_phys_(\\d+)_eng_(\\d+)') { $k = $matches[1] + '/' + $matches[2] + '/' + $matches[3]; $eng[$k] = [double]$eng[$k] + $v; if ($q -and $i -like ('pid_' + $q + '_*')) { $qeng[$k] = [double]$qeng[$k] + $v } } }",
+  "    elseif ($p -like '*gpu process memory(*') { if ($q -and $i -like ('pid_' + $q + '_*')) { $qv += $v } }",
+  "    elseif ($p -like '*gpu adapter memory(*') { if ($v -gt $vram) { $vram = $v } }",
+  "    elseif ($p -like '*pages input*') { $pages = $v }",
+  "    elseif ($p -like '*paging file*') { $pfPct = $v }",
+  '  }',
+  '  $ram = 0; if ($q) { $proc = Get-Process -Id $q; if ($proc) { $ram = $proc.WorkingSet64 } else { $q = 0 } }',
+  '  $pfu = Get-CimInstance Win32_PageFileUsage | Select-Object -First 1',
+  '  $gpu = 0; foreach ($e in $eng.Values) { if ($e -gt $gpu) { $gpu = $e } }',
+  '  $qgpu = 0; foreach ($e in $qeng.Values) { if ($e -gt $qgpu) { $qgpu = $e } }',
+  '  [pscustomobject]@{ pid = $q; gpu = $gpu; qgpu = $qgpu; vram = $vram; qvram = $qv; qram = $ram; pages = $pages; pagefilePct = $pfPct; pagefile = [string]$pfu.Name; pagefileMB = [double]$pfu.CurrentUsage; pagefileSizeMB = [double]$pfu.AllocatedBaseSize } | ConvertTo-Json -Compress',
+  '  Start-Sleep -Milliseconds 1200',
+  '}'
+].join('\n');
+
+// Reads (page-ins) a second above which the system is paging.
+const PAGING_READS = 200;
+const round1 = (n) => Math.round(n * 10) / 10;
+const pct = (part, whole) => (whole > 0 ? Math.max(0, Math.min(100, Math.round(part / whole * 100))) : 0);
+
+/** A monitor line, with the memory totals, as the Environment panel shows it. */
+function usageFrom(raw, { totalBytes, freeBytes, vramTotalGB, systemDrive }) {
+  const ramTotalGB = totalBytes / 1073741824;
+  const qwenRamGB = (raw.qram || 0) / 1073741824;
+  const qwenVramGB = (raw.qvram || 0) / 1073741824;
+  // Windows counts a program's share a little differently from the total:
+  // in use is never shown below the model's own part.
+  const ramUsedGB = Math.max((totalBytes - freeBytes) / 1073741824, qwenRamGB);
+  const vramUsedGB = Math.max((raw.vram || 0) / 1073741824, qwenVramGB);
+  const drive = String(raw.pagefile || '').slice(0, 2).toUpperCase();
+  return {
+    running: Boolean(raw.pid),
+    ram: { totalGB: round1(ramTotalGB), usedGB: round1(ramUsedGB), usedPct: pct(ramUsedGB, ramTotalGB), qwenGB: round1(qwenRamGB), qwenPct: pct(qwenRamGB, ramTotalGB) },
+    vram: vramTotalGB > 0 ? { totalGB: round1(vramTotalGB), usedGB: round1(vramUsedGB), usedPct: pct(vramUsedGB, vramTotalGB), qwenGB: round1(qwenVramGB), qwenPct: pct(qwenVramGB, vramTotalGB) } : null,
+    gpu: { usedPct: Math.min(100, Math.round(raw.gpu || 0)), qwenPct: Math.min(100, Math.round(raw.qgpu || 0)) },
+    paging: {
+      drive,
+      systemDrive: Boolean(drive) && drive === String(systemDrive || 'C:').slice(0, 2).toUpperCase(),
+      fileUsedGB: round1((raw.pagefileMB || 0) / 1024),
+      fileSizeGB: round1((raw.pagefileSizeMB || 0) / 1024),
+      readsPerSec: Math.round(raw.pages || 0),
+      active: (raw.pages || 0) >= PAGING_READS
+    }
+  };
+}
+
+/** Starts and stops the monitor; each reading goes to onSample. */
+function createMonitor({ root, spawn, onSample, totals }) {
+  let child = null;
+  let buf = '';
+  function start() {
+    if (child) return;
+    child = (spawn || cp.spawn)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', MONITOR_SCRIPT], {
+      windowsHide: true, env: Object.assign({}, process.env, { WEBLLM_PID_FILE: path.join(root, 'server.pid') })
+    });
+    const proc = child;
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith('{')) continue;
+        try { onSample(usageFrom(JSON.parse(line), totals())); } catch (_) { /* a bad line */ }
+      }
+    });
+    proc.on('exit', () => { if (child === proc) child = null; });
+  }
+  function stop() {
+    if (child) { try { child.kill(); } catch (_) {} }
+    child = null;
+    buf = '';
+  }
+  return { start, stop, watching: () => Boolean(child) };
 }
 
 module.exports = {
   MODEL, VARIANTS, BUILDS, RUNTIME_TAG, HEADROOM_GB, MIN_RAM_GB,
   homeRoot, parseGpus, detectSystem, pickBuild, assess, readInstalled, install, uninstall, download,
-  serverArgs, sseParser, createServer, modelPath, runtimeDir
+  serverArgs, sseParser, createServer, modelPath, runtimeDir,
+  usageFrom, createMonitor, MONITOR_SCRIPT, PAGING_READS
 };

@@ -197,6 +197,65 @@ describe('local AI: the model server', () => {
   });
 });
 
+describe('local AI: use of this PC', () => {
+  const totals = { totalBytes: 32 * 1073741824, freeBytes: 6 * 1073741824, vramTotalGB: 12, systemDrive: 'C:' };
+  const GiB = 1073741824;
+
+  it('shows the model\'s share and the whole system\'s use of memory, graphics memory and the GPU', () => {
+    const u = L.usageFrom({ pid: 4242, gpu: 74.4, qgpu: 71.2, vram: 10.6 * GiB, qvram: 9.5 * GiB, qram: 19.8 * GiB, pages: 12, pagefile: 'C:\\pagefile.sys', pagefileMB: 210, pagefileSizeMB: 2048 }, totals);
+    expect(u).toEqual({
+      running: true,
+      ram: { totalGB: 32, usedGB: 26, usedPct: 81, qwenGB: 19.8, qwenPct: 62 },
+      vram: { totalGB: 12, usedGB: 10.6, usedPct: 88, qwenGB: 9.5, qwenPct: 79 },
+      gpu: { usedPct: 74, qwenPct: 71 },
+      paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.2, fileSizeGB: 2, readsPerSec: 12, active: false }
+    });
+  });
+
+  it('says when the system is paging, and to which drive', () => {
+    const u = L.usageFrom({ pid: 0, pages: 840, pagefile: 'C:\\pagefile.sys', pagefileMB: 2970, pagefileSizeMB: 4096 }, totals);
+    expect(u.running).toBe(false);
+    expect(u.paging).toEqual({ drive: 'C:', systemDrive: true, fileUsedGB: 2.9, fileSizeGB: 4, readsPerSec: 840, active: true });
+    expect(L.usageFrom({ pages: 0, pagefile: 'D:\\pagefile.sys' }, totals).paging.systemDrive).toBe(false);
+  });
+
+  it('never shows in use below the model\'s share, and no graphics memory without a card', () => {
+    const u = L.usageFrom({ pid: 1, vram: 1 * GiB, qvram: 2.4 * GiB, qram: 0 }, totals);
+    expect(u.vram.usedGB).toBe(2.4);
+    expect(L.usageFrom({ pid: 1 }, Object.assign({}, totals, { vramTotalGB: 0 })).vram).toBeNull();
+  });
+
+  it('reads the monitor\'s lines, even split, and stops it', () => {
+    const { EventEmitter } = require('events');
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    let killed = false;
+    child.kill = () => { killed = true; };
+    const seen = [];
+    let spawned = null;
+    const m = L.createMonitor({ root: 'C:\\r', spawn: (cmd, args, opts) => { spawned = { cmd, env: opts.env.WEBLLM_PID_FILE }; return child; },
+      onSample: (u) => seen.push(u), totals: () => totals });
+    m.start();
+    m.start(); // once
+    expect(spawned).toEqual({ cmd: 'powershell.exe', env: path.join('C:\\r', 'server.pid') });
+    child.stdout.emit('data', 'WARNING: noise\n{"pid":7,"gpu":5,"qgpu":3,"vram":0,"qvram":0,"qram":0,"pa');
+    child.stdout.emit('data', 'ges":1,"pagefile":"C:\\\\pagefile.sys"}\n');
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ running: true, gpu: { usedPct: 5, qwenPct: 3 } });
+    expect(m.watching()).toBe(true);
+    m.stop();
+    expect(killed).toBe(true);
+    expect(m.watching()).toBe(false);
+  });
+
+  it('reads Windows counters by their English names, per GPU engine', () => {
+    expect(L.MONITOR_SCRIPT).toContain("'\\GPU Engine(*)\\Utilization Percentage'");
+    expect(L.MONITOR_SCRIPT).toContain('luid_(.+)_phys_(\\d+)_eng_(\\d+)');
+    expect(L.MONITOR_SCRIPT).toContain('Win32_PageFileUsage');
+  });
+});
+
 describe('local AI: chat helpers', () => {
   it('finds the shell blocks of a reply', () => {
     expect(H.shellBlocks('Plan.\n```powershell\nGet-Date\n```\n```text\nx\n```')).toEqual([{ lang: 'powershell', code: 'Get-Date' }]);

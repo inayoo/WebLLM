@@ -146,6 +146,24 @@ ipcMain.handle('localAi:remove', () => {
   return { ok: true };
 });
 ipcMain.handle('localAi:start', () => localServer.start());
+// Live use of memory, graphics and paging, while the Environment panel shows it.
+let localVramGB = 0;
+const localMonitor = localAi.createMonitor({
+  root: localRoot,
+  onSample: (usage) => toRenderer('localAi:usage', usage),
+  totals: () => ({ totalBytes: os.totalmem(), freeBytes: os.freemem(), vramTotalGB: localVramGB, systemDrive: process.env.SystemDrive || 'C:' })
+});
+ipcMain.handle('localAi:watch', async (_event, on) => {
+  if (!on) { localMonitor.stop(); return { ok: true }; }
+  if (process.platform !== 'win32') return { ok: false, message: 'Usage is shown on Windows only.' };
+  if (!localVramGB) {
+    const sys = await localAi.detectSystem();
+    const gpu = localAi.assess(sys, null).gpu;
+    localVramGB = gpu ? gpu.vramGB : 0;
+  }
+  localMonitor.start();
+  return { ok: true };
+});
 ipcMain.handle('localAi:stop', () => localServer.stop());
 ipcMain.handle('localAi:chat', async (event, id, messages) => {
   const controller = new AbortController();
@@ -217,7 +235,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== win.webContents.getURL()) event.preventDefault();
   });
-  win.on('closed', () => { win = null; appBrowser.closeAll(); localServer.stop(); if (localJob) localJob.controller.abort(); });
+  win.on('closed', () => { win = null; appBrowser.closeAll(); localServer.stop(); localMonitor.stop(); if (localJob) localJob.controller.abort(); });
 }
 
 function startBridge() {

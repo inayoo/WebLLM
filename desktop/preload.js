@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
   localAiRemove: () => ipcRenderer.invoke('localAi:remove'),
   localAiStart: () => ipcRenderer.invoke('localAi:start'),
   localAiStop: () => ipcRenderer.invoke('localAi:stop'),
+  localAiWatch: (on) => ipcRenderer.invoke('localAi:watch', on === true),
   localAiChat: (id, messages) => ipcRenderer.invoke('localAi:chat', id, messages),
   localAiAbort: (id) => ipcRenderer.invoke('localAi:abort', id),
   localAiChats: () => ipcRenderer.invoke('localAi:chats'),
@@ -57,6 +58,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
     ipcRenderer.on('localAi:progress', (_event, p) => listener('progress', p));
     ipcRenderer.on('localAi:state', (_event, s) => listener('state', s));
     ipcRenderer.on('localAi:delta', (_event, d) => listener('delta', d));
+    ipcRenderer.on('localAi:usage', (_event, u) => listener('usage', u));
   },
   onBridgeExit: (listener) => ipcRenderer.on('bridge:child', (_event, info) => listener(info))
 });

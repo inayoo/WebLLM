@@ -21,7 +21,6 @@ const net = require('net');
 const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
-const webllmBrowser = require('./webllmBrowser');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 
 // Chats inside the app wait in a window off the screen; Windows would report
@@ -517,48 +516,6 @@ ipcMain.on('setup:dragExtension', (event) => {
   if (!fs.existsSync(dir)) return;
   const icon = fs.existsSync(ICON) ? nativeImage.createFromPath(ICON).resize({ width: 48, height: 48 }) : nativeImage.createEmpty();
   event.sender.startDrag({ file: dir, icon });
-});
-
-// ------------------------------------------------------- WebLLM browser
-// Background chats: new chats open in the user's browser started with a
-// separate profile and background throttling off (desktop/webllmBrowser.js).
-function bridgePortNow() {
-  try { return parseInt(fs.readFileSync(bridgePortFile(), 'utf8'), 10) || 8765; } catch (_) { return parseInt(process.env.AWT_PORT, 10) || 8765; }
-}
-ipcMain.handle('webllmBrowser:info', () => ({
-  mark: webllmBrowser.readMark(app.getPath('userData')),
-  browsers: detectBrowsers().map((b) => ({ id: b.id, name: b.name, extensionsUrl: b.extensionsUrl }))
-}));
-// Start it (or, when it is already open, bring it forward with its setup
-// page). Before the extension is added there, the extensions page address
-// goes on the clipboard for the setup's step 3.
-ipcMain.handle('webllmBrowser:open', (_event, id, opts) => {
-  const list = detectBrowsers();
-  const browser = list.find((b) => b.id === id) || list[0];
-  if (!browser) return { ok: false, message: 'No Chromium browser (Chrome, Edge, Brave, Vivaldi or Opera) was found.' };
-  const args = webllmBrowser.launchArgs({ dataDir: app.getPath('userData'), browserId: browser.id, port: bridgePortNow(), mark: webllmBrowser.readMark(app.getPath('userData')) });
-  try {
-    const child = cp.spawn(browser.exe, args, { detached: true, stdio: 'ignore' });
-    child.on('error', () => {});
-    child.unref();
-  } catch (error) {
-    return { ok: false, message: 'Could not start ' + browser.name + ': ' + error.message };
-  }
-  if (opts && opts.copy) clipboard.writeText(browser.extensionsUrl);
-  return { ok: true, id: browser.id, name: browser.name, extensionsUrl: browser.extensionsUrl };
-});
-// Move a new chat's window (found by the marker in its title) off the screen.
-ipcMain.handle('webllmBrowser:hide', (_event, marker) => {
-  if (process.platform !== 'win32') return { ok: false, message: 'Moving windows off the screen works on Windows only.' };
-  let script;
-  try { script = webllmBrowser.hideScript(marker); } catch (error) { return { ok: false, message: error.message }; }
-  return new Promise((resolve) => {
-    cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', webllmBrowser.encodeCommand(script)],
-      { windowsHide: true, timeout: 20000 }, (error, stdout) => {
-        const out = String(stdout || '').trim();
-        resolve(out === 'hidden' ? { ok: true } : { ok: false, message: 'The chat window was not moved off the screen (' + (out || (error && error.message) || 'no answer') + ').' });
-      });
-  });
 });
 
 // ------------------------------------------------------------- updates

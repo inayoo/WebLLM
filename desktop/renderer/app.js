@@ -79,11 +79,9 @@
     sending: false,
     sandbox: store.get('llm2shell.sandbox') !== 'off', // the AI may write only in its folder and temp
     bubble: store.get('llm2shell.bubble') || '',      // your chat bubble colour ('' = default)
-    bgChats: store.get('llm2shell.bgChats') === 'on', // new chats open hidden in the WebLLM browser
-    bgBrowserId: store.get('llm2shell.bgBrowserId') || '',
+    appChats: store.get('llm2shell.appChats') === 'on', // new DeepSeek chats run inside the app
     appViews: new Map(), // tabId -> page state of chats running inside the app
     looseView: null,     // a page opened in the Browser panel that is not the selected chat
-    bgInfo: null,                                     // { mark, browsers } from the app
     home: ''
   };
 
@@ -375,6 +373,7 @@
       line.appendChild(el('div', 'run-foot ok', 'Workspace: ' + sess.cwd));
       s.termEl.appendChild(line);
       renderAll();
+      followTerm(s);
       return true;
     }).catch(function (error) {
       toast(error.message, true);
@@ -405,7 +404,8 @@
     s = {
       key: key, chatId: null, messages: new Map(), cards: [], messageMedia: new Map(), unread: 0, busy: false, historyAsked: false,
       runs: new Map(), termHistory: [], termIndex: 0, lastCwd: '',
-      chatEl: el('div', 'chat-view'), termEl: el('div', 'term-view'), mediaEl: el('div', 'media-view')
+      chatEl: el('div', 'chat-view'), termEl: el('div', 'term-view'), mediaEl: el('div', 'media-view'),
+      termPinned: true, termScroll: 0 // the terminal follows new output until scrolled up
     };
     s.chatEl.hidden = s.termEl.hidden = s.mediaEl.hidden = true;
     s.termEl.appendChild(el('div', 'term-empty', 'Commands this chat runs appear here as they happen: Agentic steps, Run buttons, and your own commands below.'));
@@ -1768,8 +1768,6 @@
     var s = session(msg.key);
     var ev = msg.event || {};
     var run = s.runs.get(ev.reqId);
-    var view = $('term-views');
-    var stick = view.scrollTop + view.clientHeight >= view.scrollHeight - 30;
 
     if (ev.type === 'run.started') {
       var empty = s.termEl.querySelector('.term-empty');
@@ -1821,7 +1819,14 @@
       if (ev.shown && ev.shown.length) addCard(s, 'shown', ev.shown, ev.command, msg.source);
       if (ev.media && ev.media.length) addCard(s, 'media', ev.media, ev.command, msg.source);
     }
-    if (s.key === state.active && stick) view.scrollTop = view.scrollHeight;
+    followTerm(s);
+  }
+
+  // Keeps the open chat's terminal at its newest line, unless it was scrolled up.
+  function followTerm(s) {
+    var view = $('term-views');
+    if (!s || s.key !== state.active || !s.termPinned || view.hidden) return;
+    view.scrollTop = view.scrollHeight;
   }
 
   // A problem the tab reported, such as a result that did not go back to
@@ -1836,6 +1841,7 @@
     var foot = el('div', 'run-foot fail', msg.text);
     line.appendChild(foot);
     s.termEl.appendChild(line);
+    followTerm(s);
     toast((msg.key === state.active ? '' : ((tab && tab.title) || ai(tab)) + ': ') + msg.text, msg.level === 'warn');
     // A result that could not go back to the AI needs a look at the page.
     if (/^Auto-send (skipped|stopped)|did not accept/.test(msg.text)) noteTabTrouble(msg.key, msg.text);
@@ -2042,9 +2048,9 @@
   }
 
   function appsCard() {
-    var card = envCard('Running in the background');
+    var card = envCard('Background tasks');
     if (!state.apps.length) {
-      card.appendChild(el('div', 'env-note', 'Nothing is running. When the AI starts an app that keeps running (with llm2shell start), it shows here with a Stop button.'));
+      card.appendChild(el('div', 'env-note', 'None'));
       return card;
     }
     state.apps.forEach(function (app) {
@@ -2070,7 +2076,6 @@
       row.appendChild(stop);
       card.appendChild(row);
     });
-    card.appendChild(el('div', 'env-note', 'The AI gets an app’s output when it stops.'));
     return card;
   }
 
@@ -2091,11 +2096,23 @@
     renderAll();
   }
 
+  var termShown = '';
+  function showTermPlace() {
+    var view = $('term-views');
+    var s = activeSession();
+    var shown = state.drawer && !view.hidden && s ? s.key : '';
+    if (!shown) { termShown = ''; return; }
+    if (s.termPinned) view.scrollTop = view.scrollHeight;
+    else if (termShown !== shown) view.scrollTop = s.termScroll;
+    termShown = shown;
+  }
+
   function renderDrawer() {
     $('app').classList.toggle('drawer-open', state.drawer);
     document.querySelectorAll('.seg-btn').forEach(function (b) { b.classList.toggle('on', b.dataset.panel === state.panel); });
     $('env-view').hidden = state.panel !== 'environment';
     $('term-views').hidden = state.panel !== 'terminal';
+    showTermPlace();
     $('media-views').hidden = state.panel !== 'media';
     $('app').classList.toggle('panel-browser', state.drawer && state.panel === 'browser');
     // The globe opens the Browser panel; its tab shows while it is open (four do not fit a narrow panel).
@@ -2487,8 +2504,7 @@
     connected.forEach(function (ext) {
       var chip = el('div', 'set-browser');
       chip.appendChild(el('span', 'dot-ok'));
-      var isBg = state.bgInfo && ext.mark && ext.mark === state.bgInfo.mark;
-      chip.appendChild(el('span', '', ext.browser === APP_BROWSER ? 'Inside WebLLM' : (isBg ? 'WebLLM browser · ' : '') + (ext.browser || 'Browser')));
+      chip.appendChild(el('span', '', ext.browser === APP_BROWSER ? 'Inside WebLLM' : (ext.browser || 'Browser')));
       list.appendChild(chip);
     });
     browsers.appendChild(list);
@@ -2498,109 +2514,39 @@
     add.onclick = function () { closeSettings(); openOnboarding(); };
     browsers.appendChild(add);
     panel.appendChild(browsers);
-    if (api.openWebllmBrowser) settingsBackground(panel);
+    if (api.appBrowserOpen) settingsInApp(panel);
   }
 
-  function setBgChats(on) {
-    state.bgChats = on;
-    store.set('llm2shell.bgChats', on ? 'on' : '');
+  // DeepSeek chats inside the app: they keep working while hidden.
+  function setAppChats(on) {
+    state.appChats = on;
+    store.set('llm2shell.appChats', on ? 'on' : '');
     renderSettings();
   }
-  function settingsBackground(panel) {
-    if (!state.bgInfo) loadBgInfo().then(function () { if (settingsOpen()) renderSettings(); });
+  function settingsInApp(panel) {
     var box = el('section', 'set-section');
     box.appendChild(el('h3', '', 'Background chats'));
-    box.appendChild(settingRow('Keep chats working in the background',
-      api.appBrowserOpen
-        ? 'New chats open somewhere that keeps running while hidden: inside WebLLM (DeepSeek only for now) or a separate WebLLM browser.'
-        : 'New chats open in a separate WebLLM browser that keeps running while hidden. Each chat gets its own window, moved off the screen.',
-      settingSwitch(state.bgChats, 'Keep chats working in the background', setBgChats)));
-    if (state.bgChats) {
-      var card = el('div', 'set-bg');
-      var list = bgChoices();
-      var choice = bgBrowserChoice();
-      if (state.bgInfo && !list.length) {
-        card.appendChild(el('div', 'set-note', 'No Chromium browser (Chrome, Edge, Brave, Vivaldi or Opera) was found on this computer.'));
-      } else if (list.length) {
-        var pick = el('div', 'set-bg-pick');
-        pick.appendChild(el('span', 'set-bg-label', 'Browser'));
-        var seg = el('div', 'set-seg');
-        seg.setAttribute('role', 'radiogroup');
-        seg.setAttribute('aria-label', 'Browser for background chats');
-        list.forEach(function (b) {
-          var on = choice && choice.id === b.id;
-          var opt = button(b.name, 'set-seg-btn' + (on ? ' on' : ''));
-          opt.setAttribute('role', 'radio');
-          opt.setAttribute('aria-checked', String(Boolean(on)));
-          opt.onclick = function () { state.bgBrowserId = b.id; store.set('llm2shell.bgBrowserId', b.id); renderSettings(); };
-          seg.appendChild(opt);
-        });
-        pick.appendChild(seg);
-        card.appendChild(pick);
-      }
-      if (choice && choice.id === 'app') {
-        settingsInApp(card);
-        box.appendChild(card);
-        panel.appendChild(box);
-        return;
-      }
-      var ext = bgExtension();
-      var status = el('div', 'set-bg-status');
+    box.appendChild(settingRow('Run DeepSeek chats inside WebLLM',
+      'New DeepSeek chats run in the app, where they keep working while hidden. See them in the Browser panel (the globe). Other AIs open in your browser.',
+      settingSwitch(state.appChats, 'Run DeepSeek chats inside WebLLM', setAppChats)));
+    if (state.appChats) {
+      var card = el('div', 'set-app');
+      var ext = appExtension();
+      if (!ext && online()) startAppBrowser();
+      var status = el('div', 'set-app-status');
       status.appendChild(el('span', ext ? 'dot-ok' : 'dot-idle'));
-      status.appendChild(el('span', '', ext ? 'Ready. New chats open here, out of view.' : 'Not set up yet. Once, in the WebLLM browser:'));
+      status.appendChild(el('span', '', ext ? 'Ready. New DeepSeek chats open inside WebLLM.'
+        : !online() ? 'Turn on the bridge first, so the browser inside the app can connect.' : 'Connecting the browser inside the app…'));
       card.appendChild(status);
-      var actions = el('div', 'set-bg-actions');
-      if (ext) {
-        card.appendChild(el('div', 'set-note', 'Chats already open in your other browsers stay where they are. To look at a chat, open it in the browser from the chat.'));
-        var show = button('Show WebLLM browser', 'btn small');
-        show.onclick = function () { openBgBrowser(false).then(function (r) { if (!r.ok) toast(r.message, true); }); };
-        actions.appendChild(show);
-      } else {
-        var name = choice ? choice.name : 'the browser';
-        var steps = el('ol', 'set-bg-steps');
-        ['Open the WebLLM browser.',
-          'Sign in to the AIs you use.',
-          'Add the extension: paste ' + (choice ? choice.extensionsUrl : 'the extensions address') + ' (copied for you) into the address bar, turn on Developer mode, and drag the WebLLM folder onto the page.'
-        ].forEach(function (text) { steps.appendChild(el('li', '', text)); });
-        card.appendChild(steps);
-        var open = button('Open WebLLM browser', 'btn small primary');
-        open.disabled = !choice;
-        open.onclick = function () {
-          if (!online()) toast('Turn on the bridge first, so the extension can connect.', true);
-          openBgBrowser(true).then(function (r) {
-            if (!r.ok) toast(r.message, true);
-            else toast(name + ' opened with the WebLLM profile. Its extensions address is on the clipboard.');
-          });
-        };
-        actions.appendChild(open);
-        var drag = button('Drag extension folder', 'btn small');
-        drag.title = 'Drag this onto the extensions page in the WebLLM browser';
-        drag.draggable = true;
-        drag.ondragstart = function (e) { e.preventDefault(); api.dragExtension(); };
-        drag.onclick = function () { api.showExtension(); };
-        actions.appendChild(drag);
-      }
+      card.appendChild(el('div', 'set-note', 'Sign in to DeepSeek in the Browser panel once.'));
+      var actions = el('div', 'set-app-actions');
+      var show = button('Open the Browser panel', 'btn small');
+      show.onclick = function () { closeSettings(); setDrawer(true, 'browser'); };
+      actions.appendChild(show);
       card.appendChild(actions);
       box.appendChild(card);
     }
     panel.appendChild(box);
-  }
-
-  // "In the app": DeepSeek chats run in views of the app itself.
-  function settingsInApp(card) {
-    var ext = appExtension();
-    if (!ext && online()) startAppBrowser();
-    var status = el('div', 'set-bg-status');
-    status.appendChild(el('span', ext ? 'dot-ok' : 'dot-idle'));
-    status.appendChild(el('span', '', ext ? 'Ready. New DeepSeek chats open inside WebLLM.'
-      : !online() ? 'Turn on the bridge first, so the browser inside the app can connect.' : 'Connecting the browser inside the app…'));
-    card.appendChild(status);
-    card.appendChild(el('div', 'set-note', 'Other AIs still open in your browser. Look at a chat in the Browser panel (the globe next to the side-panel button). Sign in to DeepSeek there once.'));
-    var actions = el('div', 'set-bg-actions');
-    var show = button('Open the Browser panel', 'btn small');
-    show.onclick = function () { closeSettings(); setDrawer(true, 'browser'); };
-    actions.appendChild(show);
-    card.appendChild(actions);
   }
 
   function settingsAppearance(panel) {
@@ -2980,66 +2926,9 @@
     });
   }
 
-  // ------------------------------------------------- background chats
-  // With "Keep chats working in the background" on, a new chat opens in the
-  // WebLLM browser (a separate profile of the user's browser, started with
-  // background throttling off), in a window of its own that the app moves off
-  // the screen before the chat loads.
-  function loadBgInfo() {
-    if (state.bgInfo || !api.webllmBrowserInfo) return Promise.resolve(state.bgInfo);
-    return api.webllmBrowserInfo().then(function (info) { state.bgInfo = info || null; return state.bgInfo; }, function () { return null; });
-  }
-  function bgExtension() {
-    var mark = state.bgInfo && state.bgInfo.mark;
-    if (!mark) return null;
-    return (state.extensions || []).filter(function (e) { return e.mark === mark; })[0] || null;
-  }
-  // The places background chats can open: inside the app, then the browsers found.
-  function bgChoices() {
-    var found = (state.bgInfo && state.bgInfo.browsers) || [];
-    return (api.appBrowserOpen ? [{ id: 'app', name: 'In the app' }] : []).concat(found);
-  }
-  function bgBrowserChoice() {
-    var list = bgChoices();
-    var found = (state.bgInfo && state.bgInfo.browsers) || [];
-    return list.filter(function (b) { return b.id === state.bgBrowserId; })[0] || found[0] || list[0] || null;
-  }
-  function openBgBrowser(copy) {
-    var choice = bgBrowserChoice();
-    if (!choice || choice.id === 'app') return Promise.resolve({ ok: false, message: 'No Chromium browser (Chrome, Edge, Brave, Vivaldi or Opera) was found.' });
-    // A first extension there gets the bridge token by pairing.
-    if (online() && !bgExtension()) api.send({ type: 'pair.start', seconds: 300, reqId: randomId('pair_') });
-    return api.openWebllmBrowser(choice.id, { copy: Boolean(copy) });
-  }
-  // The WebLLM browser's extension, starting the browser if it is not open.
-  function ensureBgBrowser() {
-    return loadBgInfo().then(function () {
-      if (bgExtension()) return bgExtension();
-      return openBgBrowser(false).then(function (reply) {
-        if (!reply || !reply.ok) throw new Error((reply && reply.message) || 'Could not start the WebLLM browser.');
-        return waitFor(function () { return Boolean(bgExtension()); }, 25000);
-      }).then(function (ok) {
-        if (!ok) throw new Error('The WebLLM browser has no WebLLM extension connected yet. Finish setting it up in Settings, under Browsers, or turn off background chats there.');
-        return bgExtension();
-      });
-    });
-  }
   function openChatTab(site) {
-    var choice = state.bgChats && bgBrowserChoice();
-    if (choice && choice.id === 'app' && APP_SITES[site]) return openInAppChat(site);
-    if (!state.bgChats || !api.openWebllmBrowser || (choice && choice.id === 'app')) return openOutsideTab(site);
-    var ext;
-    return ensureBgBrowser().then(function (found) {
-      ext = found;
-      return api.request({ type: 'browser.request', clientId: ext.clientId, action: 'newTab', payload: { site: site, hidden: true } });
-    }).then(function (reply) {
-      if (!reply.ok || !reply.marker) return reply;
-      // Off the screen first; if that fails the window stays minimized, which
-      // still works, so the chat goes ahead either way.
-      return api.hideChatWindow(reply.marker).then(function () {
-        return api.request({ type: 'browser.request', clientId: ext.clientId, action: 'load', payload: { tabId: reply.tabId, site: site } });
-      }).then(function (loaded) { return loaded && loaded.ok ? Object.assign({}, reply, { clientId: ext.clientId }) : loaded; });
-    });
+    if (state.appChats && APP_SITES[site] && api.appBrowserOpen) return openInAppChat(site);
+    return openOutsideTab(site);
   }
   // A new tab in a browser outside the app (never the app's own extension,
   // which cannot open tabs).
@@ -4181,6 +4070,12 @@
       input.value = '';
       runInTerminal(command);
     });
+    $('term-views').addEventListener('scroll', function () {
+      var s = activeSession();
+      if (!s || this.hidden || !this.clientHeight || termShown !== s.key) return;
+      s.termPinned = this.scrollTop + this.clientHeight >= this.scrollHeight - 30;
+      s.termScroll = this.scrollTop;
+    });
     $('term-input').addEventListener('keydown', function (e) {
       var s = activeSession();
       if (!s || !s.termHistory.length) return;
@@ -4261,7 +4156,6 @@
       api.updateState().then(renderUpdate);
     }
     maybeOnboard();
-    loadBgInfo();
     bindAppBrowser();
   }
 

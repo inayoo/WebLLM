@@ -94,15 +94,17 @@
     // virtual list, and items far from view leave the page. Keys do not say
     // whose a message is (a new one is "-2" and its reply "2"; a chat loaded
     // from history counts 1, 2, 3...): yours holds your text, or only a
-    // picture, and never DeepSeek's reply or reasoning.
+    // picture, and never DeepSeek's reply or reasoning. A reply that searches the
+    // web starts with a "Found N web pages" block of site logos before any
+    // text: those pictures are DeepSeek's (site_logo_img), never yours.
     mirror: {
       turn: '[data-virtual-list-item-key]',
-      user: '[data-virtual-list-item-key]:has(.ds-collapsible-text):not(:has(.ds-markdown, .ds-think-content)), ' +
-        '[data-virtual-list-item-key]:has(.ds-message img):not(:has(.ds-markdown, .ds-think-content))',
+      user: '[data-virtual-list-item-key]:has(.ds-collapsible-text):not(:has(.ds-markdown, .ds-think-content, .site_logo_img)), ' +
+        '[data-virtual-list-item-key]:has(.ds-message img:not(.site_logo_img)):not(:has(.ds-markdown, .ds-think-content, .site_logo_img))',
       key: 'data-virtual-list-item-key',
       userText: '.ds-collapsible-text',
       userFiles: '.ds-message [class*="file-name"], .ds-message .ds-file-name',
-      userImages: '.ds-message img',
+      userImages: '.ds-message img:not(.site_logo_img)',
       responseBody: '.ds-assistant-message-main-content',
       responseFallback: '.ds-markdown:not(.ds-think-content .ds-markdown)'
     },

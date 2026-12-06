@@ -29,8 +29,7 @@ function boot(options = {}) {
   const win = dom.window;
   if (options.consent) win.localStorage.setItem('llm2shell.agenticWarning', 'hidden');
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
-  if (options.bgChats) win.localStorage.setItem('llm2shell.bgChats', 'on');
-  if (options.bgBrowserId) win.localStorage.setItem('llm2shell.bgBrowserId', options.bgBrowserId);
+  if (options.appChats) win.localStorage.setItem('llm2shell.appChats', 'on');
   const listeners = { status: [], event: [], update: [], appBrowser: [] };
   const sent = [];
   const requests = [];
@@ -69,12 +68,6 @@ function boot(options = {}) {
     updateState: () => Promise.resolve({ state: 'idle' }),
     installUpdate: () => { requests.push({ type: 'installUpdate' }); return Promise.resolve(true); },
     onUpdate: (fn) => listeners.update.push(fn),
-    webllmBrowserInfo: () => Promise.resolve({ mark: 'webllmmark0123456', browsers: [
-      { id: 'chrome', name: 'Chrome', extensionsUrl: 'chrome://extensions' },
-      { id: 'edge', name: 'Microsoft Edge', extensionsUrl: 'edge://extensions' }
-    ] }),
-    openWebllmBrowser: (id, opts) => { requests.push({ type: 'openWebllmBrowser', id, opts }); return Promise.resolve({ ok: true, id, name: 'Chrome', extensionsUrl: 'chrome://extensions' }); },
-    hideChatWindow: (marker) => { requests.push({ type: 'hideChatWindow', marker }); return Promise.resolve({ ok: true }); },
     pickFolder: (start) => { requests.push({ type: 'pickFolder', start }); return Promise.resolve(options.folder || null); },
     onBridgeExit: () => {}
   };
@@ -1055,7 +1048,9 @@ describe('desktop app renderer', () => {
     expect(app.$('.env-repo').textContent).toBe('me/shop');
     expect(app.$('.env-branch .b-name').textContent).toBe('main');
     // Cards in order: git, the estimate, then the apps.
-    expect(app.$$('.env-title').map((t) => t.textContent)).toEqual(['Git', 'Context · estimate', 'Running in the background']);
+    expect(app.$$('.env-title').map((t) => t.textContent)).toEqual(['Git', 'Context · estimate', 'Background tasks']);
+    // No tasks: just "None", no explanation.
+    expect(app.$$('.env-title').at(-1).nextElementSibling.textContent).toBe('None');
     app.$('.env-branch').click();
     app.$$('.env-branch-item').find((b) => b.textContent === 'dev').click();
     await app.until(() => app.sent.some((m) => m.type === 'git.switch'));
@@ -1086,6 +1081,44 @@ describe('desktop app renderer', () => {
     expect(app.$('#workspace-name').textContent).toBe('game');
     expect(app.$('#btn-workspace').title).toContain('C:\\code\\shop\\game');
     await app.until(() => app.sent.some((m) => m.type === 'git.info' && m.cwd === 'C:\\code\\shop\\game'));
+  });
+
+  it('keeps the terminal at its newest line as output grows, unless scrolled up', () => {
+    const app = boot();
+    online(app);
+    // jsdom lays nothing out: give the terminal a size and a scroll position.
+    const view = app.$('#term-views');
+    let height = 1000;
+    let top = 0;
+    Object.defineProperty(view, 'scrollHeight', { get: () => height });
+    Object.defineProperty(view, 'clientHeight', { get: () => 200 });
+    Object.defineProperty(view, 'scrollTop', { get: () => top, set: (v) => { top = Math.max(0, Math.min(v, height - 200)); } });
+    const run = (id, data) => {
+      app.event({ type: 'term', key: '1:10', source: 'agentic', event: { type: 'run.started', reqId: id, command: 'npm test' } });
+      app.event({ type: 'term', key: '1:10', source: 'agentic', event: { type: 'output', reqId: id, stream: 'stdout', data } });
+    };
+    // Output that came while the Terminal panel was hidden: it opens at the bottom.
+    run('t1', 'one\n');
+    expect(view.hidden).toBe(true);
+    app.$('#btn-terminal').click();
+    expect(view.hidden).toBe(false);
+    expect(top).toBe(800);
+    // More output: it follows.
+    height = 1400;
+    run('t2', 'two\n');
+    expect(top).toBe(1200);
+    // Scrolled up by hand: it stays put.
+    top = 300;
+    view.dispatchEvent(new app.win.Event('scroll'));
+    height = 1600;
+    run('t3', 'three\n');
+    expect(top).toBe(300);
+    // Back at the bottom: it follows again.
+    top = 1400;
+    view.dispatchEvent(new app.win.Event('scroll'));
+    height = 1900;
+    run('t4', 'four\n');
+    expect(top).toBe(1700);
   });
 
   it('warns when a chat is near the context limit, with the bar split by what fills it', () => {
@@ -1628,9 +1661,7 @@ describe('desktop app renderer', () => {
     expect(app.$$('.chat-view')).toHaveLength(1);
   });
 
-  describe('background chats in the WebLLM browser', () => {
-    const MARK = 'webllmmark0123456';
-    const marked = { clientId: 5, browser: 'Chrome', mark: MARK };
+  describe('DeepSeek chats inside the app', () => {
     const openBrowsers = async (app) => {
       app.$('#btn-settings').click();
       app.$$('.set-nav-item').find((b) => b.textContent === 'Browsers').click();
@@ -1641,79 +1672,37 @@ describe('desktop app renderer', () => {
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
     };
 
-    it('is a switch under Browsers that sets up the WebLLM browser, then says it is ready', async () => {
+    it('is a switch under Browsers that starts the browser inside the app, then says it is ready', async () => {
+      const app = boot({ appBrowser: true });
+      online(app, []);
+      await openBrowsers(app);
+      const sw = () => app.$$('.set-row').find((r) => r.textContent.includes('Run DeepSeek chats inside WebLLM')).querySelector('.switch');
+      expect(sw().getAttribute('aria-checked')).toBe('false');
+      expect(app.$('.set-app')).toBeNull();
+      sw().click();
+      await app.flush();
+      expect(app.win.localStorage.getItem('llm2shell.appChats')).toBe('on');
+      expect(app.requests.some((r) => r.type === 'appBrowserStart')).toBe(true);
+      expect(app.$('.set-app-status').textContent).toContain('Connecting the browser inside the app');
+      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      expect(app.$('.set-app-status').textContent).toContain('Ready. New DeepSeek chats open inside WebLLM.');
+      expect(app.$('.set-browsers').textContent).toContain('Inside WebLLM');
+      app.$$('.set-app button').find((b) => b.textContent === 'Open the Browser panel').click();
+      await new Promise((r) => setTimeout(r, 200));
+      expect(app.$('#settings').hidden).toBe(true);
+      expect(app.$('#browser-view').hidden).toBe(false);
+    });
+
+    it('has no such switch when the app cannot open pages itself', async () => {
       const app = boot();
       online(app, []);
       await openBrowsers(app);
-      const sw = () => app.$$('.set-row').find((r) => r.textContent.includes('Keep chats working in the background')).querySelector('.switch');
-      expect(sw().getAttribute('aria-checked')).toBe('false');
-      expect(app.$('.set-bg')).toBeNull();
-
-      sw().click();
-      expect(app.win.localStorage.getItem('llm2shell.bgChats')).toBe('on');
-      expect(app.$('.set-bg-status').textContent).toContain('Not set up yet');
-      expect(app.$$('.set-bg-steps li')).toHaveLength(3);
-      expect(app.$('.set-bg-steps').textContent).toContain('chrome://extensions');
-      // Another browser can be picked; its extensions page is named instead.
-      app.$$('.set-bg .set-seg-btn').find((b) => b.textContent === 'Microsoft Edge').click();
-      expect(app.win.localStorage.getItem('llm2shell.bgBrowserId')).toBe('edge');
-      expect(app.$('.set-bg-steps').textContent).toContain('edge://extensions');
-
-      app.$$('.set-bg button').find((b) => b.textContent === 'Open WebLLM browser').click();
-      await app.flush();
-      expect(app.requests.find((r) => r.type === 'openWebllmBrowser')).toEqual({ type: 'openWebllmBrowser', id: 'edge', opts: { copy: true } });
-      // Pairing is open so the new extension there gets the token.
-      expect(app.sent.find((m) => m.type === 'pair.start')).toMatchObject({ seconds: 300 });
-
-      app.event({ type: 'extensions', extensions: [{ clientId: 2, browser: 'Opera GX' }, marked] });
-      expect(app.$('.set-bg-status').textContent).toContain('Ready');
-      expect(app.$('.set-bg-steps')).toBeNull();
-      expect(app.$$('.set-browser').map((c) => c.textContent)).toEqual(['Opera GX', 'WebLLM browser · Chrome']);
-
-      sw().click();
-      expect(app.win.localStorage.getItem('llm2shell.bgChats')).toBe('');
-      expect(app.$('.set-bg')).toBeNull();
+      expect(app.$$('.set-row').some((r) => r.textContent.includes('Run DeepSeek chats inside WebLLM'))).toBe(false);
     });
 
-    it('opens a new chat hidden in the WebLLM browser: a window moved off the screen, then the chat', async () => {
-      const app = boot({ consent: true, bgChats: true });
-      online(app, []);
-      app.event({ type: 'extensions', extensions: [{ clientId: 2, browser: 'Opera GX' }, marked] });
-      await app.flush();
-      pickSite(app, 'deepseek');
-      app.setAnswer((msg) => {
-        if (msg.action === 'newTab') return { ok: true, tabId: 80, windowId: 9, marker: 'WebLLM-hold-abcdefgh12' };
-        if (msg.action === 'load') return { ok: true, tabId: 80 };
-        return { ok: true };
-      });
-      send(app, 'Hello');
-      await app.until(() => app.requests.some((r) => r.action === 'load'));
-      const order = app.requests.filter((r) => r.type === 'browser.request' || r.type === 'hideChatWindow');
-      expect(order).toEqual([
-        { type: 'browser.request', clientId: 5, action: 'newTab', payload: { site: 'deepseek', hidden: true } },
-        { type: 'hideChatWindow', marker: 'WebLLM-hold-abcdefgh12' },
-        { type: 'browser.request', clientId: 5, action: 'load', payload: { tabId: 80, site: 'deepseek' } }
-      ]);
-      expect(app.requests.some((r) => r.type === 'openWebllmBrowser')).toBe(false);
-    });
-
-    it('starts the WebLLM browser when it is not open, and waits for its extension', async () => {
-      const app = boot({ consent: true, bgChats: true });
-      online(app, []);
-      await app.flush();
-      pickSite(app, 'gemini');
-      app.setAnswer((msg) => (msg.action === 'newTab' ? { ok: true, tabId: 81, marker: 'WebLLM-hold-zzzzzzzz34' } : { ok: true, tabId: 81 }));
-      send(app, 'Hi');
-      await app.until(() => app.requests.some((r) => r.type === 'openWebllmBrowser'));
-      expect(app.requests.find((r) => r.type === 'openWebllmBrowser')).toEqual({ type: 'openWebllmBrowser', id: 'chrome', opts: { copy: false } });
-      expect(app.requests.some((r) => r.type === 'browser.request')).toBe(false);
-      app.event({ type: 'extensions', extensions: [marked] });
-      await app.until(() => app.requests.some((r) => r.action === 'load'));
-      expect(app.requests.find((r) => r.action === 'newTab')).toMatchObject({ clientId: 5, payload: { hidden: true } });
-    });
-
-    it('opens new DeepSeek chats inside the app when "In the app" is picked', async () => {
-      const app = boot({ consent: true, appBrowser: true, bgChats: true, bgBrowserId: 'app' });
+    it('opens new DeepSeek chats inside the app when the switch is on', async () => {
+      const app = boot({ consent: true, appBrowser: true, appChats: true });
       online(app, []);
       app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Opera GX' }, { clientId: 9, browser: 'WebLLM' }] });
       await app.flush();
@@ -1730,7 +1719,7 @@ describe('desktop app renderer', () => {
     });
 
     it('opens other AIs in a browser outside the app, never in the app’s own extension', async () => {
-      const app = boot({ consent: true, appBrowser: true, bgChats: true, bgBrowserId: 'app' });
+      const app = boot({ consent: true, appBrowser: true, appChats: true });
       online(app, []);
       app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }, { clientId: 3, browser: 'Opera GX' }] });
       await app.flush();
@@ -1742,41 +1731,19 @@ describe('desktop app renderer', () => {
       expect(app.requests.some((r) => r.type === 'appBrowserOpen')).toBe(false);
     });
 
-    it('offers "In the app" under Background chats', async () => {
-      const app = boot({ appBrowser: true, bgChats: true });
+    it('opens new chats in the browser as before while the switch is off', async () => {
+      const app = boot({ consent: true, appBrowser: true });
       online(app, []);
-      await openBrowsers(app);
-      const pick = app.$$('.set-bg .set-seg-btn');
-      expect(pick.map((b) => b.textContent)).toEqual(['In the app', 'Chrome', 'Microsoft Edge']);
-      expect(app.$('.set-bg .set-seg-btn.on').textContent).toBe('Chrome'); // the default stays a browser
-      pick[0].click();
+      app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Opera GX' }] });
       await app.flush();
-      expect(app.win.localStorage.getItem('llm2shell.bgBrowserId')).toBe('app');
-      expect(app.requests.some((r) => r.type === 'appBrowserStart')).toBe(true);
-      expect(app.$('.set-bg-status').textContent).toContain('Connecting the browser inside the app');
-      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
-      await app.flush();
-      expect(app.$('.set-bg-status').textContent).toContain('Ready. New DeepSeek chats open inside WebLLM.');
-      expect(app.$('.set-browsers').textContent).toContain('Inside WebLLM');
-      app.$$('.set-bg button').find((b) => b.textContent === 'Open the Browser panel').click();
-      await new Promise((r) => setTimeout(r, 200));
-      expect(app.$('#settings').hidden).toBe(true);
-      expect(app.$('#browser-view').hidden).toBe(false);
-    });
-
-    it('opens new chats as before while the switch is off', async () => {
-      const app = boot({ consent: true });
-      online(app, []);
-      app.event({ type: 'extensions', extensions: [marked] });
-      await app.flush();
-      pickSite(app, 'gemini');
+      pickSite(app, 'deepseek');
       app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 70 } : { ok: true }));
       send(app, 'Hello');
       await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
       const req = app.requests.find((r) => r.type === 'browser.request');
       expect(req.clientId).toBeUndefined();
-      expect(req.payload.hidden).toBeUndefined();
-      expect(app.requests.some((r) => r.type === 'hideChatWindow')).toBe(false);
+      expect(req.payload).toEqual({ site: 'deepseek' });
+      expect(app.requests.some((r) => r.type === 'appBrowserOpen')).toBe(false);
     });
   });
 });

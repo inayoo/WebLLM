@@ -123,6 +123,23 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     expect(messages[3].markdown).not.toMatch(/We need a bash block|rm -rf/);
   });
 
+  it('never counts the site logos of a reply that is still searching as pictures you sent', () => {
+    const page = setup();
+    page.tick();
+    // DeepSeek's reply while it searches: the "Found N web pages" block with
+    // site logos, and no answer text yet.
+    const reply = page.addTurn('What is new in Electron?', '');
+    reply.innerHTML = '<div class="ds-message"><div class="_74c0879"><div class="_287b564">' +
+      '<div class="site_logo_back"><img class="site_logo_img" src="https://cdn.deepseek.com/site-icons/a.png" width="16"></div>' +
+      '<div class="site_logo_back"><img class="site_logo_img" src="https://cdn.deepseek.com/site-icons/b.png" width="16"></div>' +
+      '</div>Found 12 web pages</div></div>';
+    page.tick();
+    const messages = page.updates().at(-1).messages;
+    expect(messages.filter((m) => m.files.includes('image'))).toEqual([]);
+    expect(messages.at(-1).role).toBe('model');
+    expect(messages.at(-2)).toMatchObject({ role: 'user', markdown: 'What is new in Electron?', files: [] });
+  });
+
   it('tells your messages from DeepSeek’s in a chat loaded from history, where keys only count up', () => {
     // Opened later, DeepSeek numbers the same messages 1, 2, 3, 4.
     const history = PAGE.replace('"-2"', '"1"').replace('"2"', '"2"').replace('"-4"', '"3"');

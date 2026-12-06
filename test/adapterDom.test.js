@@ -1050,7 +1050,10 @@ describe('Gemini command automation', () => {
       // The binding project pipeline.
       expect(windows).toContain('These rules are binding.');
       expect(windows).toContain('## 4. Project pipeline (mandatory for any build, fix, or file work)');
-      expect(windows).toContain('`$HOME\\LLM2Shell\\projects\\<project-name>`');
+      expect(windows).toContain('you start in `$HOME\\.WebLLM`');
+      expect(windows).toContain('`$HOME\\.WebLLM\\projects\\<project-name>`');
+      expect(windows).toContain('`$HOME\\.WebLLM\\skills` holds skill folders');
+      expect(windows).toContain('`$HOME\\.WebLLM\\preferences\\preferences.md`');
       expect(windows).toContain('README first');
       expect(windows).toContain('run `git init` in new projects');
       expect(windows).toContain('Never invent output');
@@ -1069,7 +1072,9 @@ describe('Gemini command automation', () => {
       expect(remote).toContain('tagged `bash`');
       expect(remote).toContain('Chain dependent parts with `&&`.');
       expect(remote).toContain('head, tail, grep');
-      expect(remote).toContain('`~/LLM2Shell/projects/<project-name>`');
+      expect(remote).toContain('`~/.WebLLM/projects/<project-name>`');
+      // The skills are on this computer, not on the SSH host.
+      expect(remote).not.toContain('skill folders');
       expect(remote).toContain('These tools act on the computer running my browser, not on the SSH host.');
     });
   });

@@ -569,7 +569,7 @@ describe('desktop app renderer', () => {
     expect(app.$('.gh-repo').textContent).toBe('inayoo / WebLLM');
     expect(app.$$('.gh-stat-value').map((v) => v.textContent)).toEqual(['1.2k', '56', '7', '0.3.0']);
     section('General');
-    expect(app.$('.set-path-value').textContent).toBe('C:\\Users\\me\\LLM2Shell\\projects');
+    expect(app.$('.set-path-value').textContent).toBe('C:\\Users\\me\\.WebLLM');
     // Default folder
     [...app.doc.querySelectorAll('.set-path button')].find((b) => b.textContent === 'Change').click();
     await app.flush();
@@ -702,6 +702,38 @@ describe('desktop app renderer', () => {
       expect(app.requests.some((r) => r.type === 'appBrowserClose' && r.tabId === 21)).toBe(true);
       expect(app.actions('close')).toHaveLength(0);
     });
+  });
+
+  it('groups the chats by browser (the app last), then by AI, with folding headers', async () => {
+    const app = boot({ appBrowser: true });
+    const tab = (key, title, site, browser) => ({ key, tabId: Number(key.split(':')[1]), title, site, browser, connected: true, busy: false, sessions: [] });
+    online(app, [
+      tab('9:21', 'In app chat', 'deepseek', 'WebLLM'),
+      tab('1:10', 'Smart App Control fix', 'deepseek', 'Opera GX'),
+      tab('1:11', 'Trip ideas', 'gemini', 'Opera GX'),
+      tab('1:12', 'Blender MCP setup', 'deepseek', 'Opera GX')
+    ]);
+    app.event({ type: 'extensions', extensions: [{ clientId: 1, browser: 'Opera GX' }, { clientId: 9, browser: 'WebLLM' }] });
+    await app.flush();
+    const shown = () => [...app.$('#tab-list').children].map((n) => n.classList.contains('chat-group') ? '# ' + n.textContent
+      : n.classList.contains('chat-site') ? '## ' + n.querySelector('.chat-group-name').textContent + ' ' + n.querySelector('.chat-site-count').textContent
+        : n.querySelector('.tab-title').textContent);
+    expect(shown()).toEqual([
+      '# Opera GX', '## Gemini 1', 'Trip ideas', '## DeepSeek 2', 'Smart App Control fix', 'Blender MCP setup',
+      '# App', '## DeepSeek 1', 'In app chat'
+    ]);
+    // Ctrl+1… follow the list as shown.
+    app.key('2');
+    expect(app.$('#top-title').textContent).toContain('Smart App Control fix');
+    // Folding an AI, then a browser; remembered.
+    app.$$('.chat-site').find((h) => h.textContent.startsWith('DeepSeek2')).click();
+    expect(shown()).toEqual(['# Opera GX', '## Gemini 1', 'Trip ideas', '## DeepSeek 2', '# App', '## DeepSeek 1', 'In app chat']);
+    app.$$('.chat-group').find((h) => h.textContent === 'App').click();
+    expect(shown()).toEqual(['# Opera GX', '## Gemini 1', 'Trip ideas', '## DeepSeek 2', '# App']);
+    expect(app.$$('.chat-group').find((h) => h.textContent === 'App').getAttribute('aria-expanded')).toBe('false');
+    expect(JSON.parse(app.win.localStorage.getItem('llm2shell.folded'))).toEqual({ 'browser:Opera GX/deepseek': true, app: true });
+    app.$$('.chat-group').find((h) => h.textContent === 'App').click();
+    expect(shown()).toContain('In app chat');
   });
 
   it('slides new messages in, but not a whole chat loading at once', () => {
@@ -1456,7 +1488,7 @@ describe('desktop app renderer', () => {
     online(app, []);
     // In Agentic mode a new chat shows the default folder.
     expect(app.$('#workspace').hidden).toBe(false);
-    expect(app.$('#workspace-name').textContent).toBe('projects');
+    expect(app.$('#workspace-name').textContent).toBe('.WebLLM');
     app.key('o');
     await app.until(() => app.$('#workspace-name').textContent === 'game');
     expect(app.win.localStorage.getItem('llm2shell.workspace')).toBe('C:\\code\\game');
@@ -1477,7 +1509,7 @@ describe('desktop app renderer', () => {
     // Forgetting it affects new chats only.
     app.$('#btn-new').click();
     app.$('#btn-workspace-clear').click();
-    expect(app.$('#workspace-name').textContent).toBe('projects');
+    expect(app.$('#workspace-name').textContent).toBe('.WebLLM');
     expect(app.win.localStorage.getItem('llm2shell.workspace')).toBe('');
   });
 

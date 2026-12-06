@@ -28,9 +28,12 @@ const path = require('path');
 const { scanText, mask } = require('../src/tools/secretScanner');
 
 // npm lockfiles carry third-party package metadata (maintainers' public e-mail
-// addresses in deprecation notices); every other rule still applies to them.
+// addresses in deprecation notices), and the skills shipped from
+// anthropics/skills are third-party docs with sample addresses; every other
+// rule still applies to them.
 function skipRulesFor(paths) {
-  return [...paths].every((p) => /(^|\/)(package-lock\.json|npm-shrinkwrap\.json)$/.test(p)) ? ['email-address'] : [];
+  return [...paths].every((p) => /(^|\/)(package-lock\.json|npm-shrinkwrap\.json)$/.test(p) || /^webllm-home\/skills\//.test(p))
+    ? ['email-address'] : [];
 }
 
 const argv = process.argv.slice(2);

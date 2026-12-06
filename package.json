@@ -64,6 +64,7 @@
       "bridge/server.js",
       "bridge/mcp.example.json",
       "browser/**/*",
+      "webllm-home/**/*",
       "src/**/*"
     ],
     "asar": false,

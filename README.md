@@ -143,8 +143,23 @@ that chat until you switch back to **Chat**: WebLLM saves it per chat, so it
 comes back after the page reloads, when you return to the chat, and when the
 bridge reconnects after the app was closed (it pauses while the bridge is
 away). It keeps working while the AI tab is in the background. Chats without a
-folder of their own work in the default folder, `~\LLM2Shell\projects` unless
-you pick another in Settings.
+folder of their own start in `~\.WebLLM` unless you pick another folder in
+Settings.
+
+**`~\.WebLLM`.** WebLLM's own folder, made on first start. Its top level holds
+only folders:
+
+- `skills`: skills the AI reads before a task that fits one. WebLLM ships
+  `docx`, `xlsx`, `pptx`, `pdf`, `frontend-design`, `webapp-testing`,
+  `mcp-builder` and `skill-creator` from
+  [anthropics/skills](https://github.com/anthropics/skills) (Apache 2.0, each
+  with its license). Add your own: a folder with a `SKILL.md`.
+- `examples`: things to try, and the project layout the AI keeps.
+- `preferences`: `preferences.md`, your standing preferences; the AI reads it
+  at the start of an Agentic chat.
+- `projects`: the AI's work, one folder per project.
+
+Each start adds shipped files that are missing; it never overwrites yours.
 
 Turning Agentic on shows what it does and what the AI can do with it, every
 time, until you tick **Don't show this again**.
@@ -172,7 +187,7 @@ Commands you run yourself are never held. The rules are in
 
 **Sandbox.** On by default. While it is on, a command the AI runs on its own
 may write only inside its chat's folder (the workspace from the folder chip,
-or the default folder, `~\LLM2Shell\projects` unless you change it in
+or the default folder, `~\.WebLLM` unless you change it in
 Settings) and the temp folder. Reading is not limited. A command that writes
 elsewhere, installs packages for the whole computer (`npm -g`, `pip install`
 outside a virtual environment, `winget`, `choco`, `Install-Module`), or
@@ -518,7 +533,7 @@ as soon as it runs.
   The chat gets its own terminal session that starts in that folder, so the
   terminal, Run buttons, and Agentic commands all run there, and other chats
   keep their own folder. The Agentic briefing names the folder and tells Gemini
-  to work inside it instead of `~/LLM2Shell/projects`. In a chat that already
+  to work inside it instead of `~/.WebLLM/projects`. In a chat that already
   has the briefing, your next message (sent or queued) starts with a one-line
   note about the new folder. On the New chat screen the chosen folder is
   remembered for new chats (× forgets it) and is opened before the briefing.

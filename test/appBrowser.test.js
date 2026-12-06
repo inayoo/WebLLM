@@ -58,11 +58,12 @@ function fakeElectron() {
   return { electron, log, main };
 }
 
-function setup() {
+function setup(saved) {
   const fake = fakeElectron();
   const events = [];
-  const browser = createAppBrowser({ electron: fake.electron, extensionDir: 'C:\\app\\browser', getWindow: () => fake.main, emit: (s) => events.push(s) });
-  return { ...fake, events, browser, host: () => fake.log.windows[1] };
+  const store = { list: saved || [], writes: 0, read() { return this.list; }, write(list) { this.list = list; this.writes++; } };
+  const browser = createAppBrowser({ electron: fake.electron, extensionDir: 'C:\\app\\browser', getWindow: () => fake.main, emit: (s) => events.push(s), store });
+  return { ...fake, events, browser, store, host: () => fake.log.windows[1] };
 }
 
 describe('the browser inside the app', () => {
@@ -143,6 +144,43 @@ describe('the browser inside the app', () => {
     expect(t.log.external).toEqual(['https://chat.deepseek.com/']);
     expect(t.browser.navigate(tabId, 'nope')).toMatchObject({ ok: false });
     expect(t.browser.navigate(999, 'back')).toMatchObject({ ok: false });
+  });
+
+  it('keeps the open chats for the next start, and reopens them', async () => {
+    const t = setup();
+    const a = await t.browser.open('deepseek');
+    const b = await t.browser.open('claude');
+    const [wa] = t.host().contentView.children.map((v) => v.webContents);
+    // The chat's own address once the site moves to it.
+    wa.url = 'https://chat.deepseek.com/a/chat/s/abc';
+    wa.fire('did-navigate');
+    expect(t.store.list).toEqual([
+      { site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/abc' },
+      { site: 'claude', url: 'https://claude.ai/new' }
+    ]);
+    // Closing a chat by hand forgets it; closing the app keeps the rest.
+    t.browser.close(b.tabId);
+    expect(t.store.list).toEqual([{ site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/abc' }]);
+    t.browser.closeAll();
+    expect(t.store.list).toEqual([{ site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/abc' }]);
+    expect(a.ok).toBe(true);
+
+    // Next start: the chats come back at their addresses. An address on
+    // another site, or not https, opens the site's new chat instead.
+    const next = setup([
+      { site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/abc' },
+      { site: 'gemini', url: 'https://evil.example/phish' },
+      { site: 'claude', url: 'http://claude.ai/chat/1' },
+      { site: 'bing', url: 'https://bing.com/' },
+      null
+    ]);
+    const opened = await next.browser.restore();
+    expect(opened).toHaveLength(3);
+    expect(next.host().contentView.children.map((v) => v.webContents.url)).toEqual([
+      'https://chat.deepseek.com/a/chat/s/abc', 'https://gemini.google.com/app', 'https://claude.ai/new'
+    ]);
+    // Nothing saved: nothing opens.
+    expect(await setup().browser.restore()).toEqual([]);
   });
 
   it('closes a chat, says so, and closes everything with the main window', async () => {

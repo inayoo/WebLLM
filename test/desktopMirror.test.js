@@ -419,8 +419,8 @@ describe('desktop mirror in the Gemini tab', () => {
     const briefing = page.win.LLM2ShellAutoRunAnyPrompt({ os: 'Linux', shell: 'bash', workspace: '/home/me/shop' });
     expect(briefing).toContain('my workspace is `/home/me/shop`');
     expect(briefing).toContain('Every command starts there');
-    expect(briefing).not.toContain('LLM2Shell/projects');
-    expect(page.win.LLM2ShellAutoRunAnyPrompt({ os: 'Linux', shell: 'bash' })).toContain('~/LLM2Shell/projects/<project-name>');
+    expect(briefing).not.toContain('.WebLLM/projects');
+    expect(page.win.LLM2ShellAutoRunAnyPrompt({ os: 'Linux', shell: 'bash' })).toContain('~/.WebLLM/projects/<project-name>');
 
     // Commands from this tab run in that session.
     await page.request('agentic', { on: true });

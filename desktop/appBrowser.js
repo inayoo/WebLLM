@@ -37,6 +37,17 @@ function parkPosition(displays) {
   return { x: left - PARK_SIZE.width - 6000, y: top + 60 };
 }
 
+// A saved page may reopen only on its own site, over https.
+function sameSite(site, url) {
+  try {
+    const want = new URL(SITE_URLS[site]);
+    const got = new URL(String(url || ''));
+    return got.protocol === 'https:' && got.hostname === want.hostname;
+  } catch (_) {
+    return false;
+  }
+}
+
 function validBounds(b) {
   if (!b || typeof b !== 'object') return null;
   const n = (v) => Math.round(Number(v));
@@ -51,10 +62,36 @@ function validBounds(b) {
  * @param {string} deps.extensionDir  the unpacked WebLLM extension
  * @param {() => object|null} deps.getWindow  the app's main window
  * @param {(state: object) => void} deps.emit  page changes, for the panel
+ * @param {object} [deps.store]  { read(): Array, write(list) } for chats kept across restarts
  */
-function createAppBrowser({ electron, extensionDir, getWindow, emit }) {
+function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   const { session, WebContentsView, BrowserWindow, screen, shell } = electron;
   const views = new Map(); // tabId (webContents id) -> { view, site }
+  let quitting = false; // the app is closing: the saved chats stay as they are
+
+  // The open chats, by site and address, for the next start.
+  function persist() {
+    if (!store || quitting) return;
+    const list = [];
+    for (const { view, site } of views.values()) {
+      const wc = view.webContents;
+      const url = wc.isDestroyed() ? '' : wc.getURL();
+      list.push({ site, url: sameSite(site, url) ? url : SITE_URLS[site] });
+    }
+    try { store.write(list); } catch (_) { /* kept next time */ }
+  }
+  // Reopens the chats that were open when the app last closed.
+  async function restore() {
+    let list = [];
+    try { list = (store && store.read()) || []; } catch (_) { list = []; }
+    const opened = [];
+    for (const item of Array.isArray(list) ? list : []) {
+      if (!item || !SITE_URLS[item.site]) continue;
+      const reply = await open(item.site, item.url);
+      if (reply.ok) opened.push(reply.tabId);
+    }
+    return opened;
+  }
   let ses = null;
   let loading = null;
   let host = null;
@@ -117,15 +154,17 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit }) {
     const wc = entry.view.webContents;
     if (wc.isDestroyed()) return;
     const nav = wc.navigationHistory || wc;
+    persist();
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
       canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
     });
   }
 
-  async function open(site) {
-    const url = SITE_URLS[site];
-    if (!url) return { ok: false, message: 'That AI cannot run inside the app yet.' };
+  // A new chat on the site, or (url) a chat it had open before.
+  async function open(site, at) {
+    if (!SITE_URLS[site]) return { ok: false, message: 'That AI cannot run inside the app yet.' };
+    const url = at && sameSite(site, at) ? at : SITE_URLS[site];
     const started = await start();
     if (!started.ok) return started;
     const view = new WebContentsView({
@@ -144,6 +183,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit }) {
     wc.on('destroyed', () => {
       views.delete(tabId);
       if (shown === tabId) shown = null;
+      persist();
       emit({ tabId, closed: true });
     });
     park(tabId);
@@ -202,14 +242,16 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit }) {
     });
   }
 
-  // When the main window goes, the chats in the app go with it.
+  // When the main window goes, the chats in the app go with it; they come
+  // back at the next start.
   function closeAll() {
+    quitting = true;
     for (const tabId of [...views.keys()]) close(tabId);
     if (host && !host.isDestroyed()) host.destroy();
     host = null;
   }
 
-  return { start, open, show, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
+  return { start, open, restore, show, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
 }
 
-module.exports = { createAppBrowser, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };
+module.exports = { createAppBrowser, sameSite, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

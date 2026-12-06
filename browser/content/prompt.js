@@ -58,12 +58,17 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
   var filters = ps
     ? 'Keep output short with `Select-Object -First`/`-Last`, `Select-String`, or `Measure-Object`. Long output is truncated.'
     : 'Keep output short with filters such as head, tail, grep, or wc. Long output is truncated.';
-  var workspace = ps ? '$HOME\\LLM2Shell\\projects\\<project-name>' : '~/LLM2Shell/projects/<project-name>';
+  // ~/.WebLLM is where chats start; its top level holds only folders.
+  var home = ps ? '$HOME\\.WebLLM' : '~/.WebLLM';
+  var sep = ps ? '\\' : '/';
+  var workspace = home + sep + 'projects' + sep + '<project-name>';
   // A folder I opened in the desktop app replaces the default projects folder.
   var opened = !target.remote && target.workspace ? String(target.workspace) : '';
   var location = opened
     ? '- Location: my workspace is `' + opened + '`. Work inside it: treat it as the project root, and put new files and sub-projects inside it. Never write outside it unless I ask. Never scatter files in my home folder, Desktop, Downloads, or system folders.'
-    : '- Location: put every new project in its own folder under `' + workspace + '` unless I name another place. Use lowercase, hyphenated folder names. Never scatter files in my home folder, Desktop, Downloads, or system folders.';
+    : '- Location: you start in `' + home + '`, WebLLM\'s folder. Keep its top level to folders only. Put every new project in its own folder under `' + workspace + '` unless I name another place. Use lowercase, hyphenated folder names. Never scatter files in my home folder, Desktop, Downloads, or system folders.';
+  // Skills, examples and preferences in ~/.WebLLM (this computer only).
+  var kit = target.remote ? '' : '- Skills: `' + home + sep + 'skills` holds skill folders, each with a SKILL.md on doing one kind of task well (Word, Excel, PowerPoint and PDF files, web front ends, testing web apps, MCP servers, writing skills). When a task fits one, read its SKILL.md first and follow it. `' + home + sep + 'examples` has things to try and a project layout. At the start, read `' + home + sep + 'preferences' + sep + 'preferences.md`: my standing preferences. Follow them.';
   return [
     'LLM2Shell Agentic mode is active. For the rest of this conversation, act as an autonomous agent that works directly on ' +
       (target.remote ? 'a machine I control.' : 'my computer.') + ' These rules are binding. Follow them exactly, in every reply, until I say otherwise.',
@@ -75,6 +80,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
     '- The result comes back to you automatically as my next message, with an attached Markdown file named like `llm2shell-result-1.md`. Read the attached file every time: it starts with "### LLM2Shell result" and gives the status, exit code, the command, its output, and any errors. If attaching fails, the same report arrives as plain text instead.',
     '- Each command runs in a fresh, non-interactive shell and is stopped after about 60 seconds. Variables, aliases, and activated environments do not carry over between commands.',
     (opened ? '- I opened the workspace folder `' + opened + '`. Every command starts there unless you change directory.\n' : '') +
+    (kit ? kit + '\n' : '') +
     '- To change directory for later steps, send `cd <path>` on its own as one step. A `cd` inside a longer command lasts only for that command. Otherwise use absolute paths.',
     '- I may be watching in the LLM2Shell desktop app, which shows your replies, every command and its live output, and the files you show me.',
     '- There is no limit on the number of commands. The mode stays on until I turn it off, switch chats, reload the page, or the bridge disconnects.',

@@ -483,7 +483,7 @@
       return false;
     });
     if (state.active && !state.tabs.has(state.active)) state.active = null;
-    if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(state.order[0]); return; }
+    if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(sidebarOrder()[0]); return; }
     advanceNewChat();
     checkTabs();
     state.sessions.forEach(function (s) { renderWaiting(s); });
@@ -508,12 +508,75 @@
   // The icon a chat card shows: its site, and whether it moves.
   function iconKey(tab) { return siteOf(tab) + (isWorking(tab) && WORKING_ICONS[siteOf(tab)] ? ':working' : ''); }
 
+  // Chats by browser (the app's own, "App", last), then by AI in the
+  // order of the AI menu. Each group keeps the order its chats came in.
+  var folded = (function () {
+    try { return JSON.parse(store.get('llm2shell.folded') || '{}') || {}; } catch (e) { return {}; }
+  })();
+  function chatGroups() {
+    var groups = [];
+    var byId = {};
+    state.order.forEach(function (key) {
+      var tab = state.tabs.get(key);
+      if (!tab) return;
+      var app = tab.browser === APP_BROWSER;
+      var id = app ? 'app' : 'browser:' + (tab.browser || 'Browser');
+      var group = byId[id];
+      if (!group) {
+        group = byId[id] = { id: id, label: app ? 'App' : (tab.browser || 'Browser'), app: app, sites: {} };
+        groups.push(group);
+      }
+      var site = siteOf(tab);
+      (group.sites[site] = group.sites[site] || []).push(key);
+    });
+    groups = groups.filter(function (g) { return !g.app; }).concat(groups.filter(function (g) { return g.app; }));
+    return groups.map(function (g) {
+      return {
+        id: g.id, label: g.label,
+        sites: Object.keys(SITES).filter(function (site) { return g.sites[site]; })
+          .map(function (site) { return { id: g.id + '/' + site, site: site, keys: g.sites[site] }; })
+      };
+    });
+  }
+  // The chats in the order the list shows them (Ctrl+1…9 follow it).
+  function sidebarOrder() {
+    var keys = [];
+    chatGroups().forEach(function (g) { g.sites.forEach(function (s) { keys.push.apply(keys, s.keys); }); });
+    return keys;
+  }
+  function toggleFold(id) {
+    if (folded[id]) delete folded[id]; else folded[id] = true;
+    store.set('llm2shell.folded', JSON.stringify(folded));
+    renderSidebar();
+  }
+  var groupHeads = new Map(); // id -> header element
+  function groupHead(id, kind, label, count) {
+    var head = groupHeads.get(id);
+    if (!head) {
+      head = button('', kind === 'group' ? 'chat-group' : 'chat-site');
+      head.dataset.group = id;
+      head.onclick = function () { toggleFold(id); };
+      if (kind === 'group') head.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>';
+      head.appendChild(el('span', 'chat-group-name'));
+      if (kind === 'site') head.appendChild(el('span', 'chat-site-count'));
+      groupHeads.set(id, head);
+    }
+    head.classList.toggle('folded', Boolean(folded[id]));
+    head.setAttribute('aria-expanded', String(!folded[id]));
+    var name = head.querySelector('.chat-group-name');
+    if (name.textContent !== label) name.textContent = label;
+    var number = head.querySelector('.chat-site-count');
+    if (number && number.textContent !== String(count)) number.textContent = String(count);
+    head.title = (folded[id] ? 'Show ' : 'Hide ') + (kind === 'group' ? 'the chats in ' + label : 'the ' + label + ' chats');
+    return head;
+  }
+
   function renderSidebar() {
     var list = $('tab-list');
     sidebarRows.forEach(function (row, key) {
       if (!state.tabs.has(key)) { row.wrap.remove(); sidebarRows.delete(key); }
     });
-    state.order.forEach(function (key, index) {
+    sidebarOrder().forEach(function (key, index) {
       var tab = state.tabs.get(key);
       var s = state.sessions.get(key);
       var row = sidebarRows.get(key);
@@ -561,8 +624,26 @@
       if (trouble && row.warn.title !== trouble) row.warn.title = trouble + ' Check the browser tab.';
       var closeTip = 'Close this chat’s tab in ' + (tab.browser || 'the browser') + ' (the chat stays in your ' + ai(tab) + ' history)';
       if (row.close.title !== closeTip) { row.close.title = closeTip; row.close.setAttribute('aria-label', 'Close ' + title); }
-      if (list.children[index] !== row.wrap) list.insertBefore(row.wrap, list.children[index] || null);
     });
+    // Headers and the chats of unfolded groups, in order; nothing else.
+    var wanted = [];
+    var live = {};
+    chatGroups().forEach(function (g) {
+      live[g.id] = true;
+      wanted.push(groupHead(g.id, 'group', g.label));
+      if (folded[g.id]) return;
+      g.sites.forEach(function (s) {
+        live[s.id] = true;
+        wanted.push(groupHead(s.id, 'site', SITES[s.site].name, s.keys.length));
+        if (folded[s.id]) return;
+        s.keys.forEach(function (key) { wanted.push(sidebarRows.get(key).wrap); });
+      });
+    });
+    wanted.forEach(function (node, i) {
+      if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
+    });
+    while (list.children.length > wanted.length) list.lastChild.remove();
+    groupHeads.forEach(function (head, id) { if (!live[id]) groupHeads.delete(id); });
     $('btn-new').classList.toggle('on', !state.active);
     $('btn-terminal').classList.toggle('on', state.drawer && state.panel === 'terminal');
     $('btn-media').classList.toggle('on', state.drawer && state.panel === 'media');
@@ -2166,7 +2247,7 @@
   // While the sandbox is on, commands the AI runs on its own may write only
   // inside the chat's folder and the temp folder. The bridge enforces it;
   // the app keeps the user's choice and sends it whenever the bridge connects.
-  var DEFAULT_FOLDER_NAME = '\\LLM2Shell\\projects';
+  var DEFAULT_FOLDER_NAME = '\\.WebLLM';
   function defaultFolder() {
     return state.newWorkspace || (state.home ? state.home + DEFAULT_FOLDER_NAME : '~' + DEFAULT_FOLDER_NAME);
   }
@@ -2199,7 +2280,7 @@
     });
   }
   function defaultFolderLabel() {
-    return state.newWorkspace ? folderName(state.newWorkspace) : 'LLM2Shell\\projects';
+    return state.newWorkspace ? folderName(state.newWorkspace) : '.WebLLM';
   }
 
   function setSandbox(on) {
@@ -4150,7 +4231,7 @@
       }
       if (!e.ctrlKey || e.altKey) return;
       if (/^[1-9]$/.test(e.key)) {
-        var key = state.order[Number(e.key) - 1];
+        var key = sidebarOrder()[Number(e.key) - 1];
         if (key) { e.preventDefault(); selectSession(key); }
       } else if (e.key === '`') {
         e.preventDefault();

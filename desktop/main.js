@@ -22,6 +22,7 @@ const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notificati
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
+const webllmHome = require('./webllmHome');
 
 // Chats inside the app wait in a window off the screen; Windows would report
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
@@ -67,7 +68,12 @@ const appBrowser = createAppBrowser({
   electron: { session, WebContentsView, BrowserWindow, screen, shell },
   extensionDir: path.join(__dirname, '..', 'browser'),
   getWindow: () => win,
-  emit: (state) => toRenderer('appBrowser:state', state)
+  emit: (state) => toRenderer('appBrowser:state', state),
+  // Chats inside the app come back after a restart.
+  store: {
+    read: () => JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'app-chats.json'), 'utf8')),
+    write: (list) => fs.writeFileSync(path.join(app.getPath('userData'), 'app-chats.json'), JSON.stringify(list))
+  }
 });
 const tabIdOf = (value) => (Number.isInteger(value) && value > 0 ? value : null);
 ipcMain.handle('appBrowser:start', () => appBrowser.start());
@@ -455,7 +461,7 @@ function syncExtension() {
   return target;
 }
 
-ipcMain.handle('app:info', () => ({ packaged: PACKAGED, version: app.getVersion(), platform: process.platform, home: os.homedir() }));
+ipcMain.handle('app:info', () => ({ packaged: PACKAGED, version: app.getVersion(), platform: process.platform, home: os.homedir(), webllmHome: webllmHome.homeDir() }));
 
 // The GitHub card in Settings: public numbers for the repository. The page
 // cannot fetch (its Content-Security-Policy allows no connections).
@@ -696,8 +702,11 @@ function startupUpdate() {
 }
 
 function launch(splash) {
+  // ~/.WebLLM: where chats start, with the skills, examples and preferences.
+  try { webllmHome.setupHome({ source: path.join(__dirname, '..', 'webllm-home') }); } catch (_) { /* set up next start */ }
   createWindow();
   startBridge();
+  appBrowser.restore().catch(() => { /* opened again by hand */ });
   setupUpdates();
   // The main window first, then the check window goes: with no window at all
   // for a moment, the app would quit.

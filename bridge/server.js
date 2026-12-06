@@ -178,7 +178,8 @@ function createBridgeServer(options = {}) {
     enabled: options.sandbox !== undefined ? options.sandbox !== false : process.env.AWT_SANDBOX !== '0',
     defaultRoot: ''
   };
-  const builtInRoot = options.sandboxRoot || process.env.AWT_SANDBOX_ROOT || path.join(os.homedir(), 'LLM2Shell', 'projects');
+  // ~/.WebLLM: where chats start (its projects folder holds the AI's work).
+  const builtInRoot = options.sandboxRoot || process.env.AWT_SANDBOX_ROOT || path.join(os.homedir(), '.WebLLM');
   sandboxState.defaultRoot = builtInRoot;
 
   // Chats without a folder of their own share the first session. With

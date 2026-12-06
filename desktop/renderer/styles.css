@@ -68,6 +68,17 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .tab-item:hover { background: var(--surface-2); color: var(--text); }
 .tab-item.active { background: #1f3760; color: #d3e3fd; }
 .tab-title { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Chats grouped by browser, then AI. */
+.chat-group { display: flex; align-items: center; gap: 6px; padding: 10px 8px 4px 6px; font-size: 11.5px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-2); text-align: left; }
+.chat-group svg { width: 14px; height: 14px; color: var(--muted); stroke-width: 2; transition: transform 120ms; }
+.chat-group.folded svg { transform: rotate(-90deg); }
+.chat-group:hover { color: var(--text); }
+.chat-site { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px 28px; font-size: 12.5px; font-weight: 500; color: var(--muted); text-align: left; }
+.chat-site .chat-group-name { flex: 1; }
+.chat-site-count { font-size: 12px; font-weight: 400; color: #6f7274; }
+.chat-site:hover { color: var(--text-2); }
+.chat-site.folded { opacity: 0.75; }
+.tab-row .tab-item { padding-left: 26px; }
 .tab-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .tab-dot.unread { background: var(--blue); }
 .tab-dot.agentic { background: var(--amber); }
@@ -407,12 +418,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .drawer { position: relative; z-index: 2; display: none; flex-direction: column; min-width: 0; min-height: 0; background: #18191a; border-left: 1px solid #2a2b2d; padding-top: 40px;
   box-shadow: -6px 0 18px -6px rgba(0, 0, 0, 0.55); }
 .app.drawer-open .drawer { display: flex; }
-.drawer-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px 8px 14px; }
+.drawer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 10px 8px 14px; }
 .seg { display: flex; background: var(--surface); border-radius: 18px; padding: 3px; }
 .seg-btn { height: 30px; padding: 0 14px; border-radius: 15px; font-size: 13.5px; color: var(--text-2); }
 .seg-btn.on { background: var(--surface-3); color: var(--text); }
 .drawer-head .seg { flex: none; }
-.drawer-tools { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+/* A narrow panel puts its buttons on a line of their own instead of under the tabs. */
+.drawer-tools { flex: 1 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
 .drawer-tools > * { flex: none; }
 /* A long folder name shrinks and ends in "…" instead of running over the tabs. */
 .drawer-tools > select { flex: 0 1 auto; min-width: 48px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }

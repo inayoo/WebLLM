@@ -142,6 +142,11 @@
       icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + CLAUDE_PATH + '"/></svg>',
       host: 'claude.ai'
     },
+    local: {
+      name: 'Qwen4 35B',
+      icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>',
+      host: 'On this PC · private, works offline'
+    },
     deepseek: {
       name: 'DeepSeek',
       icon: '<img src="icons/deepseek.png" alt="" draggable="false">',
@@ -265,6 +270,7 @@
 
   // Ask the tab to do something. Resolves with the reply; never rejects.
   function req(key, action, payload, timeoutMs) {
+    if (isLocalKey(key)) return localReq(key, action, payload || {});
     if (!key) return Promise.resolve({ ok: false, message: 'No chat is selected.' });
     return api.request({ type: 'tab.request', key: key, action: action, payload: payload || {} }, timeoutMs).then(function (reply) {
       // A tab that does not answer at all needs a look in the browser.
@@ -468,7 +474,8 @@
 
   function setTabs(list) {
     var seen = new Set();
-    (list || []).forEach(function (tab) {
+    state.bridgeTabs = (list || []).filter(function (tab) { return !isLocalKey(tab.key); });
+    state.bridgeTabs.concat(localTabs()).forEach(function (tab) {
       seen.add(tab.key);
       state.tabs.set(tab.key, tab);
       if (state.order.indexOf(tab.key) === -1) state.order.push(tab.key);
@@ -748,7 +755,7 @@
     var closing = inAppKey(key) ? api.appBrowserClose(tab.tabId) : req(key, 'close');
     closing.then(function (reply) {
       if (!reply.ok) { toast(reply.message || 'Could not close the tab.', true); return; }
-      toast('Closed “' + name + '”. It is still in your ' + ai(tab) + ' history.');
+      toast(isLocalKey(key) ? 'Deleted “' + name + '”.' : 'Closed “' + name + '”. It is still in your ' + ai(tab) + ' history.');
     });
   }
 
@@ -1147,6 +1154,7 @@
     var tab = state.tabs.get(key);
     var s = state.sessions.get(key);
     if (!tab || !s || !online()) return '';
+    if (isLocalKey(key)) return tab.problem || ''; // no browser tab to check on
     var now = Date.now();
     var name = ai(tab);
     if (tab.problem) return tab.problem;
@@ -2465,6 +2473,7 @@
     { id: 'general', label: 'General' },
     { id: 'replies', label: 'Replies' },
     { id: 'browsers', label: 'Browsers' },
+    { id: 'local', label: 'Local AI' },
     { id: 'appearance', label: 'Appearance' },
     { id: 'about', label: 'About' }
   ];
@@ -2478,7 +2487,7 @@
     var panel = el('div', 'set-panel');
     var nav = el('nav', 'set-nav');
     nav.appendChild(el('h2', '', 'Settings'));
-    SETTINGS_SECTIONS.forEach(function (sec) {
+    SETTINGS_SECTIONS.filter(function (sec) { return sec.id !== 'local' || Boolean(api.localAiCheck); }).forEach(function (sec) {
       var item = button(sec.label, 'set-nav-item' + (state.settingsSection === sec.id ? ' on' : ''));
       item.onclick = function () { state.settingsSection = sec.id; renderSettings(); layer.querySelector('.set-body').scrollTop = 0; };
       nav.appendChild(item);
@@ -2496,6 +2505,7 @@
     if (section === 'general') settingsGeneral(main);
     else if (section === 'replies') settingsReplies(main);
     else if (section === 'browsers') settingsBrowsers(main);
+    else if (section === 'local') settingsLocal(main);
     else if (section === 'appearance') settingsAppearance(main);
     else main.appendChild(githubCard());
     panel.appendChild(main);
@@ -2506,7 +2516,7 @@
   function settingsReplies(panel) {
     var box = el('section', 'set-section');
     box.appendChild(el('p', 'set-lead', 'How command results go back to each AI. A .md file keeps the chat tidy; text saves the file uploads that free plans limit. Screenshots and other pictures still go as images.'));
-    Object.keys(SITES).forEach(function (site) {
+    Object.keys(SITES).filter(function (site) { return site !== 'local'; }).forEach(function (site) {
       var row = el('div', 'set-reply-row');
       var name = el('span', 'set-reply-name');
       name.appendChild(siteIcon(site));
@@ -2826,7 +2836,9 @@
   // ChatGPT's model menu does not work reliably from here, so the app only
   // shows ChatGPT's current model; you change it in ChatGPT itself.
   // Claude's likewise. DeepSeek has no model menu, only its switches.
-  function modelReadOnly(tab, site) { return /^(chatgpt|claude|deepseek)$/.test(site || siteOf(tab)); }
+  function modelReadOnly(tab, site) { return /^(chatgpt|claude|deepseek|local)$/.test(site || siteOf(tab)); }
+  // The AIs the menu offers: the local one once it is installed.
+  function siteOffered(site) { return site !== 'local' || localInstalled(); }
 
   function modelHint(tab) {
     var name = ai(tab || null);
@@ -2891,7 +2903,7 @@
     var room = $('btn-model').getBoundingClientRect().top - 24;
     menu.style.maxHeight = room > 120 ? room + 'px' : '';
     menu.appendChild(el('div', 'menu-group', 'Models'));
-    Object.keys(SITES).forEach(function (site) {
+    Object.keys(SITES).filter(siteOffered).forEach(function (site) {
       var on = state.newSitePicked && site === state.newSite;
       var item = el('button', 'menu-item site-item' + (on ? ' selected' : ''));
       item.type = 'button';
@@ -3039,6 +3051,7 @@
   }
 
   function openChatTab(site) {
+    if (site === 'local') return Promise.resolve(createLocalChat());
     if (state.appSites[site] && api.appBrowserOpen) return openInAppChat(site);
     return openOutsideTab(site);
   }
@@ -3051,6 +3064,446 @@
     if (!outside) return Promise.resolve({ ok: false, message: 'No browser outside WebLLM has the WebLLM extension connected.' });
     return api.request({ type: 'browser.request', clientId: outside.clientId, action: 'newTab', payload: { site: site } }).then(function (reply) {
       return reply && reply.ok ? Object.assign({}, reply, { clientId: outside.clientId }) : reply;
+    });
+  }
+
+  // ------------------------------------------------------------ local AI
+  // Qwen4-35B-A3B on this PC (desktop/localAi.js runs it with llama.cpp).
+  // Its chats live in the app: each is a "tab" keyed local:<id>, saved in
+  // ~/.WebLLM/local-ai/chats, answered by the model through the app, and in
+  // Agentic mode its commands run through the bridge like any chat's.
+  var LOCAL = window.WebLLMLocal;
+  var LOCAL_BROWSER = 'This PC';
+  var LOCAL_CONTEXT_CHARS = 90000; // about 25k tokens of the 32k context
+  var localChats = new Map();      // id -> { id, title, created, agentic, sessionId, sessions, workspace, messages, seq, queued }
+  var localRuns = new Map();       // reqId -> { resolve, stdout, stderr }
+  var localReplies = new Map();    // reply id -> { chat, message }
+  state.localAi = { info: null, loading: null, progress: null, chosen: null, rate: 0, server: 'off', wordsPerSec: 0 };
+
+  function isLocalKey(key) { return /^local:/.test(String(key || '')); }
+  function localInstalled() { return Boolean(state.localAi.info && state.localAi.info.installed); }
+  function localTab(chat) {
+    return { key: 'local:' + chat.id, tabId: chat.id, site: 'local', title: chat.title || 'New chat', browser: LOCAL_BROWSER, connected: true,
+      busy: Boolean(chat.busy), working: Boolean(chat.working), agentic: Boolean(chat.agentic), autoSend: Boolean(chat.agentic), allowAnyCommand: true,
+      sessionId: chat.sessionId || null, sessions: chat.sessions || [], workspace: chat.workspace || '', chatId: 'local-' + chat.id,
+      queued: chat.queued ? { text: chat.queued, files: [] } : null, beat: Date.now(), model: '' };
+  }
+  function localTabs() { var out = []; localChats.forEach(function (c) { out.push(localTab(c)); }); return out; }
+  function saveLocal(chat) {
+    if (!api.localAiSaveChat) return;
+    api.localAiSaveChat({ id: chat.id, title: chat.title, created: chat.created, agentic: chat.agentic, sessionId: chat.sessionId,
+      sessions: chat.sessions, workspace: chat.workspace, seq: chat.seq, messages: chat.messages.filter(function (m) { return m.done !== false; }) });
+  }
+  // The chat as the app's chat view sees it.
+  function localEmit(chat, messages, reset) {
+    applyChatUpdate({ key: 'local:' + chat.id, chatId: 'local-' + chat.id, reset: Boolean(reset), busy: Boolean(chat.busy),
+      messages: (messages || chat.messages).map(function (m) { return { id: m.id, role: m.role, markdown: m.markdown, files: m.files || [], done: m.done !== false }; }) });
+  }
+  function createLocalChat() {
+    var id = Date.now();
+    while (localChats.has(id)) id++;
+    var chat = { id: id, title: '', created: new Date().toISOString(), agentic: false, sessionId: null, sessions: [], workspace: '', messages: [], seq: 0, queued: '' };
+    localChats.set(id, chat);
+    refreshLocal();
+    localEmit(chat, [], true);
+    return { ok: true, tabId: id, clientId: 'local' };
+  }
+
+  function localReq(key, action, payload) {
+    var chat = localChats.get(Number(String(key).slice(6)));
+    if (!chat) return Promise.resolve({ ok: false, message: 'That chat is gone.' });
+    switch (action) {
+      case 'send':
+        return Promise.resolve(localSend(chat, String(payload.text || ''), payload.files || []));
+      case 'queue':
+        if (chat.busy || chat.working) {
+          chat.queued = [chat.queued, String(payload.text || '')].filter(function (t) { return t && t.trim(); }).join('\n\n');
+          refreshLocal();
+          return Promise.resolve({ ok: true });
+        }
+        return Promise.resolve(localSend(chat, String(payload.text || ''), payload.files || []));
+      case 'unqueue':
+        chat.queued = '';
+        refreshLocal();
+        return Promise.resolve({ ok: true });
+      case 'stop': {
+        var stopped = [];
+        if (chat.replyId && api.localAiAbort) { api.localAiAbort(chat.replyId); stopped.push('reply'); }
+        if (chat.working) { chat.stopStep = true; stopped.push('step'); }
+        return Promise.resolve({ ok: true, stopped: stopped });
+      }
+      case 'agentic':
+        chat.agentic = payload.on === true;
+        saveLocal(chat);
+        refreshLocal();
+        return Promise.resolve({ ok: true });
+      case 'prompt': {
+        var build = window.LLM2ShellAutoRunAnyPrompt;
+        var text = typeof build === 'function' ? build({ os: 'Windows', shell: 'powershell', workspace: chat.workspace || '' }) : String(build || '');
+        return Promise.resolve(localSend(chat, text, []));
+      }
+      case 'session':
+        chat.sessionId = payload.sessionId || null;
+        if (payload.session) chat.sessions = [payload.session];
+        chat.workspace = payload.workspace || chat.workspace;
+        saveLocal(chat);
+        refreshLocal();
+        return Promise.resolve({ ok: true });
+      case 'close':
+        if (chat.replyId && api.localAiAbort) api.localAiAbort(chat.replyId);
+        localChats.delete(chat.id);
+        if (api.localAiDeleteChat) api.localAiDeleteChat(chat.id);
+        refreshLocal();
+        return Promise.resolve({ ok: true });
+      case 'run':
+        localStep(chat, String(payload.command || ''), String(payload.lang || 'powershell'), 'run');
+        return Promise.resolve({ ok: true });
+      case 'models':
+        return Promise.resolve({ ok: true, models: [], current: '' });
+      case 'focus': case 'history': case 'prefs': case 'autosend':
+        return Promise.resolve({ ok: true });
+      default:
+        return Promise.resolve({ ok: false, message: 'Not available for ' + SITES.local.name + ' on this PC.' });
+    }
+  }
+
+  // A message of yours (or WebLLM's) to the local model, and its answer.
+  function localSend(chat, text, files) {
+    if (!text.trim()) return { ok: false, message: 'The message is empty.' };
+    if (chat.busy) return { ok: false, message: SITES.local.name + ' is still answering. Wait for it, or press Stop.' };
+    if (files && files.length) toast(SITES.local.name + ' on this PC reads text only for now; the files were not sent.', true);
+    chat.seq++;
+    var mine = { id: 'u' + chat.seq, role: 'user', markdown: text, done: true };
+    chat.messages.push(mine);
+    if (!chat.title && !AGENT_PROMPT.test(text)) chat.title = withoutNotes(text).replace(/\s+/g, ' ').trim().slice(0, 48) || 'New chat';
+    localEmit(chat, [mine]);
+    localAnswer(chat);
+    return { ok: true };
+  }
+
+  function localAnswer(chat) {
+    chat.seq++;
+    var reply = { id: 'm' + chat.seq, role: 'model', markdown: '', done: false };
+    chat.messages.push(reply);
+    chat.busy = true;
+    var replyId = 'lr' + chat.id + '_' + chat.seq;
+    chat.replyId = replyId;
+    localReplies.set(replyId, { chat: chat, message: reply, started: Date.now(), words: 0 });
+    refreshLocal();
+    localEmit(chat, [reply]);
+    var history = chat.messages.filter(function (m) { return m !== reply; }).map(function (m) {
+      return { role: m.role === 'user' ? 'user' : 'assistant', content: m.markdown };
+    });
+    api.localAiChat(replyId, LOCAL.fit(history, LOCAL_CONTEXT_CHARS)).then(function (result) {
+      var r = localReplies.get(replyId);
+      localReplies.delete(replyId);
+      if (r && r.words > 20) state.localAi.wordsPerSec = Math.round(r.words / Math.max(1, (Date.now() - r.started) / 1000));
+      var stopped = result && !result.ok && /stopped|aborted|socket hang up/i.test(result.message || '');
+      if (result && !result.ok && !stopped) {
+        reply.markdown = (reply.markdown ? reply.markdown + '\n\n' : '') + '_' + result.message + '_';
+        toast(result.message, true);
+      }
+      reply.done = true;
+      chat.busy = false;
+      chat.replyId = null;
+      saveLocal(chat);
+      refreshLocal();
+      localEmit(chat, [reply]);
+      if (chat.agentic && !stopped && result && result.ok) localAgenticStep(chat, reply);
+      else localFlushQueue(chat);
+    });
+  }
+
+  // Each streamed piece of an answer.
+  var localPaint = null;
+  function onLocalDelta(d) {
+    var r = localReplies.get(d.id);
+    if (!r) return;
+    if (d.text) { r.message.markdown += d.text; r.words += (d.text.match(/\S+/g) || []).length; }
+    if (localPaint) return;
+    localPaint = setTimeout(function () {
+      localPaint = null;
+      localReplies.forEach(function (x) { localEmit(x.chat, [x.message]); });
+    }, 80);
+  }
+
+  // Agentic mode: the reply's one shell block runs; its result goes back.
+  function localAgenticStep(chat, reply) {
+    var found = LOCAL.shellBlocks(reply.markdown);
+    if (!found.length) { localFlushQueue(chat); return; }
+    if (found.length > 1) { localSendResult(chat, LOCAL.report({ multiple: found.length })); return; }
+    localStep(chat, found[0].code, found[0].lang, 'run.any');
+  }
+  function localStep(chat, command, lang, type) {
+    if (!command.trim()) return;
+    if (!online()) { toast('The bridge is not connected, so the command did not run.', true); return; }
+    chat.working = true;
+    chat.stopStep = false;
+    refreshLocal();
+    var reqId = randomId('lr_');
+    new Promise(function (resolve) {
+      localRuns.set(reqId, { resolve: resolve, stdout: '', stderr: '' });
+      api.send({ type: type, reqId: reqId, command: command, lang: lang, key: 'local:' + chat.id, sessionId: chat.sessionId || undefined, source: 'agentic' });
+      setTimeout(function () { if (localRuns.has(reqId)) { localRuns.delete(reqId); resolve({ command: command, exitCode: -1, stderr: 'No result came back from the bridge.' }); } }, 15 * 60 * 1000);
+    }).then(function (rec) {
+      chat.working = false;
+      refreshLocal();
+      if (chat.stopStep || !localChats.has(chat.id)) { chat.stopStep = false; localFlushQueue(chat); return; }
+      if (type === 'run' && !chat.agentic) { localFlushQueue(chat); return; }
+      localSendResult(chat, LOCAL.report(rec));
+    });
+  }
+  function localSendResult(chat, text) {
+    var queued = chat.queued;
+    chat.queued = '';
+    localSend(chat, queued ? text + '\n\n' + queued : text, []);
+  }
+  function localFlushQueue(chat) {
+    if (!chat.queued || chat.busy || chat.working) return;
+    var text = chat.queued;
+    chat.queued = '';
+    localSend(chat, text, []);
+  }
+  function localRunEvent(msg) {
+    var ev = msg.event || {};
+    var run = ev.reqId && localRuns.get(ev.reqId);
+    if (!run) return;
+    if (ev.type === 'output') { if (ev.stream === 'stderr') run.stderr += ev.data || ''; else run.stdout += ev.data || ''; }
+    if (ev.type === 'result') {
+      localRuns.delete(ev.reqId);
+      run.resolve({ command: ev.command, exitCode: ev.exitCode, stdout: ev.stdout != null ? ev.stdout : run.stdout,
+        stderr: ev.stderr != null ? ev.stderr : run.stderr, timedOut: ev.timedOut, invalid: ev.invalid, sandbox: ev.sandbox });
+    }
+  }
+  function localRunError(msg) {
+    var run = msg.reqId && localRuns.get(msg.reqId);
+    if (!run) return false;
+    localRuns.delete(msg.reqId);
+    run.resolve(msg.held ? { command: msg.command, held: msg.message } : { command: msg.command, exitCode: -1, stderr: msg.message || 'The bridge did not run it.' });
+    return true;
+  }
+
+  // ----- Settings: Local AI
+  function loadLocalInfo(force) {
+    if (!api.localAiCheck) return Promise.resolve(null);
+    if (state.localAi.loading && !force) return state.localAi.loading;
+    state.localAi.loading = api.localAiCheck().then(function (info) {
+      state.localAi.loading = null;
+      state.localAi.info = info;
+      if (info && info.installing) state.localAi.progress = Object.assign({ variant: info.installing.variant }, info.installing.progress);
+      if (!state.localAi.chosen && info) state.localAi.chosen = (info.installed && info.installed.variant) || info.assess.recommended || info.assess.variants[0].id;
+      if (settingsOpen() && state.settingsSection === 'local') renderSettings();
+      renderComposer();
+      return info;
+    }, function () { state.localAi.loading = null; return null; });
+    return state.localAi.loading;
+  }
+  var WARN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/></svg>';
+  function settingsLocal(panel) {
+    var box = el('section', 'set-section');
+    var info = state.localAi.info;
+    if (!info) {
+      loadLocalInfo();
+      box.appendChild(el('p', 'set-lead', 'Checking this PC…'));
+      panel.appendChild(box);
+      return;
+    }
+    var p = state.localAi.progress;
+    var working = p && (p.phase === 'start' || p.phase === 'download' || p.phase === 'unpack');
+    if (working || (p && (p.phase === 'paused' || p.phase === 'error'))) { localProgressCard(box, info, p); panel.appendChild(box); return; }
+    if (info.installed && !state.localAi.changing) { localInstalledCard(box, info); panel.appendChild(box); return; }
+    box.appendChild(el('h3', '', 'Run an AI on this PC'));
+    box.appendChild(el('p', 'set-lead', info.model.full + ' runs here, with no account and no internet once installed. Chats with it work like the others, Agentic mode included. Nothing is installed until you press Install.'));
+    var a = info.assess;
+    if (a.belowMinimum) {
+      var warn = el('div', 'local-warn');
+      warn.innerHTML = WARN_ICON;
+      var wt = el('div', '');
+      wt.appendChild(el('b', '', 'This PC is below the minimum for ' + info.model.full));
+      wt.appendChild(document.createTextNode(a.reasons.join(' ') + ' It would not start, or be too slow to use.'));
+      warn.appendChild(wt);
+      box.appendChild(warn);
+    }
+    var sys = el('div', 'local-card');
+    sys.appendChild(el('div', 'local-card-title', 'This PC'));
+    var specs = el('div', 'local-specs');
+    [['Memory', Math.round(info.sys.ramGB) + ' GB'],
+      ['Graphics', a.gpu ? a.gpu.name.replace(/^NVIDIA |^AMD |^Intel\(R\) /, '') + ' · ' + Math.round(a.gpu.vramGB) + ' GB' : 'None usable'],
+      ['Processor', (info.sys.cpu || '').replace(/ \d+-Core Processor$/i, '').replace(/\(R\)|\(TM\)|CPU @.*$/gi, '').trim() || '–'],
+      ['Free space', Math.round(info.sys.freeGB) + ' GB']].forEach(function (kv) {
+      var c = el('div', '');
+      c.appendChild(el('div', 'local-spec-k', kv[0]));
+      c.appendChild(el('div', 'local-spec-v', kv[1]));
+      specs.appendChild(c);
+    });
+    sys.appendChild(specs);
+    box.appendChild(sys);
+    var sizes = el('div', 'local-card');
+    var rec = a.variants.filter(function (v) { return v.id === a.recommended; })[0];
+    sizes.appendChild(el('div', 'local-card-title', rec ? 'Recommended for this PC: ' + rec.bits + '-bit' : 'Sizes'));
+    var chosen = a.variants.filter(function (v) { return v.id === state.localAi.chosen; })[0] || a.variants[0];
+    a.variants.forEach(function (v) {
+      var item = button('', 'local-size' + (v.id === chosen.id ? ' on' : ''));
+      item.setAttribute('role', 'radio');
+      item.setAttribute('aria-checked', String(v.id === chosen.id));
+      item.appendChild(el('span', 'local-radio'));
+      var text = el('span', 'local-size-text');
+      text.appendChild(el('div', 'local-size-name', v.label));
+      text.appendChild(el('div', 'local-size-detail', v.fit === 'tight' ? 'Needs about ' + v.needGB + ' GB of memory and graphics memory together' : v.detail));
+      item.appendChild(text);
+      item.appendChild(el('span', 'local-size-gb', v.sizeGB.toFixed(1) + ' GB'));
+      var tag = !v.space ? ['space', 'No space'] : v.fit === 'fits' ? ['fits', 'Fits'] : v.fit === 'tight' ? ['tight', 'Tight'] : ['big', 'Too big'];
+      item.appendChild(el('span', 'local-tag ' + tag[0], tag[1]));
+      item.onclick = function () { state.localAi.chosen = v.id; renderSettings(); };
+      sizes.appendChild(item);
+    });
+    box.appendChild(sizes);
+    var acts = el('div', 'local-actions');
+    var risky = chosen.fit !== 'fits' || !chosen.space;
+    var go = button((risky ? 'Install anyway · ' : 'Install ') + chosen.bits + '-bit · ' + chosen.downloadGB.toFixed(1) + ' GB', 'btn small' + (risky ? '' : ' primary'));
+    go.disabled = !chosen.space;
+    go.onclick = function () { localInstall(chosen.id); };
+    acts.appendChild(go);
+    if (state.localAi.changing) {
+      var back = button('Keep the installed size', 'btn small');
+      back.onclick = function () { state.localAi.changing = false; renderSettings(); };
+      acts.appendChild(back);
+    }
+    acts.appendChild(el('span', 'set-note', 'Model ' + chosen.sizeGB.toFixed(1) + ' GB' + (chosen.downloadGB > chosen.sizeGB + 0.05 ? ' + ' + a.buildLabel + ' ' + (chosen.downloadGB - chosen.sizeGB).toFixed(1) + ' GB' : '') +
+      ', into ' + info.root + '. From Hugging Face (' + info.model.license + '); every file is checked against its published checksum.'));
+    box.appendChild(acts);
+    panel.appendChild(box);
+  }
+  function localProgressCard(box, info, p) {
+    var v = info.assess.variants.filter(function (x) { return x.id === p.variant; })[0] || {};
+    box.appendChild(el('h3', '', (p.phase === 'paused' ? 'Paused: ' : p.phase === 'error' ? 'Install stopped: ' : 'Installing ') + info.model.full + (v.bits ? ' · ' + v.bits + '-bit' : '')));
+    var bar = el('div', 'local-bar');
+    var fill = el('span', '');
+    fill.id = 'local-bar';
+    fill.style.width = (p.total ? Math.min(100, p.done / p.total * 100) : 0).toFixed(1) + '%';
+    bar.appendChild(fill);
+    box.appendChild(bar);
+    var line = el('div', 'set-note', localProgressText(p));
+    line.id = 'local-progress';
+    box.appendChild(line);
+    if (p.phase === 'error' && p.message) box.appendChild(el('div', 'set-note', p.message));
+    var acts = el('div', 'local-actions');
+    if (p.phase === 'paused' || p.phase === 'error') {
+      var more = button(p.phase === 'paused' ? 'Continue' : 'Try again', 'btn small primary');
+      more.onclick = function () { localInstall(p.variant); };
+      acts.appendChild(more);
+    } else {
+      var pause = button('Pause', 'btn small');
+      pause.onclick = function () { api.localAiCancel(false); };
+      acts.appendChild(pause);
+    }
+    var cancel = button('Cancel and delete', 'btn small');
+    cancel.onclick = function () {
+      api.localAiCancel(true).then(function () { state.localAi.progress = null; state.localAi.changing = false; loadLocalInfo(true); });
+    };
+    acts.appendChild(cancel);
+    box.appendChild(acts);
+  }
+  function localProgressText(p) {
+    if (p.phase === 'unpack') return 'Unpacking llama.cpp…';
+    if (p.phase === 'start') return 'Starting…';
+    var text = LOCAL.gb(p.done || 0) + ' of ' + LOCAL.gb(p.total || 0);
+    if (p.phase === 'download' && state.localAi.rate) text += ' · ' + Math.round(state.localAi.rate / 1e6) + ' MB/s · ' + LOCAL.eta(p.done, p.total, state.localAi.rate);
+    if (p.file && p.phase === 'download') text += ' · ' + p.file;
+    return text;
+  }
+  function localInstalledCard(box, info) {
+    var v = info.assess.variants.filter(function (x) { return x.id === info.installed.variant; })[0] || {};
+    var row = el('div', 'local-installed');
+    row.appendChild(siteIcon('local'));
+    var text = el('div', '');
+    text.appendChild(el('div', 'local-size-name', info.model.full + ' · ' + v.bits + '-bit'));
+    text.appendChild(el('div', 'set-note', 'Installed · ' + (v.sizeGB || 0).toFixed(1) + ' GB in ' + info.root));
+    row.appendChild(text);
+    box.appendChild(row);
+    var on = state.localAi.server === 'running';
+    var st = el('div', 'local-status');
+    st.appendChild(el('span', on ? 'dot-ok' : 'dot-idle'));
+    st.appendChild(el('span', '', state.localAi.server === 'starting' ? 'Loading the model…'
+      : on ? 'Running' + (state.localAi.wordsPerSec ? ' · about ' + state.localAi.wordsPerSec + ' words a second' : '') : 'Off'));
+    box.appendChild(st);
+    box.appendChild(el('div', 'set-note', 'It starts when you open a chat with it and stops 10 minutes after the last answer, to give the memory back. Pick ' + SITES.local.name + ' under Models for a new chat.'));
+    var acts = el('div', 'local-actions');
+    var power = button(on || state.localAi.server === 'starting' ? 'Stop now' : 'Start now', 'btn small');
+    power.onclick = function () {
+      if (on || state.localAi.server === 'starting') api.localAiStop();
+      else { state.localAi.server = 'starting'; renderSettings(); api.localAiStart().then(function (r) { if (!r.ok) toast(r.message, true); }); }
+    };
+    acts.appendChild(power);
+    var change = button('Change size', 'btn small');
+    change.onclick = function () { state.localAi.changing = true; renderSettings(); };
+    acts.appendChild(change);
+    var remove = button('Remove', 'btn small');
+    remove.onclick = function () {
+      confirmDialog('Remove ' + info.model.full + '?', ['This deletes the model and llama.cpp from ' + info.root + ' (' + (v.sizeGB || 0).toFixed(1) + ' GB). Your local chats stay.'], 'Remove', 'Cancel').then(function (yes) {
+        if (!yes) return;
+        api.localAiRemove().then(function (r) {
+          if (!r.ok) toast(r.message, true);
+          state.localAi.chosen = null;
+          loadLocalInfo(true);
+        });
+      });
+    };
+    acts.appendChild(remove);
+    box.appendChild(acts);
+  }
+  function localInstall(variant) {
+    state.localAi.progress = { variant: variant, phase: 'start', done: 0, total: 0 };
+    state.localAi.rate = 0;
+    state.localAi.changing = false;
+    renderSettings();
+    api.localAiInstall(variant).then(function (r) {
+      if (!r.ok) { state.localAi.progress = null; toast(r.message, true); renderSettings(); }
+    });
+  }
+  var lastProgress = null;
+  function onLocalProgress(p) {
+    if (p.phase === 'download' && lastProgress && lastProgress.phase === 'download' && p.done > lastProgress.done) {
+      var rate = (p.done - lastProgress.done) / Math.max(0.05, (Date.now() - lastProgress.at) / 1000);
+      state.localAi.rate = state.localAi.rate ? state.localAi.rate * 0.8 + rate * 0.2 : rate;
+    }
+    lastProgress = { phase: p.phase, done: p.done, at: Date.now() };
+    if (p.phase === 'done') {
+      state.localAi.progress = null;
+      toast(SITES.local.name + ' is installed. Pick it under Models for a new chat.');
+      loadLocalInfo(true);
+      return;
+    }
+    var phaseChanged = !state.localAi.progress || state.localAi.progress.phase !== p.phase;
+    state.localAi.progress = p;
+    if (!settingsOpen() || state.settingsSection !== 'local') return;
+    var fill = $('local-bar');
+    if (fill && !phaseChanged) {
+      fill.style.width = (p.total ? Math.min(100, p.done / p.total * 100) : 0).toFixed(1) + '%';
+      $('local-progress').textContent = localProgressText(p);
+    } else renderSettings();
+  }
+  function bindLocalAi() {
+    if (!api.localAiCheck || !LOCAL) return;
+    api.onLocalAi(function (kind, data) {
+      if (kind === 'progress') onLocalProgress(data);
+      else if (kind === 'delta') onLocalDelta(data);
+      else if (kind === 'state') {
+        state.localAi.server = data.state;
+        if (settingsOpen() && state.settingsSection === 'local') renderSettings();
+      }
+    });
+    loadLocalInfo();
+    // Local chats from earlier.
+    api.localAiChats().then(function (list) {
+      (list || []).forEach(function (c) {
+        var chat = { id: Number(c.id), title: c.title || '', created: c.created, agentic: Boolean(c.agentic), sessionId: c.sessionId || null,
+          sessions: c.sessions || [], workspace: c.workspace || '', messages: (c.messages || []).map(function (m) { return { id: m.id, role: m.role, markdown: m.markdown, done: true }; }),
+          seq: Number(c.seq) || (c.messages || []).length, queued: '' };
+        localChats.set(chat.id, chat);
+      });
+      refreshLocal();
+      localChats.forEach(function (chat) { localEmit(chat, null, true); });
     });
   }
 
@@ -3313,8 +3766,9 @@
         return reqRetry(key, 'prompt', {}, 30000);
       }).then(function (r) {
         if (!r.ok) throw new Error(r.message || 'Could not send the agent briefing.');
-        stage(p, 'Waiting for ' + ai() + '…');
-        return waitFor(function () { return briefed(key); }, BRIEFING_TIMEOUT);
+        // A model on this PC may first have to load (tens of GB from disk).
+        stage(p, p.site === 'local' && state.localAi.server !== 'running' ? 'Loading ' + ai() + ' on this PC…' : 'Waiting for ' + ai() + '…');
+        return waitFor(function () { return briefed(key); }, p.site === 'local' ? 10 * 60 * 1000 : BRIEFING_TIMEOUT);
       }).then(function (done) {
         if (!done) throw new Error(ai() + ' did not answer the briefing in time. Your message is back in the box.');
       });
@@ -4040,6 +4494,8 @@
     if (status.state !== 'online') state.tabs.forEach(function (t) { t.busy = false; });
     renderAll();
   }
+  // The chat list again after a local chat changed.
+  function refreshLocal() { setTabs(state.bridgeTabs || []); }
 
   function onEvent(msg) {
     var waiter = msg.reqId && bridgeWaiters.get(msg.reqId);
@@ -4047,7 +4503,7 @@
     switch (msg.type) {
       case 'tabs': setTabs(msg.tabs); break;
       case 'chat.update': applyChatUpdate(msg); break;
-      case 'term': applyTerm(msg); break;
+      case 'term': applyTerm(msg); localRunEvent(msg); break;
       case 'apps':
         state.apps = Array.isArray(msg.apps) ? msg.apps : [];
         renderEnvironment();
@@ -4061,7 +4517,10 @@
         reloadExtensionAfterUpdate();
         renderWelcome();
         break;
-      case 'error': if (msg.message) toast(msg.message, true); break;
+      case 'error':
+        if (localRunError(msg)) break;
+        if (msg.message) toast(msg.message, true);
+        break;
       default: break;
     }
   }
@@ -4281,6 +4740,7 @@
     }
     maybeOnboard();
     bindAppBrowser();
+    bindLocalAi();
   }
 
   start();

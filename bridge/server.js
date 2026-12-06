@@ -623,7 +623,7 @@ function createBridgeServer(options = {}) {
           const key = client.role === 'desktop'
             ? (typeof msg.key === 'string' ? msg.key : null)
             : (Number.isInteger(msg.tabId) ? `${client.id}:${msg.tabId}` : null);
-          const source = client.role === 'desktop' ? 'desktop' : msg.type === 'run' ? 'manual' : msg.type === 'run.any' ? 'agentic' : 'auto';
+          const source = client.role === 'desktop' ? (msg.source === 'agentic' && msg.type === 'run.any' ? 'agentic' : 'desktop') : msg.type === 'run' ? 'manual' : msg.type === 'run.any' ? 'agentic' : 'auto';
           // Desktop clients get every event as a `term` event tagged with
           // the tab key, including the runs they started themselves.
           const fromDesktop = client.role === 'desktop';

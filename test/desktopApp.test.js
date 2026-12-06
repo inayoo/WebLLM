@@ -7,6 +7,8 @@ const dir = path.join(__dirname, '..', 'desktop', 'renderer');
 const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
 const markdownSrc = fs.readFileSync(path.join(dir, 'markdown.js'), 'utf8');
 const appSrc = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
+const localSrc = fs.readFileSync(path.join(dir, 'localAi.js'), 'utf8');
+const promptSrc = fs.readFileSync(path.join(__dirname, '..', 'browser', 'content', 'prompt.js'), 'utf8');
 
 const TABS = [
   { key: '1:10', tabId: 10, title: 'Fix login', browser: 'Opera GX', chatId: 'c10', connected: true, busy: false, model: 'Hydrogen',
@@ -31,7 +33,8 @@ function boot(options = {}) {
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
   if (options.appChats) win.localStorage.setItem('llm2shell.appChats', 'on'); // the earlier DeepSeek-only switch
   if (options.appSites) win.localStorage.setItem('llm2shell.appSites', JSON.stringify(options.appSites));
-  const listeners = { status: [], event: [], update: [], appBrowser: [] };
+  const listeners = { status: [], event: [], update: [], appBrowser: [], local: [] };
+  const localAnswers = [];
   const sent = [];
   const requests = [];
   const notices = [];
@@ -85,6 +88,25 @@ function boot(options = {}) {
     });
   }
   win.eval(markdownSrc);
+  win.eval(localSrc);
+  win.eval(promptSrc);
+  // Local AI (Qwen4 on this PC).
+  if (options.localAi) {
+    Object.assign(win.llm2shell, {
+      localAiCheck: () => { requests.push({ type: 'localAiCheck' }); return Promise.resolve(JSON.parse(JSON.stringify(options.localAi()))); },
+      localAiInstall: (variant) => { requests.push({ type: 'localAiInstall', variant }); return Promise.resolve({ ok: true }); },
+      localAiCancel: (remove) => { requests.push({ type: 'localAiCancel', remove }); return Promise.resolve({ ok: true }); },
+      localAiRemove: () => { requests.push({ type: 'localAiRemove' }); return Promise.resolve({ ok: true }); },
+      localAiStart: () => Promise.resolve({ ok: true }),
+      localAiStop: () => Promise.resolve({ ok: true }),
+      localAiChat: (id, messages) => new Promise((resolve) => { requests.push({ type: 'localAiChat', id, messages }); localAnswers.push(resolve); }),
+      localAiAbort: (id) => { requests.push({ type: 'localAiAbort', id }); return Promise.resolve({ ok: true }); },
+      localAiChats: () => Promise.resolve(options.localChats || []),
+      localAiSaveChat: (chat) => { requests.push({ type: 'localAiSaveChat', chat }); return Promise.resolve({ ok: true }); },
+      localAiDeleteChat: (id) => { requests.push({ type: 'localAiDeleteChat', id }); return Promise.resolve({ ok: true }); },
+      onLocalAi: (fn) => listeners.local.push(fn)
+    });
+  }
   win.eval(appSrc);
   const doc = win.document;
   const flush = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
@@ -102,6 +124,8 @@ function boot(options = {}) {
     update: (u) => listeners.update.forEach((fn) => fn(u)),
     event: (e) => listeners.event.forEach((fn) => fn(e)),
     page: (p) => listeners.appBrowser.forEach((fn) => fn(p)),
+    local: (kind, data) => listeners.local.forEach((fn) => fn(kind, data)),
+    localAnswers,
     $: (sel) => doc.querySelector(sel),
     $$: (sel) => [...doc.querySelectorAll(sel)],
     actions: (action) => requests.filter((r) => r.action === action),
@@ -734,6 +758,117 @@ describe('desktop app renderer', () => {
     expect(JSON.parse(app.win.localStorage.getItem('llm2shell.folded'))).toEqual({ 'browser:Opera GX/deepseek': true, app: true });
     app.$$('.chat-group').find((h) => h.textContent === 'App').click();
     expect(shown()).toContain('In app chat');
+  });
+
+  describe('local AI (Qwen4 on this PC)', () => {
+    const variant = (id, bits, sizeGB, fit, extra) => Object.assign({ id, bits, label: bits + '-bit', detail: 'd', sizeGB, needGB: Math.ceil(sizeGB + 8), fit, space: true, downloadGB: sizeGB + 0.6 }, extra);
+    const info = (over) => Object.assign({
+      model: { full: 'Qwen4-35B-A3B', license: 'Apache-2.0' }, root: 'C:\\Users\\me\\.WebLLM\\local-ai',
+      sys: { ramGB: 31.9, cpu: 'AMD Ryzen 5 5500', threads: 12, freeGB: 130, gpus: [] },
+      assess: { gpu: { name: 'NVIDIA GeForce RTX 3060', vramGB: 12 }, vramGB: 12, budgetGB: 43.9, build: 'cuda-13.5', buildLabel: 'llama.cpp for NVIDIA (CUDA 13)',
+        variants: [variant('UD-IQ2_XXS', 2, 23.4, 'fits'), variant('UD-Q3_K_XL', 3, 30.9, 'fits'), variant('UD-Q4_K_XL', 4, 36.2, 'tight'), variant('UD-Q6_K_XL', 6, 52.2, 'big')],
+        recommended: 'UD-Q3_K_XL', belowMinimum: false, reasons: [] },
+      installed: null, installing: null, running: false
+    }, over);
+    const openLocal = async (app) => {
+      app.$('#btn-settings').click();
+      app.$$('.set-nav-item').find((b) => b.textContent === 'Local AI').click();
+      await app.until(() => app.$('.local-card') || app.$('.local-installed'));
+    };
+
+    it('checks this PC, recommends a size, and installs it only when asked', async () => {
+      let state = info();
+      const app = boot({ localAi: () => state });
+      online(app, []);
+      await openLocal(app);
+      expect(app.$$('.local-spec-v').map((v) => v.textContent)).toEqual(['32 GB', 'GeForce RTX 3060 · 12 GB', 'AMD Ryzen 5 5500', '130 GB']);
+      expect(app.$('.local-card-title + .local-specs')).not.toBeNull();
+      expect(app.$$('.local-card-title')[1].textContent).toBe('Recommended for this PC: 3-bit');
+      expect(app.$$('.local-size').map((b) => b.querySelector('.local-tag').textContent)).toEqual(['Fits', 'Fits', 'Tight', 'Too big']);
+      expect(app.$('.local-size.on .local-size-name').textContent).toBe('3-bit');
+      expect(app.requests.some((r) => r.type === 'localAiInstall')).toBe(false); // nothing until asked
+      // Not in the AI menu before it is installed.
+      expect(app.$$('#model-menu .site-item').length).toBe(0);
+      const install = app.$$('.local-actions button')[0];
+      expect(install.textContent).toBe('Install 3-bit · 31.5 GB');
+      install.click();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'localAiInstall')).toEqual({ type: 'localAiInstall', variant: 'UD-Q3_K_XL' });
+      app.local('progress', { variant: 'UD-Q3_K_XL', phase: 'download', done: 0, total: 31.5e9, file: 'part 1' });
+      app.local('progress', { variant: 'UD-Q3_K_XL', phase: 'download', done: 12.8e9, total: 31.5e9, file: 'part 1' });
+      expect(app.$('h3').textContent).toBe('Installing Qwen4-35B-A3B · 3-bit');
+      expect(app.$('#local-bar').style.width).toBe('40.6%');
+      expect(app.$('#local-progress').textContent).toMatch(/^12\.8 GB of 31\.5 GB/);
+      app.$$('.local-actions button').find((b) => b.textContent === 'Pause').click();
+      expect(app.requests.find((r) => r.type === 'localAiCancel')).toEqual({ type: 'localAiCancel', remove: false });
+      // Done: installed, and in the AI menu.
+      state = info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } });
+      app.local('progress', { variant: 'UD-Q3_K_XL', phase: 'done' });
+      await app.until(() => app.$('.local-installed'));
+      expect(app.$('.local-installed').textContent).toContain('Qwen4-35B-A3B · 3-bit');
+      expect(app.$('.local-status').textContent).toBe('Off');
+      app.doc.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Escape' }));
+      await new Promise((r) => setTimeout(r, 200));
+      app.$('#btn-model').click();
+      expect(app.$$('#model-menu .site-item .m-label').map((l) => l.textContent)).toContain('Qwen4 35B');
+    });
+
+    it('warns when this PC is below the minimum', async () => {
+      const weak = info({ sys: { ramGB: 16, cpu: 'Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz', threads: 8, freeGB: 58, gpus: [] } });
+      weak.assess = Object.assign({}, weak.assess, { gpu: null, vramGB: 0, belowMinimum: true, recommended: null,
+        reasons: ['It needs at least 32 GB of memory and graphics memory together; this PC has 16 GB.'],
+        variants: weak.assess.variants.map((v) => Object.assign({}, v, { fit: 'big' })) });
+      const app = boot({ localAi: () => weak });
+      online(app, []);
+      await openLocal(app);
+      expect(app.$('.local-warn').textContent).toContain('This PC is below the minimum for Qwen4-35B-A3B');
+      expect(app.$('.local-warn').textContent).toContain('this PC has 16 GB.');
+      expect(app.$$('.local-spec-v')[1].textContent).toBe('None usable');
+      expect(app.$$('.local-actions button')[0].textContent).toBe('Install anyway · 2-bit · 24.0 GB');
+    });
+
+    it('chats with the model on this PC, and runs its commands through the bridge in Agentic mode', async () => {
+      const app = boot({ consent: true, localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
+      online(app, []);
+      await app.flush();
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      pickSite(app, 'qwen4 35b');
+      app.$('.mode[data-mode=agentic]').click();
+      app.$('#input').value = 'What day is it?';
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+      // Agentic: the briefing goes first.
+      await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
+      const first = app.requests.find((r) => r.type === 'localAiChat');
+      expect(first.messages[0].content).toMatch(/^LLM2Shell Agentic mode is active/);
+      expect(app.$$('#tab-list .chat-group').map((g) => g.textContent)).toEqual(['This PC']);
+      app.local('delta', { id: first.id, text: 'Ready.' });
+      app.localAnswers.shift()({ ok: true, text: 'Ready.' });
+      // Then your message; the answer streams in.
+      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 2);
+      const second = app.requests.filter((r) => r.type === 'localAiChat')[1];
+      expect(second.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+      expect(second.messages[2].content).toMatch(/^What day is it\?/);
+      app.local('delta', { id: second.id, text: 'Checking.\n```powershell\nGet-Date\n```' });
+      app.localAnswers.shift()({ ok: true });
+      // Its command runs through the bridge, as Agentic, for this chat.
+      await app.until(() => app.sent.some((m) => m.type === 'run.any'));
+      const run = app.sent.find((m) => m.type === 'run.any');
+      expect(run).toMatchObject({ command: 'Get-Date', lang: 'powershell', source: 'agentic' });
+      expect(run.key).toMatch(/^local:\d+$/);
+      app.event({ type: 'term', key: run.key, source: 'agentic', event: { type: 'result', reqId: run.reqId, command: 'Get-Date', exitCode: 0, stdout: 'Saturday\n', stderr: '' } });
+      // The result goes back to the model.
+      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 3);
+      const third = app.requests.filter((r) => r.type === 'localAiChat')[2];
+      expect(third.messages.at(-1).content).toMatch(/^### LLM2Shell result\n\n\*\*Status:\*\* success · \*\*Exit code:\*\* 0/);
+      expect(third.messages.at(-1).content).toContain('Saturday');
+      app.localAnswers.shift()({ ok: true });
+      await app.until(() => app.requests.some((r) => r.type === 'localAiSaveChat' && r.chat.messages.length === 6));
+      // Closing deletes it.
+      app.$('.tab-row .tab-close').click();
+      await app.until(() => app.requests.some((r) => r.type === 'localAiDeleteChat'));
+      expect(app.$('#tab-list .tab-row')).toBeNull();
+    });
   });
 
   it('slides new messages in, but not a whole chat loading at once', () => {

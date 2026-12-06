@@ -23,6 +23,7 @@ const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 const webllmHome = require('./webllmHome');
+const localAi = require('./localAi');
 
 // Chats inside the app wait in a window off the screen; Windows would report
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
@@ -83,6 +84,97 @@ ipcMain.handle('appBrowser:nav', (_event, tabId, action) => appBrowser.navigate(
 ipcMain.handle('appBrowser:close', (_event, tabId) => appBrowser.close(tabIdOf(tabId)));
 ipcMain.handle('appBrowser:list', () => appBrowser.list());
 
+// ------------------------------------------------------------ local AI
+// Qwen4 on this PC (desktop/localAi.js). Installed only when the user asks,
+// into ~/.WebLLM/local-ai; started on demand, stopped when idle.
+const localRoot = localAi.homeRoot();
+let localJob = null; // { variant, progress, controller }
+const localServer = localAi.createServer({ root: localRoot, idleMs: 10 * 60 * 1000, onState: (state) => toRenderer('localAi:state', state) });
+const localChats = new Map(); // reply id -> AbortController
+const localChatDir = path.join(localRoot, 'chats');
+const chatFile = (id) => path.join(localChatDir, String(id).replace(/[^A-Za-z0-9_-]/g, '') + '.json');
+ipcMain.handle('localAi:check', async () => {
+  const installed = localAi.readInstalled(localRoot);
+  const sys = await localAi.detectSystem();
+  return {
+    model: localAi.MODEL, root: localRoot, sys, assess: localAi.assess(sys, installed), installed,
+    installing: localJob ? { variant: localJob.variant, progress: localJob.progress } : null,
+    running: localServer.running()
+  };
+});
+ipcMain.handle('localAi:install', async (_event, variantId) => {
+  if (localJob) return { ok: false, message: 'An install is already running.' };
+  const installed = localAi.readInstalled(localRoot);
+  const plan = localAi.assess(await localAi.detectSystem(), installed);
+  if (!plan.variants.some((v) => v.id === variantId)) return { ok: false, message: 'Unknown size.' };
+  localServer.stop();
+  const job = { variant: variantId, progress: { phase: 'start', done: 0, total: 0 }, controller: new AbortController() };
+  localJob = job;
+  let last = 0;
+  localAi.install({
+    root: localRoot, variantId, build: plan.build, signal: job.controller.signal,
+    onProgress: (p) => {
+      job.progress = p;
+      const now = Date.now();
+      if (p.phase !== 'download' || now - last > 300) { last = now; toRenderer('localAi:progress', Object.assign({ variant: variantId }, p)); }
+    }
+  }).then(() => {
+    toRenderer('localAi:progress', { variant: variantId, phase: 'done' });
+  }, (error) => {
+    const stopped = job.controller.signal.aborted;
+    toRenderer('localAi:progress', { variant: variantId, phase: stopped ? 'paused' : 'error', message: stopped ? '' : error.message });
+  }).then(() => { if (localJob === job) localJob = null; });
+  return { ok: true };
+});
+// Pause keeps what was downloaded (Install continues it); cancel deletes it.
+ipcMain.handle('localAi:cancel', (_event, remove) => {
+  if (localJob) localJob.controller.abort();
+  if (remove) {
+    const installed = localAi.readInstalled(localRoot);
+    for (const v of localAi.VARIANTS) {
+      if (installed && installed.variant === v.id) continue;
+      fs.rmSync(path.join(localRoot, 'models', v.id), { recursive: true, force: true });
+    }
+    fs.rmSync(path.join(localRoot, 'downloads'), { recursive: true, force: true });
+  }
+  return { ok: true };
+});
+ipcMain.handle('localAi:remove', () => {
+  if (localJob) return { ok: false, message: 'Wait for the install to stop first.' };
+  localServer.stop();
+  localAi.uninstall(localRoot);
+  return { ok: true };
+});
+ipcMain.handle('localAi:start', () => localServer.start());
+ipcMain.handle('localAi:stop', () => localServer.stop());
+ipcMain.handle('localAi:chat', async (event, id, messages) => {
+  const controller = new AbortController();
+  localChats.set(id, controller);
+  const send = (payload) => { if (!event.sender.isDestroyed()) event.sender.send('localAi:delta', Object.assign({ id }, payload)); };
+  try {
+    return await localServer.chat({ messages: Array.isArray(messages) ? messages : [], signal: controller.signal,
+      onText: (text) => send({ text }), onThinking: (thinking) => send({ thinking }) });
+  } finally {
+    localChats.delete(id);
+  }
+});
+ipcMain.handle('localAi:abort', (_event, id) => { const c = localChats.get(id); if (c) c.abort(); return { ok: Boolean(c) }; });
+// Local chats are kept as files: ~/.WebLLM/local-ai/chats/<id>.json.
+ipcMain.handle('localAi:chats', () => {
+  try {
+    return fs.readdirSync(localChatDir).filter((n) => n.endsWith('.json')).map((n) => {
+      try { return JSON.parse(fs.readFileSync(path.join(localChatDir, n), 'utf8')); } catch (_) { return null; }
+    }).filter(Boolean);
+  } catch (_) { return []; }
+});
+ipcMain.handle('localAi:saveChat', (_event, chat) => {
+  if (!chat || !chat.id) return { ok: false };
+  fs.mkdirSync(localChatDir, { recursive: true });
+  fs.writeFileSync(chatFile(chat.id), JSON.stringify(chat));
+  return { ok: true };
+});
+ipcMain.handle('localAi:deleteChat', (_event, id) => { fs.rmSync(chatFile(id), { force: true }); return { ok: true }; });
+
 function createWindow() {
   // The window opens at the size and place it had when it last closed.
   const stateFile = path.join(app.getPath('userData'), 'window-state.json');
@@ -125,7 +217,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== win.webContents.getURL()) event.preventDefault();
   });
-  win.on('closed', () => { win = null; appBrowser.closeAll(); });
+  win.on('closed', () => { win = null; appBrowser.closeAll(); localServer.stop(); if (localJob) localJob.controller.abort(); });
 }
 
 function startBridge() {

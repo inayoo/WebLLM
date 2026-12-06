@@ -42,5 +42,21 @@ contextBridge.exposeInMainWorld('llm2shell', {
   appBrowserClose: (tabId) => ipcRenderer.invoke('appBrowser:close', tabId),
   appBrowserList: () => ipcRenderer.invoke('appBrowser:list'),
   onAppBrowser: (listener) => ipcRenderer.on('appBrowser:state', (_event, state) => listener(state)),
+  localAiCheck: () => ipcRenderer.invoke('localAi:check'),
+  localAiInstall: (variant) => ipcRenderer.invoke('localAi:install', variant),
+  localAiCancel: (remove) => ipcRenderer.invoke('localAi:cancel', remove === true),
+  localAiRemove: () => ipcRenderer.invoke('localAi:remove'),
+  localAiStart: () => ipcRenderer.invoke('localAi:start'),
+  localAiStop: () => ipcRenderer.invoke('localAi:stop'),
+  localAiChat: (id, messages) => ipcRenderer.invoke('localAi:chat', id, messages),
+  localAiAbort: (id) => ipcRenderer.invoke('localAi:abort', id),
+  localAiChats: () => ipcRenderer.invoke('localAi:chats'),
+  localAiSaveChat: (chat) => ipcRenderer.invoke('localAi:saveChat', chat),
+  localAiDeleteChat: (id) => ipcRenderer.invoke('localAi:deleteChat', id),
+  onLocalAi: (listener) => {
+    ipcRenderer.on('localAi:progress', (_event, p) => listener('progress', p));
+    ipcRenderer.on('localAi:state', (_event, s) => listener('state', s));
+    ipcRenderer.on('localAi:delta', (_event, d) => listener('delta', d));
+  },
   onBridgeExit: (listener) => ipcRenderer.on('bridge:child', (_event, info) => listener(info))
 });

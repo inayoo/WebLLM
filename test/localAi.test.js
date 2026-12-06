@@ -1,0 +1,221 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { createRequire } from 'module';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import http from 'http';
+import crypto from 'crypto';
+
+const require = createRequire(import.meta.url);
+const L = require('../desktop/localAi.js');
+const H = require('../desktop/renderer/localAi.js');
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'webllm-local-'));
+const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+const pc = (ramGB, gpus, freeGB) => ({ ramGB, cpu: 'Test CPU', threads: 12, gpus, freeGB });
+const rtx3060 = { name: 'NVIDIA GeForce RTX 3060', vendor: 'nvidia', vramGB: 12, driver: '621.24' };
+
+describe('local AI: this PC', () => {
+  it('reads graphics cards from nvidia-smi and the registry, without virtual ones', () => {
+    const nvidia = 'NVIDIA GeForce RTX 3060, 12288, 621.24\r\n';
+    const registry = JSON.stringify([
+      { name: 'NVIDIA GeForce RTX 3060', bytes: 12884901888, driver: '32.0.16.2124' },
+      { name: 'Parsec Virtual Display Adapter', bytes: 0 },
+      { name: 'AMD Radeon RX 7800 XT', bytes: 17179869184, driver: '31.0' }
+    ]);
+    expect(L.parseGpus(nvidia, registry)).toEqual([
+      { name: 'NVIDIA GeForce RTX 3060', vendor: 'nvidia', vramGB: 12, driver: '621.24' },
+      { name: 'AMD Radeon RX 7800 XT', vendor: 'amd', vramGB: 16, driver: '31.0' }
+    ]);
+    expect(L.parseGpus('', 'not json')).toEqual([]);
+    expect(L.parseGpus('', JSON.stringify({ name: 'Intel(R) Arc(TM) A770', bytes: 17179869184 }))[0]).toMatchObject({ vendor: 'intel', vramGB: 16 });
+  });
+
+  it('checks memory, graphics and free space through the system tools', async () => {
+    const calls = [];
+    const execFile = (cmd, args, opts, cb) => {
+      calls.push(cmd);
+      cb(null, cmd === 'nvidia-smi' ? 'NVIDIA GeForce RTX 3060, 12288, 621.24\n' : '[]');
+    };
+    const sys = await L.detectSystem({ execFile, home: 'C:\\Users\\me', cpus: () => Array(12).fill({ model: 'AMD Ryzen 5 5500  ' }),
+      totalmem: () => 34253836288, statfs: () => ({ bavail: 30000000, bsize: 4096 }) });
+    expect(sys).toEqual({ ramGB: 31.9, cpu: 'AMD Ryzen 5 5500', threads: 12, gpus: [rtx3060], freeGB: 122.9 });
+    expect(calls.sort()).toEqual(['nvidia-smi', 'powershell.exe']);
+  });
+
+  it('picks the llama.cpp build for the graphics card', () => {
+    expect(L.pickBuild(rtx3060)).toBe('cuda-13.5');
+    expect(L.pickBuild({ vendor: 'nvidia', driver: '552.44' })).toBe('cuda-12.4');
+    expect(L.pickBuild({ vendor: 'nvidia', driver: '472.12' })).toBe('vulkan');
+    expect(L.pickBuild({ vendor: 'amd' })).toBe('vulkan');
+    expect(L.pickBuild(null)).toBe('cpu');
+  });
+
+  it('recommends the biggest size that fits, and marks the others', () => {
+    const a = L.assess(pc(31.9, [rtx3060], 130), null);
+    expect(a.build).toBe('cuda-13.5');
+    expect(a.budgetGB).toBe(43.9);
+    expect(a.variants.map((v) => [v.bits, v.fit, v.space])).toEqual([[2, 'fits', true], [3, 'fits', true], [4, 'tight', true], [6, 'big', true]]);
+    expect(a.recommended).toBe('UD-Q3_K_XL');
+    expect(a.belowMinimum).toBe(false);
+    // The download includes llama.cpp for NVIDIA the first time.
+    expect(a.variants[1].downloadGB).toBe(31.5);
+    // A 64 GB PC with a 24 GB card gets the 6-bit model.
+    expect(L.assess(pc(64, [{ name: 'RTX 4090', vendor: 'nvidia', vramGB: 24, driver: '600.1' }], 400), null).recommended).toBe('UD-Q6_K_XL');
+    // No space: nothing recommended for lack of it.
+    const full = L.assess(pc(64, [], 20), null);
+    expect(full.variants.every((v) => !v.space)).toBe(true);
+    expect(full.recommended).toBeNull();
+    expect(full.belowMinimum).toBe(true);
+    expect(full.reasons.join(' ')).toContain('GB of free space; this PC has 20 GB');
+  });
+
+  it('says when a PC is below the minimum', () => {
+    const weak = L.assess(pc(16, [{ name: 'GTX 1650', vendor: 'nvidia', vramGB: 4, driver: '560.1' }], 58), null);
+    expect(weak.belowMinimum).toBe(true);
+    expect(weak.reasons[0]).toBe('It needs at least 32 GB of memory and graphics memory together; this PC has 16 GB + 4 GB.');
+    expect(weak.recommended).toBeNull();
+    const tiny = L.assess(pc(8, [], 500), null);
+    expect(tiny.reasons[0]).toBe('It needs at least 16 GB of memory; this PC has 8 GB.');
+    // A 32 GB PC with no graphics card: only the smallest is tight.
+    const cpuOnly = L.assess(pc(32, [], 500), null);
+    expect(cpuOnly.build).toBe('cpu');
+    expect(cpuOnly.recommended).toBe('UD-IQ2_XXS');
+  });
+});
+
+describe('local AI: downloads', () => {
+  let server;
+  afterEach(() => new Promise((r) => (server ? server.close(r) : r())));
+  const serve = (handler) => new Promise((resolve) => {
+    server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => resolve('http://127.0.0.1:' + server.address().port));
+  });
+
+  it('follows redirects, checks the checksum, and resumes a part file', async () => {
+    const body = Buffer.from('x'.repeat(5000) + 'y'.repeat(5000));
+    const ranges = [];
+    const base = await serve((req, res) => {
+      if (req.url === '/redirect') { res.writeHead(302, { location: '/file' }); res.end(); return; }
+      const m = /bytes=(\d+)-/.exec(req.headers.range || '');
+      ranges.push(req.headers.range || 'none');
+      if (m) { res.writeHead(206); res.end(body.slice(Number(m[1]))); } else { res.writeHead(200); res.end(body); }
+    });
+    const dir = tmp();
+    const dest = path.join(dir, 'm', 'a.gguf');
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest + '.part', body.slice(0, 4000)); // left from before
+    let bytes = 0;
+    const entry = { url: base + '/redirect', size: body.length, sha256: sha(body) };
+    expect(await L.download(entry, dest, { onBytes: (n) => { bytes += n; } })).toBe('downloaded');
+    expect(fs.readFileSync(dest).equals(body)).toBe(true);
+    expect(fs.existsSync(dest + '.part')).toBe(false);
+    expect(ranges).toEqual(['bytes=4000-']);
+    expect(bytes).toBe(body.length);
+    // Already there: kept.
+    expect(await L.download(entry, dest, {})).toBe('kept');
+  });
+
+  it('deletes a file that does not match its published checksum', async () => {
+    const base = await serve((req, res) => { res.writeHead(200); res.end('tampered!!'); });
+    const dest = path.join(tmp(), 'b.gguf');
+    await expect(L.download({ url: base + '/f', size: 10, sha256: sha(Buffer.from('original!!')) }, dest, {})).rejects.toThrow('did not match its published checksum');
+    expect(fs.existsSync(dest)).toBe(false);
+    expect(fs.existsSync(dest + '.part')).toBe(false);
+  });
+
+  it('says when the server refuses', async () => {
+    const base = await serve((req, res) => { res.writeHead(404); res.end(); });
+    await expect(L.download({ url: base + '/f', size: 3, sha256: 'x' }, path.join(tmp(), 'c'), {})).rejects.toThrow('HTTP 404');
+  });
+});
+
+describe('local AI: install', () => {
+  // Downloads made by a stand-in that writes the right number of bytes.
+  const fakeDownload = (log) => async (entry, dest, opts) => {
+    log.push(path.basename(dest));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, 'x');
+    opts.onBytes(entry.size);
+    return 'downloaded';
+  };
+  const fakeExtract = (cmd, args, opts, cb) => { fs.writeFileSync(path.join(args[3], 'llama-server.exe'), 'exe'); cb(null); };
+
+  it('puts llama.cpp and the model in its folder, and records it', async () => {
+    const root = tmp();
+    const log = [];
+    const progress = [];
+    const rec = await L.install({ root, variantId: 'UD-Q3_K_XL', build: 'cuda-13.5', downloadFile: fakeDownload(log), execFile: fakeExtract, onProgress: (p) => progress.push(p.phase) });
+    expect(log).toEqual(['llama-b13034-bin-win-cuda-13.5-x64.zip', 'cudart-llama-bin-win-cuda-13.5-x64.zip',
+      'Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf', 'Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf']);
+    expect(fs.existsSync(path.join(L.runtimeDir(root, 'cuda-13.5'), 'llama-server.exe'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'downloads', 'llama-b13034-bin-win-cuda-13.5-x64.zip'))).toBe(false); // zips are removed
+    expect(rec).toMatchObject({ model: 'Qwen4-35B-A3B', variant: 'UD-Q3_K_XL', build: 'cuda-13.5', runtime: 'b13034' });
+    expect(L.readInstalled(root)).toMatchObject({ variant: 'UD-Q3_K_XL' });
+    expect(progress).toContain('unpack');
+    expect(progress.at(-1)).toBe('done');
+
+    // Another size: llama.cpp is kept, the shared second part is linked, the old size goes.
+    const log2 = [];
+    await L.install({ root, variantId: 'UD-Q4_K_XL', build: 'cuda-13.5', downloadFile: fakeDownload(log2), execFile: fakeExtract });
+    expect(log2).toEqual(['Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf']);
+    expect(fs.existsSync(path.join(root, 'models', 'UD-Q4_K_XL', 'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'models', 'UD-Q3_K_XL'))).toBe(false);
+
+    L.uninstall(root);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('refuses unknown sizes and builds', async () => {
+    await expect(L.install({ root: tmp(), variantId: 'huge', build: 'cpu' })).rejects.toThrow('Unknown size');
+    await expect(L.install({ root: tmp(), variantId: 'UD-Q3_K_XL', build: 'tpu' })).rejects.toThrow('Unknown llama.cpp build');
+  });
+});
+
+describe('local AI: the model server', () => {
+  it('starts llama.cpp on this PC only, with a key, fitting the model to memory', () => {
+    const args = L.serverArgs({ model: 'C:\\m.gguf', port: 5123, key: 'k', threads: 12 });
+    expect(args).toEqual(['-m', 'C:\\m.gguf', '--host', '127.0.0.1', '--port', '5123', '--api-key', 'k', '-c', '32768', '--fit', 'on', '--fit-ctx', '8192', '--jinja', '--no-webui', '-t', '6']);
+  });
+
+  it('reads the streamed answer', () => {
+    const events = [];
+    const feed = L.sseParser((e) => events.push(e));
+    feed('data: {"choices":[{"delta":{"content":"Hel"}}]}\n\ndata: {"choices":[{"delta":{"rea');
+    feed('soning_content":"hmm"}}]}\n\ndata: [DONE]\n');
+    expect(events).toEqual([{ choices: [{ delta: { content: 'Hel' } }] }, { choices: [{ delta: { reasoning_content: 'hmm' } }] }, null]);
+  });
+
+  it('says when nothing is installed', async () => {
+    const srv = L.createServer({ root: tmp() });
+    expect(await srv.start()).toMatchObject({ ok: false, message: expect.stringContaining('not installed') });
+    expect(srv.running()).toBe(false);
+  });
+
+  it('keeps its files in ~/.WebLLM/local-ai', () => {
+    expect(L.homeRoot('C:\\Users\\me')).toBe(path.join('C:\\Users\\me', '.WebLLM', 'local-ai'));
+  });
+});
+
+describe('local AI: chat helpers', () => {
+  it('finds the shell blocks of a reply', () => {
+    expect(H.shellBlocks('Plan.\n```powershell\nGet-Date\n```\n```text\nx\n```')).toEqual([{ lang: 'powershell', code: 'Get-Date' }]);
+    expect(H.shellBlocks('none')).toEqual([]);
+  });
+
+  it('writes the same result report as the extension', () => {
+    const r = H.report({ command: 'Get-Date', exitCode: 0, stdout: 'Saturday\n', stderr: '' });
+    expect(r).toBe('### LLM2Shell result\n\n**Status:** success · **Exit code:** 0\n\n**Command**\n```\nGet-Date\n```\n\n**Output**\n```text\nSaturday\n```');
+    expect(H.report({ multiple: 2 })).toContain('**Status:** not executed (more than one shell block)');
+    expect(H.report({ held: 'WebLLM held a command for you.' })).toContain('held by the safety net');
+    expect(H.report({ command: 'x', exitCode: 1, stdout: '', stderr: 'boom', sandbox: true })).toContain('**Status:** not allowed (sandbox)');
+  });
+
+  it('keeps the briefing and the newest messages that fit', () => {
+    const msgs = [{ content: 'brief' }, { content: 'a'.repeat(50) }, { content: 'b'.repeat(50) }, { content: 'c'.repeat(50) }];
+    expect(H.fit(msgs, 120).map((m) => m.content[0])).toEqual(['b', 'b', 'c']);
+    expect(H.eta(0, 1000e6, 10e6)).toBe('under 2 min left');
+    expect(H.eta(0, 30e9, 50e6)).toBe('about 10 min left');
+    expect(H.gb(30880000000)).toBe('30.9 GB');
+  });
+});

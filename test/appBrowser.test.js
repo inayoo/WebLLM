@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
-const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION } = require('../desktop/appBrowser.js');
+const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION, SITE_URLS } = require('../desktop/appBrowser.js');
 
 // A small stand-in for the parts of Electron the module uses.
 function fakeElectron() {
@@ -90,7 +90,8 @@ describe('the browser inside the app', () => {
 
   it('opens only the sites that can run in the app, out of sight', async () => {
     const t = setup();
-    expect(await t.browser.open('gemini')).toMatchObject({ ok: false });
+    expect(await t.browser.open('bing')).toMatchObject({ ok: false });
+    expect(Object.keys(SITE_URLS)).toEqual(['gemini', 'chatgpt', 'claude', 'deepseek']);
     const reply = await t.browser.open('deepseek');
     expect(reply.ok).toBe(true);
     const host = t.host();

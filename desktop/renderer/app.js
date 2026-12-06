@@ -79,7 +79,7 @@
     sending: false,
     sandbox: store.get('llm2shell.sandbox') !== 'off', // the AI may write only in its folder and temp
     bubble: store.get('llm2shell.bubble') || '',      // your chat bubble colour ('' = default)
-    appChats: store.get('llm2shell.appChats') === 'on', // new DeepSeek chats run inside the app
+    appSites: loadAppSites(), // site -> true: its new chats run in the browser inside the app
     appViews: new Map(), // tabId -> page state of chats running inside the app
     looseView: null,     // a page opened in the Browser panel that is not the selected chat
     home: ''
@@ -2517,36 +2517,67 @@
     if (api.appBrowserOpen) settingsInApp(panel);
   }
 
-  // DeepSeek chats inside the app: they keep working while hidden.
-  function setAppChats(on) {
-    state.appChats = on;
-    store.set('llm2shell.appChats', on ? 'on' : '');
+  // Where chats run: the browser inside the app (keeps working while hidden)
+  // or the user's web browser, for every AI at once or each on its own.
+  function setAppSites(next) {
+    state.appSites = next;
+    store.set('llm2shell.appSites', JSON.stringify(next));
     renderSettings();
   }
+  function setAppSite(site, on) {
+    var next = Object.assign({}, state.appSites);
+    next[site] = on;
+    setAppSites(next);
+  }
+  function setAllAppSites(on) {
+    var next = {};
+    APP_SITE_IDS.forEach(function (site) { next[site] = on; });
+    setAppSites(next);
+  }
+  function appSitesOn() { return APP_SITE_IDS.filter(function (site) { return state.appSites[site]; }); }
   function settingsInApp(panel) {
     var box = el('section', 'set-section');
-    box.appendChild(el('h3', '', 'Background chats'));
-    box.appendChild(settingRow('Run DeepSeek chats inside WebLLM',
-      'New DeepSeek chats run in the app, where they keep working while hidden. See them in the Browser panel (the globe). Other AIs open in your browser.',
-      settingSwitch(state.appChats, 'Run DeepSeek chats inside WebLLM', setAppChats)));
-    if (state.appChats) {
-      var card = el('div', 'set-app');
+    box.appendChild(el('h3', '', 'Where chats run'));
+    var on = appSitesOn();
+    var all = on.length === APP_SITE_IDS.length;
+    box.appendChild(settingRow('Every AI inside WebLLM',
+      'Chats run in the browser inside WebLLM and keep working while it is hidden. Off: they open in your web browser.',
+      settingSwitch(all, 'Every AI inside WebLLM', setAllAppSites)));
+    var card = el('div', 'set-app');
+    var list = el('div', 'set-ai-list');
+    APP_SITE_IDS.forEach(function (site) {
+      var row = el('div', 'set-ai-row');
+      row.appendChild(siteIcon(site, false));
+      var text = el('div', 'set-ai-text');
+      text.appendChild(el('div', 'set-ai-name', SITES[site].name));
+      if (APP_SITE_NOTES[site]) text.appendChild(el('div', 'set-ai-note', APP_SITE_NOTES[site]));
+      row.appendChild(text);
+      row.appendChild(settingSwitch(Boolean(state.appSites[site]), SITES[site].name + ' inside WebLLM', function (value) { setAppSite(site, value); }));
+      list.appendChild(row);
+    });
+    card.appendChild(list);
+    if (on.length) {
       var ext = appExtension();
       if (!ext && online()) startAppBrowser();
+      var names = on.map(function (site) { return SITES[site].name; });
       var status = el('div', 'set-app-status');
       status.appendChild(el('span', ext ? 'dot-ok' : 'dot-idle'));
-      status.appendChild(el('span', '', ext ? 'Ready. New DeepSeek chats open inside WebLLM.'
-        : !online() ? 'Turn on the bridge first, so the browser inside the app can connect.' : 'Connecting the browser inside the app…'));
+      status.appendChild(el('span', '', !ext
+        ? (!online() ? 'Turn on the bridge first, so the browser inside the app can connect.' : 'Connecting the browser inside the app…')
+        : all ? 'Ready. Every AI runs inside WebLLM.'
+          : 'Ready. ' + listNames(names) + (names.length === 1 ? ' runs' : ' run') + ' inside WebLLM.'));
       card.appendChild(status);
-      card.appendChild(el('div', 'set-note', 'Sign in to DeepSeek in the Browser panel once.'));
-      var actions = el('div', 'set-app-actions');
-      var show = button('Open the Browser panel', 'btn small');
-      show.onclick = function () { closeSettings(); setDrawer(true, 'browser'); };
-      actions.appendChild(show);
-      card.appendChild(actions);
-      box.appendChild(card);
     }
+    var actions = el('div', 'set-app-actions');
+    var show = button('Open the Browser panel', 'btn small');
+    show.onclick = function () { closeSettings(); setDrawer(true, 'browser'); };
+    actions.appendChild(show);
+    card.appendChild(actions);
+    box.appendChild(card);
     panel.appendChild(box);
+  }
+  function listNames(names) {
+    return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
   }
 
   function settingsAppearance(panel) {
@@ -2927,7 +2958,7 @@
   }
 
   function openChatTab(site) {
-    if (state.appChats && APP_SITES[site] && api.appBrowserOpen) return openInAppChat(site);
+    if (state.appSites[site] && api.appBrowserOpen) return openInAppChat(site);
     return openOutsideTab(site);
   }
   // A new tab in a browser outside the app (never the app's own extension,
@@ -2947,7 +2978,18 @@
   // WebLLM extension loaded into it. The Browser panel shows the selected
   // chat's page; the others keep running out of sight.
   var APP_BROWSER = 'WebLLM'; // what the app's own extension calls its browser
-  var APP_SITES = { deepseek: true };
+  var APP_SITE_IDS = ['gemini', 'chatgpt', 'claude', 'deepseek'];
+  // Said under an AI's switch in Settings.
+  var APP_SITE_NOTES = { gemini: 'Google may refuse to sign in inside an app' };
+  // Off for every AI unless chosen. The earlier DeepSeek-only switch carries over.
+  function loadAppSites() {
+    var saved = {};
+    try { saved = JSON.parse(store.get('llm2shell.appSites') || '{}') || {}; } catch (e) { saved = {}; }
+    if (saved.deepseek == null && store.get('llm2shell.appChats') === 'on') saved.deepseek = true;
+    var out = {};
+    ['gemini', 'chatgpt', 'claude', 'deepseek'].forEach(function (site) { out[site] = saved[site] === true; });
+    return out;
+  }
   function appExtension() {
     return (state.extensions || []).filter(function (e) { return e.browser === APP_BROWSER; })[0] || null;
   }
@@ -3002,7 +3044,7 @@
       return ensureAppBrowser().then(function (ext) { return { ok: true, tabId: opened.tabId, clientId: ext.clientId }; });
     });
   }
-  // "Open DeepSeek here": a page in the panel, to sign in or start a chat.
+  // "Open <AI> here": a page in the panel, to sign in or start a chat.
   function openInAppPage(site) {
     startAppBrowser().then(function (r) {
       if (!r.ok) throw new Error(r.message);
@@ -3056,15 +3098,16 @@
     var box = $('browser-empty');
     var tab = activeTab();
     var elsewhere = tab && !inAppKey(state.active);
-    var sig = [elsewhere ? tab.key : '', tab && tab.browser, online()].join('|');
+    var site = tab ? siteOf(tab) : state.newSite;
+    var sig = [elsewhere ? tab.key : '', tab && tab.browser, online(), site].join('|');
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     box.innerHTML = GLOBE_ICON;
     box.appendChild(el('div', 'browser-empty-title', elsewhere ? 'This chat is open in ' + (tab.browser || 'your browser') : 'Nothing is open here yet'));
-    box.appendChild(el('div', 'browser-empty-note', 'Chats that run inside WebLLM show their page here. Sign in to DeepSeek here once, then new DeepSeek chats can open inside the app.'));
+    box.appendChild(el('div', 'browser-empty-note', 'Chats that run inside WebLLM show their page here. Sign in to each AI here once; Settings, under Browsers, chooses which AIs open here.'));
     var actions = el('div', 'browser-empty-actions');
-    var open = button('Open DeepSeek here', 'btn small primary');
-    open.onclick = function () { openInAppPage('deepseek'); };
+    var open = button('Open ' + SITES[site].name + ' here', 'btn small primary');
+    open.onclick = function () { openInAppPage(site); };
     actions.appendChild(open);
     if (elsewhere) {
       var show = button('Show the chat in ' + (tab.browser || 'the browser'), 'btn small');

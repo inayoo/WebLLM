@@ -166,11 +166,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .typing i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes dot { 30% { transform: translateY(-4px); background: var(--text-2); } }
 
-.sys { align-self: center; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.sys { align-self: center; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.sys > * + *::before { content: '·'; margin-right: 6px; color: #5f6368; text-decoration: none; display: inline-block; }
 /* A queued message of yours and the result it went out with. */
 .msg-group { display: contents; }
-.sys .tag { padding: 3px 10px; border-radius: 12px; background: var(--surface); border: 1px solid #2c2d2f; color: var(--text-2); }
-.sys button { color: var(--blue); font-size: 12.5px; }
+.sys .tag { color: var(--muted); }
+.sys button { height: auto; padding: 0; border-radius: 0; background: none; color: var(--muted); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.sys button:hover { background: none; color: var(--text-2); }
 .sys-detail { align-self: stretch; max-height: 280px; overflow: auto; white-space: pre-wrap; font: 12.5px/1.55 var(--mono); background: var(--surface); border-radius: 12px; padding: 12px 14px; color: var(--text-2); }
 
 /* Markdown */
@@ -303,8 +305,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 /* -------------------------------------------------------------- composer */
 .composer { padding: 8px 24px 14px; }
-.pill { position: relative; max-width: 760px; margin: 0 auto; background: var(--surface); border: 1px solid #2c2d2f; border-radius: 30px; padding: 6px 8px; transition: border-color 120ms; }
-.pill:focus-within { border-color: #4a4d50; }
+.pill { position: relative; max-width: 760px; margin: 0 auto; background: var(--surface); border: 0; border-radius: 30px; padding: 7px 9px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45); transition: box-shadow 120ms; }
+.pill:focus-within { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
 .pill-row { display: flex; align-items: flex-end; gap: 4px; }
 .pill textarea { flex: 1; resize: none; border: 0; outline: none; background: transparent; color: var(--text); font: 16px/1.5 var(--font); padding: 8px 6px; max-height: 240px; min-height: 40px; }
 .pill textarea::placeholder { color: var(--muted); }
@@ -625,6 +627,12 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .set-app-status .dot-ok { flex: none; }
 .dot-idle { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
 .set-app-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.set-ai-list { display: flex; flex-direction: column; gap: 2px; }
+.set-ai-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.set-ai-row .site-icon { width: 22px; height: 22px; flex: none; }
+.set-ai-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-ai-name { font-size: 14px; font-weight: 500; color: var(--text); }
+.set-ai-note { font-size: 12px; color: var(--muted); }
 .btn.small.primary { background: var(--blue); color: #062e6f; }
 .btn.small.primary:hover:not(:disabled) { background: #c2d7fb; }
 .bubble-preview { display: flex; justify-content: flex-end; padding: 18px; margin-bottom: 14px; border-radius: 16px; background: var(--bg); }

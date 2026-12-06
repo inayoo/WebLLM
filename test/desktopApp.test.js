@@ -29,7 +29,8 @@ function boot(options = {}) {
   const win = dom.window;
   if (options.consent) win.localStorage.setItem('llm2shell.agenticWarning', 'hidden');
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
-  if (options.appChats) win.localStorage.setItem('llm2shell.appChats', 'on');
+  if (options.appChats) win.localStorage.setItem('llm2shell.appChats', 'on'); // the earlier DeepSeek-only switch
+  if (options.appSites) win.localStorage.setItem('llm2shell.appSites', JSON.stringify(options.appSites));
   const listeners = { status: [], event: [], update: [], appBrowser: [] };
   const sent = [];
   const requests = [];
@@ -635,6 +636,8 @@ describe('desktop app renderer', () => {
       expect(app.$('#browser-empty').textContent).toContain('Nothing is open here yet');
       expect(app.$('#drawer-tools').children).toHaveLength(0);
 
+      // It opens the AI the next new chat would use.
+      pickSite(app, 'deepseek');
       app.$('#browser-page').getBoundingClientRect = () => box;
       app.$$('#browser-empty button').find((b) => b.textContent === 'Open DeepSeek here').click();
       await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
@@ -1661,7 +1664,7 @@ describe('desktop app renderer', () => {
     expect(app.$$('.chat-view')).toHaveLength(1);
   });
 
-  describe('DeepSeek chats inside the app', () => {
+  describe('chats inside the app', () => {
     const openBrowsers = async (app) => {
       app.$('#btn-settings').click();
       app.$$('.set-nav-item').find((b) => b.textContent === 'Browsers').click();
@@ -1672,33 +1675,74 @@ describe('desktop app renderer', () => {
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
     };
 
-    it('is a switch under Browsers that starts the browser inside the app, then says it is ready', async () => {
+    it('has a switch for every AI and one for each, with its icon; all off by default', async () => {
       const app = boot({ appBrowser: true });
       online(app, []);
       await openBrowsers(app);
-      const sw = () => app.$$('.set-row').find((r) => r.textContent.includes('Run DeepSeek chats inside WebLLM')).querySelector('.switch');
-      expect(sw().getAttribute('aria-checked')).toBe('false');
-      expect(app.$('.set-app')).toBeNull();
-      sw().click();
+      const all = () => app.$$('.set-row').find((r) => r.textContent.includes('Every AI inside WebLLM')).querySelector('.switch');
+      const one = (name) => app.$$('.set-ai-row').find((r) => r.querySelector('.set-ai-name').textContent === name).querySelector('.switch');
+      const saved = () => JSON.parse(app.win.localStorage.getItem('llm2shell.appSites'));
+      expect(all().getAttribute('aria-checked')).toBe('false');
+      expect(app.$$('.set-ai-row .set-ai-name').map((n) => n.textContent)).toEqual(['Gemini', 'ChatGPT', 'Claude', 'DeepSeek']);
+      expect(app.$$('.set-ai-row .site-icon').map((i) => i.className)).toEqual(['site-icon gemini', 'site-icon chatgpt', 'site-icon claude', 'site-icon deepseek']);
+      expect(app.$$('.set-ai-row .switch').map((sw) => sw.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false', 'false']);
+      expect(app.$$('.set-ai-row')[0].textContent).toContain('Google may refuse to sign in inside an app');
+      expect(app.$('.set-app-status')).toBeNull();
+      expect(app.requests.some((r) => r.type === 'appBrowserStart')).toBe(false);
+
+      // One AI: the browser inside the app starts and connects.
+      one('DeepSeek').click();
       await app.flush();
-      expect(app.win.localStorage.getItem('llm2shell.appChats')).toBe('on');
+      expect(saved()).toEqual({ gemini: false, chatgpt: false, claude: false, deepseek: true });
+      expect(all().getAttribute('aria-checked')).toBe('false');
       expect(app.requests.some((r) => r.type === 'appBrowserStart')).toBe(true);
       expect(app.$('.set-app-status').textContent).toContain('Connecting the browser inside the app');
       app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
       await app.flush();
-      expect(app.$('.set-app-status').textContent).toContain('Ready. New DeepSeek chats open inside WebLLM.');
+      expect(app.$('.set-app-status').textContent).toBe('Ready. DeepSeek runs inside WebLLM.');
       expect(app.$('.set-browsers').textContent).toContain('Inside WebLLM');
+      one('Claude').click();
+      expect(app.$('.set-app-status').textContent).toBe('Ready. Claude and DeepSeek run inside WebLLM.');
+
+      // Every AI at once, and back.
+      all().click();
+      expect(saved()).toEqual({ gemini: true, chatgpt: true, claude: true, deepseek: true });
+      expect(all().getAttribute('aria-checked')).toBe('true');
+      expect(app.$('.set-app-status').textContent).toBe('Ready. Every AI runs inside WebLLM.');
+      all().click();
+      expect(saved()).toEqual({ gemini: false, chatgpt: false, claude: false, deepseek: false });
+      expect(app.$('.set-app-status')).toBeNull();
       app.$$('.set-app button').find((b) => b.textContent === 'Open the Browser panel').click();
       await new Promise((r) => setTimeout(r, 200));
       expect(app.$('#settings').hidden).toBe(true);
       expect(app.$('#browser-view').hidden).toBe(false);
     });
 
-    it('has no such switch when the app cannot open pages itself', async () => {
+    it('has no such switches when the app cannot open pages itself', async () => {
       const app = boot();
       online(app, []);
       await openBrowsers(app);
-      expect(app.$$('.set-row').some((r) => r.textContent.includes('Run DeepSeek chats inside WebLLM'))).toBe(false);
+      expect(app.$$('.set-row').some((r) => r.textContent.includes('Every AI inside WebLLM'))).toBe(false);
+      expect(app.$('.set-ai-row')).toBeNull();
+    });
+
+    it('keeps DeepSeek inside the app for someone who had the earlier DeepSeek switch on', async () => {
+      const app = boot({ appBrowser: true, appChats: true });
+      online(app, []);
+      await openBrowsers(app);
+      expect(app.$$('.set-ai-row .switch').map((sw) => sw.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false', 'true']);
+    });
+
+    it('opens new Gemini chats inside the app when its switch is on', async () => {
+      const app = boot({ consent: true, appBrowser: true, appSites: { gemini: true } });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Opera GX' }, { clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      pickSite(app, 'gemini');
+      send(app, 'Hi');
+      await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
+      expect(app.requests.find((r) => r.type === 'appBrowserOpen')).toEqual({ type: 'appBrowserOpen', site: 'gemini' });
+      expect(app.requests.some((r) => r.type === 'browser.request')).toBe(false);
     });
 
     it('opens new DeepSeek chats inside the app when the switch is on', async () => {

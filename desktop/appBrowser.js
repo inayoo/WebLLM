@@ -15,8 +15,13 @@
  */
 
 const PARTITION = 'persist:webllm-app';
-// The sites that can run in the app for now.
-const SITE_URLS = { deepseek: 'https://chat.deepseek.com/' };
+// Where a new chat starts on each site that can run in the app.
+const SITE_URLS = {
+  gemini: 'https://gemini.google.com/app',
+  chatgpt: 'https://chatgpt.com/',
+  claude: 'https://claude.ai/new',
+  deepseek: 'https://chat.deepseek.com/'
+};
 // What a page may ask for. Everything else (camera, location, notifications…)
 // is refused without asking.
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);

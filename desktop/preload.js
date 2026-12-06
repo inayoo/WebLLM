@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
   localAiStop: () => ipcRenderer.invoke('localAi:stop'),
   localAiWatch: (on) => ipcRenderer.invoke('localAi:watch', on === true),
   localAiChat: (id, messages) => ipcRenderer.invoke('localAi:chat', id, messages),
+  localAiTokens: (texts) => ipcRenderer.invoke('localAi:tokens', texts),
   localAiAbort: (id) => ipcRenderer.invoke('localAi:abort', id),
   localAiChats: () => ipcRenderer.invoke('localAi:chats'),
   localAiSaveChat: (chat) => ipcRenderer.invoke('localAi:saveChat', chat),

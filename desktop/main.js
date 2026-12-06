@@ -89,17 +89,33 @@ ipcMain.handle('appBrowser:list', () => appBrowser.list());
 // into ~/.WebLLM/local-ai; started on demand, stopped when idle.
 const localRoot = localAi.homeRoot();
 let localJob = null; // { variant, progress, controller }
-const localServer = localAi.createServer({ root: localRoot, idleMs: 10 * 60 * 1000, onState: (state) => toRenderer('localAi:state', state) });
+// Graphics memory of the best card, read once: it sets the context size.
+let localVramGB = null;
+async function localVram() {
+  if (localVramGB === null) {
+    const gpu = localAi.assess(await localAi.detectSystem(), null).gpu;
+    localVramGB = gpu ? gpu.vramGB : 0;
+  }
+  return localVramGB;
+}
+const localServer = localAi.createServer({
+  root: localRoot, idleMs: 10 * 60 * 1000, onState: (state) => toRenderer('localAi:state', state),
+  context: async () => localAi.contextFor(await localVram())
+});
 const localChats = new Map(); // reply id -> AbortController
 const localChatDir = path.join(localRoot, 'chats');
 const chatFile = (id) => path.join(localChatDir, String(id).replace(/[^A-Za-z0-9_-]/g, '') + '.json');
 ipcMain.handle('localAi:check', async () => {
   const installed = localAi.readInstalled(localRoot);
   const sys = await localAi.detectSystem();
+  const assess = localAi.assess(sys, installed);
+  if (localVramGB === null) localVramGB = assess.gpu ? assess.gpu.vramGB : 0;
   return {
-    model: localAi.MODEL, root: localRoot, sys, assess: localAi.assess(sys, installed), installed,
+    model: localAi.MODEL, root: localRoot, sys, assess, installed,
     installing: localJob ? { variant: localJob.variant, progress: localJob.progress } : null,
-    running: localServer.running()
+    running: localServer.running(),
+    // The context it starts with on this PC, and, while it runs, its own report.
+    context: localAi.contextFor(localVramGB), limits: localServer.limits()
   };
 });
 ipcMain.handle('localAi:install', async (_event, variantId) => {
@@ -147,20 +163,15 @@ ipcMain.handle('localAi:remove', () => {
 });
 ipcMain.handle('localAi:start', () => localServer.start());
 // Live use of memory, graphics and paging, while the Environment panel shows it.
-let localVramGB = 0;
 const localMonitor = localAi.createMonitor({
   root: localRoot,
   onSample: (usage) => toRenderer('localAi:usage', usage),
-  totals: () => ({ totalBytes: os.totalmem(), freeBytes: os.freemem(), vramTotalGB: localVramGB, systemDrive: process.env.SystemDrive || 'C:' })
+  totals: () => ({ totalBytes: os.totalmem(), freeBytes: os.freemem(), vramTotalGB: localVramGB || 0, systemDrive: process.env.SystemDrive || 'C:' })
 });
 ipcMain.handle('localAi:watch', async (_event, on) => {
   if (!on) { localMonitor.stop(); return { ok: true }; }
   if (process.platform !== 'win32') return { ok: false, message: 'Usage is shown on Windows only.' };
-  if (!localVramGB) {
-    const sys = await localAi.detectSystem();
-    const gpu = localAi.assess(sys, null).gpu;
-    localVramGB = gpu ? gpu.vramGB : 0;
-  }
+  await localVram();
   localMonitor.start();
   return { ok: true };
 });
@@ -171,11 +182,12 @@ ipcMain.handle('localAi:chat', async (event, id, messages) => {
   const send = (payload) => { if (!event.sender.isDestroyed()) event.sender.send('localAi:delta', Object.assign({ id }, payload)); };
   try {
     return await localServer.chat({ messages: Array.isArray(messages) ? messages : [], signal: controller.signal,
-      onText: (text) => send({ text }), onThinking: (thinking) => send({ thinking }) });
+      onText: (text) => send({ text }), onThinking: (thinking) => send({ thinking }), onSpeed: (speed) => send({ speed }) });
   } finally {
     localChats.delete(id);
   }
 });
+ipcMain.handle('localAi:tokens', (_event, texts) => localServer.tokenize(Array.isArray(texts) ? texts.slice(0, 500) : []));
 ipcMain.handle('localAi:abort', (_event, id) => { const c = localChats.get(id); if (c) c.abort(); return { ok: Boolean(c) }; });
 // Local chats are kept as files: ~/.WebLLM/local-ai/chats/<id>.json.
 ipcMain.handle('localAi:chats', () => {

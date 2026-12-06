@@ -86,6 +86,23 @@ const TIGHT_GB = 4;
 const MIN_RAM_GB = 16;
 const SPARE_DISK_GB = 2;
 
+// How much of a chat the model keeps in mind (tokens), by graphics memory.
+// Qwen4 was trained for 1M tokens, and only 1 layer in 4 keeps a full memory
+// of the chat, but that memory takes graphics memory from the model's
+// layers. Measured on an RTX 3060 12 GB with the 3-bit size, in tokens a
+// second: 32K 30, 64K 27, 128K 23, 256K 13. The largest size that stays fast
+// is used; the model's own limit caps it.
+const CONTEXT_STEPS = [
+  { vramGB: 20, tokens: 262144 },
+  { vramGB: 11, tokens: 131072 },
+  { vramGB: 7, tokens: 65536 },
+  { vramGB: 0, tokens: 32768 }
+];
+function contextFor(vramGB, trainedTokens) {
+  const step = CONTEXT_STEPS.find((s) => (vramGB || 0) >= s.vramGB);
+  return trainedTokens ? Math.min(step.tokens, trainedTokens) : step.tokens;
+}
+
 function homeRoot(home = os.homedir()) {
   return path.join(home, '.WebLLM', 'local-ai');
 }
@@ -412,11 +429,12 @@ function sseParser(onEvent) {
 /**
  * The running model: started on demand, stopped after `idleMs` without use.
  */
-function createServer({ root, spawn, idleMs, onState }) {
+function createServer({ root, spawn, idleMs, onState, context }) {
   let child = null;
   let port = 0;
   let key = '';
   let ready = null;
+  let limits = null; // { ctx, ctxTrain }: what the running model keeps in mind
   let idleTimer = null;
   let busy = 0;
   const tell = (s) => { if (onState) onState(s); };
@@ -434,6 +452,31 @@ function createServer({ root, spawn, idleMs, onState }) {
     });
   }
 
+  // A JSON request to the running server.
+  function call(method, pathname, payload, timeout) {
+    return new Promise((resolve) => {
+      const body = payload ? JSON.stringify(payload) : '';
+      const headers = { authorization: 'Bearer ' + key };
+      if (body) Object.assign(headers, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+      const req = http.request({ host: '127.0.0.1', port, path: pathname, method, headers, timeout: timeout || 10000 }, (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(data) : null); } catch (_) { resolve(null); } });
+      });
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => { req.destroy(); resolve(null); });
+      req.end(body);
+    });
+  }
+
+  // The context it runs with and the one it was trained for.
+  async function readLimits(asked) {
+    const models = await call('GET', '/v1/models');
+    const meta = models && Array.isArray(models.data) && models.data[0] && models.data[0].meta;
+    return { ctx: (meta && meta.n_ctx) || asked, ctxTrain: (meta && meta.n_ctx_train) || 0 };
+  }
+
   async function start() {
     if (ready) return ready;
     const installed = readInstalled(root);
@@ -444,7 +487,8 @@ function createServer({ root, spawn, idleMs, onState }) {
     ready = (async () => {
       port = await freePort();
       key = crypto.randomBytes(18).toString('hex');
-      const args = serverArgs({ model: modelPath(root, variant.files[0]), port, key, threads: os.cpus().length });
+      const asked = (typeof context === 'function' ? await context() : context) || 32768;
+      const args = serverArgs({ model: modelPath(root, variant.files[0]), port, key, threads: os.cpus().length, context: asked });
       const logFile = path.join(root, 'server.log');
       const log = fs.openSync(logFile, 'w');
       tell({ state: 'starting' });
@@ -466,7 +510,12 @@ function createServer({ root, spawn, idleMs, onState }) {
           try { tail = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).slice(-3).join(' '); } catch (_) {}
           return { ok: false, message: 'Qwen4 stopped while loading (exit code ' + exited + ')' + (tail ? ': ' + tail.slice(0, 300) : '.') };
         }
-        if (await health()) { tell({ state: 'running', port }); touch(); return { ok: true, port }; }
+        if (await health()) {
+          limits = await readLimits(asked);
+          tell(Object.assign({ state: 'running', port }, limits));
+          touch();
+          return Object.assign({ ok: true, port }, limits);
+        }
         await new Promise((r) => setTimeout(r, 1000));
       }
       stop();
@@ -483,23 +532,42 @@ function createServer({ root, spawn, idleMs, onState }) {
     try { fs.rmSync(path.join(root, 'server.pid'), { force: true }); } catch (_) {}
     child = null;
     ready = null;
+    limits = null;
     tell({ state: 'off' });
     return { ok: true };
+  }
+
+  /**
+   * Exact token counts of texts, by the model's own tokenizer. Only while it
+   * runs: counting never loads the model.
+   */
+  async function tokenize(texts) {
+    if (!child || !limits) return { ok: false, message: 'Qwen4 is not running.' };
+    const counts = [];
+    for (const content of texts) {
+      const r = await call('POST', '/tokenize', { content: String(content || '') });
+      if (!r || !Array.isArray(r.tokens)) return { ok: false, message: 'Qwen4 did not count the tokens.' };
+      counts.push(r.tokens.length);
+    }
+    touch();
+    return { ok: true, counts };
   }
 
   /**
    * One reply, streamed: onText(delta) for the answer, onThinking(delta) for
    * its reasoning. Resolves with { ok, text } or { ok: false, message }.
    */
-  async function chat({ messages, onText, onThinking, signal }) {
+  async function chat({ messages, onText, onThinking, onSpeed, signal }) {
     const started = await start();
     if (!started.ok) return started;
     busy++;
     clearTimeout(idleTimer);
     try {
       return await new Promise((resolve) => {
-        const body = JSON.stringify({ messages, stream: true });
+        // include_usage: the last event gives the exact tokens of the chat.
+        const body = JSON.stringify({ messages, stream: true, stream_options: { include_usage: true }, timings_per_token: true });
         let text = '';
+        let usage = null;
         const req = http.request({ host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST',
           headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key, 'content-length': Buffer.byteLength(body) } }, (res) => {
           if (res.statusCode !== 200) {
@@ -511,13 +579,18 @@ function createServer({ root, spawn, idleMs, onState }) {
           res.setEncoding('utf8');
           const feed = sseParser((ev) => {
             if (!ev) return;
+            if (ev.usage && ev.usage.prompt_tokens != null) {
+              usage = { prompt: ev.usage.prompt_tokens, completion: ev.usage.completion_tokens || 0, total: ev.usage.total_tokens || ev.usage.prompt_tokens + (ev.usage.completion_tokens || 0) };
+            }
+            // timings_per_token: the answer's speed so far, with every token.
+            if (ev.timings && ev.timings.predicted_per_second && onSpeed) onSpeed(ev.timings.predicted_per_second);
             const delta = ev.choices && ev.choices[0] && ev.choices[0].delta;
             if (!delta) return;
             if (delta.reasoning_content && onThinking) onThinking(delta.reasoning_content);
             if (delta.content) { text += delta.content; if (onText) onText(delta.content); }
           });
           res.on('data', feed);
-          res.on('end', () => resolve({ ok: true, text }));
+          res.on('end', () => resolve({ ok: true, text, usage, ctx: limits ? limits.ctx : 0 }));
           res.on('error', (e) => resolve({ ok: false, message: e.message }));
         });
         req.on('error', (e) => resolve({ ok: false, message: signal && signal.aborted ? 'stopped' : e.message }));
@@ -530,7 +603,7 @@ function createServer({ root, spawn, idleMs, onState }) {
     }
   }
 
-  return { start, stop, chat, running: () => Boolean(child), port: () => port, pid: () => (child ? child.pid : 0) };
+  return { start, stop, chat, tokenize, running: () => Boolean(child), port: () => port, pid: () => (child ? child.pid : 0), limits: () => limits };
 }
 
 // ------------------------------------------------------------ usage
@@ -589,6 +662,7 @@ function usageFrom(raw, { totalBytes, freeBytes, vramTotalGB, systemDrive }) {
       systemDrive: Boolean(drive) && drive === String(systemDrive || 'C:').slice(0, 2).toUpperCase(),
       fileUsedGB: round1((raw.pagefileMB || 0) / 1024),
       fileSizeGB: round1((raw.pagefileSizeMB || 0) / 1024),
+      filePct: raw.pagefileSizeMB > 0 ? pct(raw.pagefileMB || 0, raw.pagefileSizeMB) : Math.round(raw.pagefilePct || 0),
       readsPerSec: Math.round(raw.pages || 0),
       active: (raw.pages || 0) >= PAGING_READS
     }
@@ -627,7 +701,7 @@ function createMonitor({ root, spawn, onSample, totals }) {
 }
 
 module.exports = {
-  MODEL, VARIANTS, BUILDS, RUNTIME_TAG, HEADROOM_GB, MIN_RAM_GB,
+  MODEL, VARIANTS, BUILDS, RUNTIME_TAG, HEADROOM_GB, MIN_RAM_GB, CONTEXT_STEPS, contextFor,
   homeRoot, parseGpus, detectSystem, pickBuild, assess, readInstalled, install, uninstall, download,
   serverArgs, sseParser, createServer, modelPath, runtimeDir,
   usageFrom, createMonitor, MONITOR_SCRIPT, PAGING_READS, tarCommand

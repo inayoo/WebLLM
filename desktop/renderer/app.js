@@ -720,9 +720,9 @@
       title.appendChild(el('span', 'sub', ai(tab) + (tab.browser ? ' · ' + browserLabel(tab.browser) : '')));
       title.title = tab.url || '';
     }
-    $('btn-open-tab').hidden = !tab;
+    $('btn-open-tab').hidden = !tab || isLocalKey(tab.key); // a chat on this PC has no browser tab
     // Agentic-only options stay out of the way in Chat mode.
-    $('btn-refresh').hidden = !tab || currentMode() !== 'agentic';
+    $('btn-refresh').hidden = !tab || currentMode() !== 'agentic' || isLocalKey(tab.key); // its instructions are its system prompt
     $('btn-refresh').disabled = !online();
     $('btn-toggle-terminal').classList.toggle('on', state.drawer && state.panel !== 'browser');
     $('btn-browser').hidden = !api.appBrowserOpen;
@@ -802,6 +802,8 @@
       return;
     }
     title.textContent = 'Where should we start?';
+    // A chat on this PC needs no browser: nothing to say about one.
+    if (state.newSitePicked && state.newSite === 'local') return;
     if (state.extensions && !state.extensions.length && !state.order.length) {
       note.textContent = 'No browser has the WebLLM extension connected yet.';
       var setup = button('Set up a browser', 'btn primary', 'Add the extension to your browser');
@@ -851,6 +853,7 @@
     input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step'
       : !tab && !state.newSitePicked ? 'Ask anything' : 'Ask ' + ai();
     renderQueued(tab);
+    renderLoadNote(tab);
     renderWorkspace();
     renderSandbox();
     renderTabCheck();
@@ -968,7 +971,7 @@
     // only the switch and the folder.
     var agenticMode = mode === 'agentic';
     $('btn-sandbox').hidden = !agenticMode;
-    $('btn-refresh').hidden = !activeTab() || !agenticMode;
+    $('btn-refresh').hidden = !activeTab() || !agenticMode || isLocalKey(state.active);
     var allow = state.hello && state.hello.allowAnyCommand;
     document.querySelectorAll('.mode').forEach(function (chip) {
       var on = chip.dataset.mode === mode;
@@ -1200,6 +1203,15 @@
     renderTabCheck();
   }
   setInterval(checkTabs, 2000);
+
+  function renderLoadNote(tab) {
+    var note = $('load-note');
+    if (!note) return;
+    var local = tab ? siteOf(tab) === 'local' : state.newSitePicked && state.newSite === 'local';
+    var off = state.localAi.server !== 'running' && state.localAi.server !== 'starting';
+    note.hidden = !(local && off && localInstalled() && $('input').value.trim());
+    note.textContent = 'Sending loads ' + SITES.local.name + ' into memory.';
+  }
 
   function renderTabCheck() {
     var box = $('tab-check');
@@ -1511,7 +1523,8 @@
     renderWaiting(s);
     // Crossing the context limit: the AI hears it with its next message, even
     // an automatic one, once per chat.
-    if (!s.ctxWarned && s.chatId && contextTotal(contextEstimate(s)) >= CONTEXT_MAX * CONTEXT_WARN) {
+    var ctxNow = s.chatId && !s.ctxWarned ? contextOf(s) : null;
+    if (ctxNow && ctxNow.total >= ctxNow.max * CONTEXT_WARN) {
       s.ctxWarned = s.chatId;
       req(s.key, 'prefs', { note: 'This chat is near your context limit. From now on keep STATUS.md in the project folder up to date after every step, so a new chat can continue from it.' });
     }
@@ -2096,38 +2109,53 @@
   ];
 
   function tokens(n) { return n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'K' : String(n); }
+  // A context size: model limits are powers of two (32768 is 32K).
+  function limit(n) { return n >= 1024 && n % 1024 === 0 ? n / 1024 + 'K' : tokens(n); }
+
+  // How full a chat's context is: { parts: [{ label, color, value }], total, max, exact, note }.
+  function contextOf(s) {
+    var chat = isLocalKey(s.key) ? localChats.get(Number(String(s.key).slice(6))) : null;
+    if (chat) return localContext(chat);
+    var parts = contextEstimate(s);
+    return {
+      parts: CONTEXT_PARTS.map(function (p) { return { label: p.label, color: p.color, value: parts[p.id] }; }),
+      total: contextTotal(parts), max: CONTEXT_MAX, exact: false,
+      note: 'Rough estimates: about 4 characters a token, counted from what WebLLM sees of this chat. The AI site’s own count is different, and older messages it no longer shows are not counted.'
+    };
+  }
 
   function contextCard() {
-    var card = envCard('Context · estimate');
     var s = activeSession();
+    var c = s ? contextOf(s) : null;
+    var card = envCard(c && c.exact ? 'Context' : 'Context · estimate');
     if (!s) { card.appendChild(el('div', 'env-note', 'Open a chat to see how much of the AI’s memory it uses.')); return card; }
-    var parts = contextEstimate(s);
-    var total = CONTEXT_PARTS.reduce(function (sum, p) { return sum + parts[p.id]; }, 0);
-    var ratio = total / CONTEXT_MAX;
+    var total = c.total;
+    var ratio = total / c.max;
+    var about = c.exact ? '' : 'about ';
     var head = el('div', 'ctx-head');
     head.appendChild(el('span', 'ctx-total', tokens(total)));
-    head.appendChild(el('span', 'ctx-of', 'of ' + tokens(CONTEXT_MAX) + ' · ' + Math.min(100, Math.round(ratio * 100)) + '%'));
+    head.appendChild(el('span', 'ctx-of', 'of ' + limit(c.max) + ' · ' + Math.min(100, Math.round(ratio * 100)) + '%'));
     card.appendChild(head);
     // The bar is made of the parts, in their colours.
     var bar = el('div', 'ctx-bar' + (ratio >= CONTEXT_WARN ? ' full' : ''));
     bar.setAttribute('role', 'img');
-    bar.setAttribute('aria-label', 'About ' + tokens(total) + ' of ' + tokens(CONTEXT_MAX) + ' tokens');
-    CONTEXT_PARTS.forEach(function (p) {
-      if (!parts[p.id]) return;
+    bar.setAttribute('aria-label', (c.exact ? '' : 'About ') + tokens(total) + ' of ' + limit(c.max) + ' tokens');
+    c.parts.forEach(function (p) {
+      if (!p.value) return;
       var seg = el('span', 'ctx-seg');
-      seg.style.width = Math.min(100, (parts[p.id] / CONTEXT_MAX) * 100) + '%';
+      seg.style.width = Math.min(100, (p.value / c.max) * 100) + '%';
       seg.style.background = p.color;
-      seg.title = p.label + ': about ' + tokens(parts[p.id]);
+      seg.title = p.label + ': ' + about + tokens(p.value);
       bar.appendChild(seg);
     });
     card.appendChild(bar);
-    CONTEXT_PARTS.forEach(function (p) {
+    c.parts.forEach(function (p) {
       var row = el('div', 'ctx-row');
       var dot = el('span', 'ctx-dot');
       dot.style.background = p.color;
       row.appendChild(dot);
       row.appendChild(el('span', 'ctx-label', p.label));
-      row.appendChild(el('span', 'ctx-value', tokens(parts[p.id])));
+      row.appendChild(el('span', 'ctx-value', tokens(p.value)));
       card.appendChild(row);
     });
     if (ratio >= CONTEXT_WARN) {
@@ -2141,7 +2169,7 @@
       warn.appendChild(fresh);
       card.appendChild(warn);
     }
-    card.appendChild(el('div', 'env-note', 'Rough estimates: about 4 characters a token, counted from what WebLLM sees of this chat. The AI site’s own count is different, and older messages it no longer shows are not counted.'));
+    card.appendChild(el('div', 'env-note', c.note));
     return card;
   }
 
@@ -2847,10 +2875,11 @@
   // Claude's likewise. DeepSeek has no model menu, only its switches.
   function modelReadOnly(tab, site) { return /^(chatgpt|claude|deepseek|local)$/.test(site || siteOf(tab)); }
   // The AIs the menu offers: the local one once it is installed.
-  function siteOffered(site) { return site !== 'local' || localInstalled(); }
+  function siteOffered(site) { return site !== 'local' || Boolean(api.localAiCheck); }
 
   function modelHint(tab) {
     var name = ai(tab || null);
+    if (siteOf(tab || null) === 'local') return name + ' on this PC';
     return tab
       ? 'To change the model or thinking effort, use the model menu in this chat’s ' + name + ' tab in your browser.'
       : 'New ' + name + ' chats use the model last picked in ' + name + '. To change it, use the model menu in ' + name + ' in your browser.';
@@ -2868,7 +2897,7 @@
     if (!menu.hidden) { menu.hidden = true; return; }
     var tab = activeTab();
     if (!tab) { fillNewModelsMenu(menu); return; }
-    if (modelReadOnly(tab)) { toast(modelHint(tab)); return; }
+    if (modelReadOnly(tab)) { if (siteOf(tab) !== 'local') toast(modelHint(tab)); return; }
     menu.innerHTML = '';
     menu.appendChild(el('div', 'menu-note', 'Reading ' + ai() + '’s models…'));
     menu.hidden = false;
@@ -2921,9 +2950,11 @@
       item.appendChild(siteIcon(site));
       var text = el('span', 'm-text');
       text.appendChild(el('span', 'm-label', SITES[site].name));
-      text.appendChild(el('span', 'm-detail', SITES[site].host));
+      var missing = site === 'local' && !localInstalled();
+      text.appendChild(el('span', 'm-detail', missing ? 'Install in Settings › Local AI' : SITES[site].host));
       item.appendChild(text);
       item.appendChild(checkIcon());
+      item.disabled = missing;
       item.onclick = function () { pickNewSite(site); };
       menu.appendChild(item);
     });
@@ -3083,11 +3114,92 @@
   // Agentic mode its commands run through the bridge like any chat's.
   var LOCAL = window.WebLLMLocal;
   var LOCAL_BROWSER = 'This PC';
-  var LOCAL_CONTEXT_CHARS = 90000; // about 25k tokens of the 32k context
   var localChats = new Map();      // id -> { id, title, created, agentic, sessionId, sessions, workspace, messages, seq, queued }
   var localRuns = new Map();       // reqId -> { resolve, stdout, stderr }
   var localReplies = new Map();    // reply id -> { chat, message }
-  state.localAi = { info: null, loading: null, progress: null, chosen: null, rate: 0, server: 'off', wordsPerSec: 0 };
+  state.localAi = { info: null, loading: null, progress: null, chosen: null, rate: 0, server: 'off', speed: null, limits: null, system: null };
+  var LOCAL_PARTS = [
+    { id: 'messages', label: 'Messages', color: '#a8c7fa' },
+    { id: 'instructions', label: 'WebLLM instructions', color: '#f28b82' },
+    { id: 'results', label: 'Command results', color: '#81c995' },
+    { id: 'format', label: 'Chat format', color: '#9aa0a6' }
+  ];
+
+  // Tokens the model keeps in mind: what it reported when it started, else
+  // what it will start with on this PC (set from its graphics memory).
+  function localCtx() {
+    var l = state.localAi.limits;
+    var info = state.localAi.info;
+    return (l && l.ctx) || (info && info.context) || 32768;
+  }
+  // Room left for the answer and its thinking.
+  function localBudget() {
+    var ctx = localCtx();
+    return ctx - Math.min(16384, Math.floor(ctx / 4));
+  }
+  // The Agentic briefing, as the model's system prompt.
+  function localBriefing(chat) {
+    var build = window.LLM2ShellAutoRunAnyPrompt;
+    return typeof build === 'function' ? build({ os: 'Windows', shell: 'powershell', workspace: chat.workspace || '', local: true, context: localCtx() }) : '';
+  }
+  function localSystemTokens(text) {
+    var known = state.localAi.system;
+    return known && known.text === text ? known.tokens : null;
+  }
+  function localPart(m) {
+    var text = String(m.markdown || '');
+    if (m.role === 'user' && AGENT_PROMPT.test(text)) return 'instructions';
+    if (m.role === 'user' && /^### LLM2Shell result/.test(text)) return 'results';
+    return 'messages';
+  }
+  // Exact once the model has counted each message; until then, estimates.
+  function localContext(chat) {
+    var sums = { messages: 0, instructions: 0, results: 0, format: 0 };
+    var exact = true;
+    var done = chat.messages.filter(function (m) { return m.done !== false; });
+    var system = chat.agentic ? localBriefing(chat) : '';
+    if (system) done = done.filter(function (m) { return !(m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')); });
+    var kept = chat.dropped ? done.slice(0, 1).concat(done.slice(1 + chat.dropped)) : done;
+    var systemTokens = system ? localSystemTokens(system) : 0;
+    if (system) {
+      if (systemTokens == null) exact = false;
+      sums.instructions += systemTokens != null ? systemTokens : Math.ceil(system.length / 4);
+    }
+    kept.forEach(function (m) {
+      if (m.tokens == null) exact = false;
+      sums[localPart(m)] += m.tokens != null ? m.tokens : Math.ceil(String(m.markdown || '').length / 4);
+    });
+    // What the chat's wrapping takes: the last prompt's exact size, less the
+    // messages it held.
+    var sent = (chat.lastSent || []).map(function (id) { return chat.messages.filter(function (m) { return m.id === id; })[0]; });
+    if (chat.prompt != null && sent.length && sent.every(function (m) { return m && m.tokens != null; })) {
+      sums.format = Math.max(0, chat.prompt - sent.reduce(function (n, m) { return n + m.tokens; }, 0) - (chat.lastSystem && systemTokens ? systemTokens : 0));
+    } else if (kept.length) exact = false;
+    var max = localCtx();
+    var note = (exact ? 'Exact.' : 'Estimated until ' + SITES.local.name + ' answers.') +
+      (chat.dropped ? ' The ' + chat.dropped + ' oldest messages no longer fit.' : '');
+    return {
+      parts: LOCAL_PARTS.map(function (p) { return { label: p.label, color: p.color, value: sums[p.id] }; }),
+      total: sums.messages + sums.instructions + sums.results + sums.format, max: max, exact: exact, note: note
+    };
+  }
+  // Counts the messages the model has not counted yet (only while it runs).
+  function countLocalTokens(chat) {
+    if (!api.localAiTokens) return;
+    var need = chat.messages.filter(function (m) { return m.done !== false && m.tokens == null; });
+    var system = chat.agentic ? localBriefing(chat) : '';
+    var countSystem = system && localSystemTokens(system) == null;
+    if (!need.length && !countSystem) return;
+    var texts = need.map(function (m) { return String(m.markdown || ''); });
+    if (countSystem) texts.push(system);
+    api.localAiTokens(texts).then(function (r) {
+      if (!r || !r.ok) return;
+      need.forEach(function (m, i) { m.tokens = r.counts[i]; });
+      if (countSystem) state.localAi.system = { text: system, tokens: r.counts[need.length] };
+      saveLocal(chat);
+      if (state.active === 'local:' + chat.id) renderEnvironment();
+    });
+  }
 
   function isLocalKey(key) { return /^local:/.test(String(key || '')); }
   function localInstalled() { return Boolean(state.localAi.info && state.localAi.info.installed); }
@@ -3101,7 +3213,8 @@
   function saveLocal(chat) {
     if (!api.localAiSaveChat) return;
     api.localAiSaveChat({ id: chat.id, title: chat.title, created: chat.created, agentic: chat.agentic, sessionId: chat.sessionId,
-      sessions: chat.sessions, workspace: chat.workspace, seq: chat.seq, messages: chat.messages.filter(function (m) { return m.done !== false; }) });
+      sessions: chat.sessions, workspace: chat.workspace, seq: chat.seq, prompt: chat.prompt, lastSent: chat.lastSent, lastSystem: Boolean(chat.lastSystem), dropped: chat.dropped || 0,
+      messages: chat.messages.filter(function (m) { return m.done !== false; }) });
   }
   // The chat as the app's chat view sees it.
   function localEmit(chat, messages, reset) {
@@ -3146,11 +3259,9 @@
         saveLocal(chat);
         refreshLocal();
         return Promise.resolve({ ok: true });
-      case 'prompt': {
-        var build = window.LLM2ShellAutoRunAnyPrompt;
-        var text = typeof build === 'function' ? build({ os: 'Windows', shell: 'powershell', workspace: chat.workspace || '' }) : String(build || '');
-        return Promise.resolve(localSend(chat, text, []));
-      }
+      case 'prompt':
+        // Its instructions are its system prompt, sent with every answer.
+        return Promise.resolve({ ok: true });
       case 'session':
         chat.sessionId = payload.sessionId || null;
         if (payload.session) chat.sessions = [payload.session];
@@ -3197,16 +3308,26 @@
     chat.busy = true;
     var replyId = 'lr' + chat.id + '_' + chat.seq;
     chat.replyId = replyId;
-    localReplies.set(replyId, { chat: chat, message: reply, started: Date.now(), words: 0 });
+    localReplies.set(replyId, { chat: chat, message: reply });
     refreshLocal();
     localEmit(chat, [reply]);
-    var history = chat.messages.filter(function (m) { return m !== reply; }).map(function (m) {
-      return { role: m.role === 'user' ? 'user' : 'assistant', content: m.markdown };
-    });
-    api.localAiChat(replyId, LOCAL.fit(history, LOCAL_CONTEXT_CHARS)).then(function (result) {
-      var r = localReplies.get(replyId);
+    // The briefing and the newest messages that fit its context, by tokens
+    // (counted ones exactly, new ones at about 3 characters a token).
+    // In Agentic mode the briefing goes first, as the system prompt (a
+    // briefing sent as a message in an older chat is left out).
+    var system = chat.agentic ? localBriefing(chat) : '';
+    var history = chat.messages.filter(function (m) { return m !== reply && !(system && m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')); });
+    var systemSize = system ? (localSystemTokens(system) || Math.ceil(system.length / 3)) : 0;
+    var kept = LOCAL.fit(history, localBudget() - systemSize, function (m) { return (m.tokens != null ? m.tokens : Math.ceil(String(m.markdown || '').length / 3)) + 8; });
+    chat.dropped = history.length - kept.length;
+    chat.lastSent = kept.map(function (m) { return m.id; });
+    chat.lastSystem = Boolean(system);
+    var messages = kept.map(function (m) { return { role: m.role === 'user' ? 'user' : 'assistant', content: m.markdown }; });
+    if (system) messages.unshift({ role: 'system', content: system });
+    api.localAiChat(replyId, messages).then(function (result) {
+      if (result && result.usage) chat.prompt = result.usage.prompt;
       localReplies.delete(replyId);
-      if (r && r.words > 20) state.localAi.wordsPerSec = Math.round(r.words / Math.max(1, (Date.now() - r.started) / 1000));
+      if (state.localAi.speed) { state.localAi.speed.live = false; paintUsageSoon(); }
       var stopped = result && !result.ok && /stopped|aborted|socket hang up/i.test(result.message || '');
       if (result && !result.ok && !stopped) {
         reply.markdown = (reply.markdown ? reply.markdown + '\n\n' : '') + '_' + result.message + '_';
@@ -3218,6 +3339,7 @@
       saveLocal(chat);
       refreshLocal();
       localEmit(chat, [reply]);
+      countLocalTokens(chat);
       if (chat.agentic && !stopped && result && result.ok) localAgenticStep(chat, reply);
       else localFlushQueue(chat);
     });
@@ -3228,7 +3350,8 @@
   function onLocalDelta(d) {
     var r = localReplies.get(d.id);
     if (!r) return;
-    if (d.text) { r.message.markdown += d.text; r.words += (d.text.match(/\S+/g) || []).length; }
+    if (d.text) r.message.markdown += d.text;
+    if (d.speed) { state.localAi.speed = { tps: d.speed, live: true }; paintUsageSoon(); }
     if (localPaint) return;
     localPaint = setTimeout(function () {
       localPaint = null;
@@ -3294,6 +3417,39 @@
 
   // ----- Environment panel: what the local model takes of this PC
   var localWatching = false;
+  var usagePaint = null;
+  function paintUsageSoon() {
+    if (usagePaint) return;
+    usagePaint = setTimeout(function () {
+      usagePaint = null;
+      var card = $('local-usage');
+      if (card) paintLocalUsage(card);
+    }, 400);
+  }
+  // Answer speed, against the best this PC has reached (kept across starts).
+  function localBest(tps) {
+    var best = Number(store.get('webllm.localBestSpeed')) || 0;
+    if (tps > best) { best = tps; store.set('webllm.localBestSpeed', String(Math.round(tps * 10) / 10)); }
+    return best;
+  }
+  function speedRow() {
+    var sp = state.localAi.speed;
+    var best = localBest(sp ? sp.tps : 0);
+    var row = el('div', 'usage-row usage-speed');
+    row.title = best ? 'Best on this PC: ' + Math.round(best) + ' tokens/s' : '';
+    row.appendChild(el('b', '', 'Speed'));
+    var bar = el('div', 'usage-bar');
+    if (sp && best) {
+      var ratio = Math.min(1, sp.tps / best);
+      var fill = el('span', 'speed');
+      fill.style.width = Math.round(ratio * 100) + '%';
+      fill.style.background = 'hsl(' + Math.round(ratio * 120) + ', 65%, 62%)'; // red when slow, green near the best
+      bar.appendChild(fill);
+    }
+    row.appendChild(bar);
+    row.appendChild(el('span', 'usage-pct', sp ? Math.round(sp.tps) + ' tokens/s' : '—'));
+    return row;
+  }
   function watchLocalUsage(on) {
     if (!api.localAiWatch || on === localWatching) return;
     localWatching = on;
@@ -3306,31 +3462,23 @@
     paintLocalUsage(card);
     return card;
   }
-  function usageMeter(label, qwenPct, usedPct, qwenText, usedText) {
-    var m = el('div', 'usage-meter');
-    var top = el('div', 'usage-top');
-    top.appendChild(el('b', '', label));
-    top.appendChild(el('span', '', usedText));
-    m.appendChild(top);
+  // One row: label, a bar (the model's part in blue over everything in use), percent.
+  function usageRow(label, usedPct, qwenPct, title, warn) {
+    var row = el('div', 'usage-row' + (warn ? ' warn' : ''));
+    row.title = title;
+    row.appendChild(el('b', '', label));
     var bar = el('div', 'usage-bar');
     var all = el('span', 'all');
     all.style.width = usedPct + '%';
-    var qwen = el('span', 'qwen');
-    qwen.style.width = Math.min(qwenPct, usedPct) + '%';
     bar.appendChild(all);
-    bar.appendChild(qwen);
-    m.appendChild(bar);
-    var legend = el('div', 'usage-legend');
-    var a = el('span', '');
-    a.appendChild(el('i', 'qwen'));
-    a.appendChild(document.createTextNode(qwenText));
-    var b = el('span', '');
-    b.appendChild(el('i', ''));
-    b.appendChild(document.createTextNode('Everything else'));
-    legend.appendChild(a);
-    legend.appendChild(b);
-    m.appendChild(legend);
-    return m;
+    if (qwenPct != null) {
+      var qwen = el('span', 'qwen');
+      qwen.style.width = Math.min(qwenPct, usedPct) + '%';
+      bar.appendChild(qwen);
+    }
+    row.appendChild(bar);
+    row.appendChild(el('span', 'usage-pct', usedPct + '%'));
+    return row;
   }
   function paintLocalUsage(card) {
     card.innerHTML = '';
@@ -3346,24 +3494,28 @@
     card.appendChild(head);
     if (!u) { card.appendChild(el('div', 'env-note', 'Reading this PC…')); return; }
     var q = on ? 1 : 0; // when off, the model takes nothing
-    card.appendChild(usageMeter('Memory', u.ram.qwenPct * q, u.ram.usedPct,
-      'Qwen ' + (u.ram.qwenGB * q).toFixed(1) + ' GB (' + u.ram.qwenPct * q + '%)', u.ram.usedGB.toFixed(1) + ' of ' + u.ram.totalGB.toFixed(1) + ' GB · ' + u.ram.usedPct + '%'));
+    var rows = el('div', 'usage-rows');
+    rows.appendChild(usageRow('RAM', u.ram.usedPct, u.ram.qwenPct * q,
+      u.ram.usedGB.toFixed(1) + ' of ' + u.ram.totalGB.toFixed(1) + ' GB in use; ' + SITES.local.name + ' ' + (u.ram.qwenGB * q).toFixed(1) + ' GB'));
     if (u.vram) {
-      card.appendChild(usageMeter('Graphics memory', u.vram.qwenPct * q, u.vram.usedPct,
-        'Qwen ' + (u.vram.qwenGB * q).toFixed(1) + ' GB (' + u.vram.qwenPct * q + '%)', u.vram.usedGB.toFixed(1) + ' of ' + u.vram.totalGB.toFixed(1) + ' GB · ' + u.vram.usedPct + '%'));
+      rows.appendChild(usageRow('VRAM', u.vram.usedPct, u.vram.qwenPct * q,
+        u.vram.usedGB.toFixed(1) + ' of ' + u.vram.totalGB.toFixed(1) + ' GB in use; ' + SITES.local.name + ' ' + (u.vram.qwenGB * q).toFixed(1) + ' GB'));
     }
-    card.appendChild(usageMeter('Graphics use', u.gpu.qwenPct * q, u.gpu.usedPct, 'Qwen ' + u.gpu.qwenPct * q + '%', u.gpu.usedPct + '%'));
+    rows.appendChild(usageRow('GPU', u.gpu.usedPct, u.gpu.qwenPct * q, 'In use ' + u.gpu.usedPct + '%; ' + SITES.local.name + ' ' + u.gpu.qwenPct * q + '%'));
     var pg = u.paging;
-    var paging = el('div', 'usage-paging' + (pg.active ? ' active' : ''));
-    paging.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h.01M11 12h6"/></svg>';
-    var pt = el('div', '');
-    var where = pg.drive ? (pg.systemDrive ? 'the system drive (' + pg.drive + ')' : pg.drive) : 'disk';
-    pt.appendChild(el('b', '', pg.active ? 'Paging to ' + where : 'Not paging'));
-    pt.appendChild(el('span', '', pg.active
-      ? pg.fileUsedGB.toFixed(1) + ' GB of the page file in use · ' + pg.readsPerSec + ' reads a second. Everything slows down: use a smaller size or close other apps.'
-      : (pg.drive ? 'Page file on ' + pg.drive + ' · ' + pg.fileUsedGB.toFixed(1) + ' GB in use' : 'No page file') + (pg.readsPerSec ? ' · ' + pg.readsPerSec + ' reads a second' : '')));
-    paging.appendChild(pt);
-    card.appendChild(paging);
+    rows.appendChild(usageRow('Paging', pg.filePct || 0, null,
+      (pg.drive ? 'Page file on ' + pg.drive + ': ' + pg.fileUsedGB.toFixed(1) + ' of ' + pg.fileSizeGB.toFixed(1) + ' GB in use' : 'No page file') + ' · ' + pg.readsPerSec + ' reads a second', pg.active));
+    rows.appendChild(speedRow());
+    card.appendChild(rows);
+    if (pg.active) card.appendChild(el('div', 'usage-warn', 'Paging to ' + (pg.drive || 'disk') + ', so everything slows down. Use a smaller size or close other apps.'));
+    var legend = el('div', 'usage-legend');
+    [['qwen', 'Qwen'], ['', 'Other apps']].forEach(function (x) {
+      var item = el('span', '');
+      item.appendChild(el('i', x[0]));
+      item.appendChild(document.createTextNode(x[1]));
+      legend.appendChild(item);
+    });
+    card.appendChild(legend);
     var acts = el('div', 'usage-actions');
     if (on) {
       var off = button('', 'usage-off', 'Stop ' + SITES.local.name + ' and free the memory it uses');
@@ -3371,9 +3523,8 @@
       off.appendChild(document.createTextNode('Turn off Qwen'));
       off.onclick = function () { turnOffLocal(off); };
       acts.appendChild(off);
-      acts.appendChild(document.createTextNode('Frees its memory now'));
     } else {
-      acts.appendChild(document.createTextNode('Starts with your next message to it (loading takes a minute or two).'));
+      acts.appendChild(document.createTextNode('Starts with your next message.'));
     }
     card.appendChild(acts);
   }
@@ -3407,6 +3558,8 @@
     state.localAi.loading = api.localAiCheck().then(function (info) {
       state.localAi.loading = null;
       state.localAi.info = info;
+      if (info && info.limits) state.localAi.limits = info.limits;
+      if (info && info.running && state.localAi.server === 'off') state.localAi.server = 'running';
       if (info && info.installing) state.localAi.progress = Object.assign({ variant: info.installing.variant }, info.installing.progress);
       if (!state.localAi.chosen && info) state.localAi.chosen = (info.installed && info.installed.variant) || info.assess.recommended || info.assess.variants[0].id;
       if (settingsOpen() && state.settingsSection === 'local') renderSettings();
@@ -3543,7 +3696,7 @@
     var st = el('div', 'local-status');
     st.appendChild(el('span', on ? 'dot-ok' : 'dot-idle'));
     st.appendChild(el('span', '', state.localAi.server === 'starting' ? 'Loading the model…'
-      : on ? 'Running' + (state.localAi.wordsPerSec ? ' · about ' + state.localAi.wordsPerSec + ' words a second' : '') : 'Off'));
+      : on ? 'Running' + (state.localAi.speed ? ' · ' + Math.round(state.localAi.speed.tps) + ' tokens/s' : '') : 'Off'));
     box.appendChild(st);
     box.appendChild(el('div', 'set-note', 'It starts when you open a chat with it and stops 10 minutes after the last answer, to give the memory back. Pick ' + SITES.local.name + ' under Models for a new chat.'));
     var acts = el('div', 'local-actions');
@@ -3608,7 +3761,10 @@
       else if (kind === 'delta') onLocalDelta(data);
       else if (kind === 'state') {
         state.localAi.server = data.state;
+        if (data.state === 'running' && data.ctx) state.localAi.limits = { ctx: data.ctx, ctxTrain: data.ctxTrain || 0 };
         if (data.state === 'off' && state.localAi.usage) state.localAi.usage.running = false;
+        if (data.state === 'running' && state.active && isLocalKey(state.active)) renderEnvironment();
+        renderComposer();
         if (settingsOpen() && state.settingsSection === 'local') renderSettings();
         var stateCard = $('local-usage');
         if (stateCard) paintLocalUsage(stateCard);
@@ -3625,8 +3781,10 @@
     api.localAiChats().then(function (list) {
       (list || []).forEach(function (c) {
         var chat = { id: Number(c.id), title: c.title || '', created: c.created, agentic: Boolean(c.agentic), sessionId: c.sessionId || null,
-          sessions: c.sessions || [], workspace: c.workspace || '', messages: (c.messages || []).map(function (m) { return { id: m.id, role: m.role, markdown: m.markdown, done: true }; }),
-          seq: Number(c.seq) || (c.messages || []).length, queued: '' };
+          sessions: c.sessions || [], workspace: c.workspace || '',
+          messages: (c.messages || []).map(function (m) { return { id: m.id, role: m.role, markdown: m.markdown, done: true, tokens: typeof m.tokens === 'number' ? m.tokens : null }; }),
+          seq: Number(c.seq) || (c.messages || []).length, queued: '',
+          prompt: typeof c.prompt === 'number' ? c.prompt : null, lastSent: Array.isArray(c.lastSent) ? c.lastSent : [], lastSystem: Boolean(c.lastSystem), dropped: Number(c.dropped) || 0 };
         localChats.set(chat.id, chat);
       });
       refreshLocal();
@@ -3883,7 +4041,12 @@
         });
       });
     });
-    if (p.agentic) {
+    if (p.agentic && p.site === 'local') {
+      // Its briefing is its system prompt: nothing to send or wait for.
+      chain = chain.then(function () { return reqRetry(key, 'agentic', { on: true }); }).then(function (r) {
+        if (!r.ok) throw new Error(r.message || 'Could not turn on Agentic mode.');
+      });
+    } else if (p.agentic) {
       chain = chain.then(function () {
         stage(p, 'Turning on Agentic mode…');
         return reqRetry(key, 'agentic', { on: true });
@@ -4004,9 +4167,10 @@
   function contextReminder(key) {
     var s = state.sessions.get(key);
     if (!s) return '';
-    var total = contextTotal(contextEstimate(s));
-    if (total < CONTEXT_MAX * CONTEXT_WARN) return '';
-    return '(WebLLM: this chat is near your context limit, about ' + tokens(total) + ' of ' + tokens(CONTEXT_MAX) + ' tokens. Keep STATUS.md in the project folder up to date after every step: what is done, what is next, decisions and open problems, so a new chat can continue from it.)';
+    var c = contextOf(s);
+    var total = c.total;
+    if (total < c.max * CONTEXT_WARN) return '';
+    return '(WebLLM: this chat is near your context limit, ' + (c.exact ? '' : 'about ') + tokens(total) + ' of ' + limit(c.max) + ' tokens. Keep STATUS.md in the project folder up to date after every step: what is done, what is next, decisions and open problems, so a new chat can continue from it.)';
   }
   function contextTotal(parts) {
     return CONTEXT_PARTS.reduce(function (sum, p) { return sum + parts[p.id]; }, 0);

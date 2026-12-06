@@ -74,13 +74,15 @@
     return 'about ' + h + ' h ' + Math.round((s - h * 3600) / 60) + ' min left';
   }
 
-  // Keeps the newest messages that fit, always with the first (the briefing).
-  function fit(messages, maxChars) {
-    var total = 0;
+  // Keeps the newest messages that fit in max, always with the first (the
+  // briefing). size(message) defaults to its characters.
+  function fit(messages, max, size) {
+    size = size || function (m) { return String(m.content || '').length; };
+    var total = messages.length ? size(messages[0]) : 0;
     var keep = [];
     for (var i = messages.length - 1; i >= 1; i--) {
-      total += String(messages[i].content || '').length;
-      if (total > maxChars && keep.length) break;
+      total += size(messages[i]);
+      if (total > max && keep.length) break;
       keep.unshift(messages[i]);
     }
     if (messages.length) keep.unshift(messages[0]);

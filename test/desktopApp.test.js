@@ -102,6 +102,8 @@ function boot(options = {}) {
       localAiWatch: (on) => { requests.push({ type: 'localAiWatch', on }); return Promise.resolve({ ok: true }); },
       localAiChat: (id, messages) => new Promise((resolve) => { requests.push({ type: 'localAiChat', id, messages }); localAnswers.push(resolve); }),
       localAiAbort: (id) => { requests.push({ type: 'localAiAbort', id }); return Promise.resolve({ ok: true }); },
+      // A stand-in tokenizer: a token for every 4 characters.
+      localAiTokens: (texts) => { requests.push({ type: 'localAiTokens', texts }); return Promise.resolve({ ok: true, counts: texts.map((t) => Math.ceil(t.length / 4)) }); },
       localAiChats: () => Promise.resolve(options.localChats || []),
       localAiSaveChat: (chat) => { requests.push({ type: 'localAiSaveChat', chat }); return Promise.resolve({ ok: true }); },
       localAiDeleteChat: (id) => { requests.push({ type: 'localAiDeleteChat', id }); return Promise.resolve({ ok: true }); },
@@ -824,22 +826,26 @@ describe('desktop app renderer', () => {
         ram: { totalGB: 31.9, usedGB: 25.9, usedPct: 81, qwenGB: 19.8, qwenPct: 62 },
         vram: { totalGB: 12, usedGB: 10.6, usedPct: 88, qwenGB: 9.5, qwenPct: 79 },
         gpu: { usedPct: 74, qwenPct: 71 },
-        paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.2, fileSizeGB: 2, readsPerSec: 0, active: false } });
-      const meters = () => app.$$('#local-usage .usage-meter').map((m) => [m.querySelector('b').textContent, m.querySelector('.usage-top span').textContent,
-        m.querySelector('.usage-legend').textContent, m.querySelector('.qwen').style.width, m.querySelector('.all').style.width]);
-      expect(meters()).toEqual([
-        ['Memory', '25.9 of 31.9 GB · 81%', 'Qwen 19.8 GB (62%)Everything else', '62%', '81%'],
-        ['Graphics memory', '10.6 of 12.0 GB · 88%', 'Qwen 9.5 GB (79%)Everything else', '79%', '88%'],
-        ['Graphics use', '74%', 'Qwen 71%Everything else', '71%', '74%']
+        paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.2, fileSizeGB: 2, filePct: 10, readsPerSec: 0, active: false } });
+      const rows = () => app.$$('#local-usage .usage-row:not(.usage-speed)').map((r) => [r.querySelector('b').textContent, r.querySelector('.usage-pct').textContent,
+        r.querySelector('.all').style.width, r.querySelector('.qwen') ? r.querySelector('.qwen').style.width : null]);
+      expect(rows()).toEqual([
+        ['RAM', '81%', '81%', '62%'],
+        ['VRAM', '88%', '88%', '79%'],
+        ['GPU', '74%', '74%', '71%'],
+        ['Paging', '10%', '10%', null]
       ]);
+      expect(app.$$('#local-usage .usage-row')[0].title).toBe('25.9 of 31.9 GB in use; Qwen4 35B 19.8 GB');
+      expect(app.$('#local-usage .usage-legend').textContent).toBe('QwenOther apps');
       expect(app.$('#local-usage .usage-state').textContent).toBe('Running');
-      expect(app.$('#local-usage .usage-paging').textContent).toBe('Not payingPage file on C: · 0.2 GB in use'.replace('paying', 'paging'));
+      expect(app.$('#local-usage .usage-warn')).toBe(null);
       // Paging to the system drive.
       app.local('usage', { running: true, ram: { totalGB: 31.9, usedGB: 31, usedPct: 97, qwenGB: 22.4, qwenPct: 70 }, vram: null,
-        gpu: { usedPct: 45, qwenPct: 42 }, paging: { drive: 'C:', systemDrive: true, fileUsedGB: 2.9, fileSizeGB: 4, readsPerSec: 840, active: true } });
-      expect(app.$('#local-usage .usage-paging').classList.contains('active')).toBe(true);
-      expect(app.$('#local-usage .usage-paging b').textContent).toBe('Paging to the system drive (C:)');
-      expect(app.$('#local-usage .usage-paging span').textContent).toContain('2.9 GB of the page file in use · 840 reads a second.');
+        gpu: { usedPct: 45, qwenPct: 42 }, paging: { drive: 'C:', systemDrive: true, fileUsedGB: 2.9, fileSizeGB: 4, filePct: 73, readsPerSec: 840, active: true } });
+      expect(rows().map((r) => r[0])).toEqual(['RAM', 'GPU', 'Paging']);
+      expect(app.$('#local-usage .usage-row.warn b').textContent).toBe('Paging');
+      expect(app.$('#local-usage .usage-row.warn .usage-pct').textContent).toBe('73%');
+      expect(app.$('#local-usage .usage-warn').textContent).toBe('Paging to C:, so everything slows down. Use a smaller size or close other apps.');
       // Turn off: a warning first; Cancel keeps it running.
       app.$('#local-usage .usage-off').click();
       expect(app.$('#modal h2').textContent).toBe('Turn off Qwen4 35B?');
@@ -853,8 +859,9 @@ describe('desktop app renderer', () => {
       await app.until(() => app.requests.some((r) => r.type === 'localAiStop'));
       await app.flush();
       expect(app.$('#local-usage .usage-state').textContent).toBe('Off');
-      expect(app.$('#local-usage .usage-actions').textContent).toContain('Starts with your next message to it');
-      expect(app.$('#local-usage .usage-legend').textContent).toContain('Qwen 0.0 GB (0%)');
+      expect(app.$('#local-usage .usage-actions').textContent).toBe('Starts with your next message.');
+      expect(app.$('#local-usage .usage-speed').textContent).toBe('Speed—');
+      expect(app.$$('#local-usage .usage-row .qwen').map((q) => q.style.width)).toEqual(['0%', '0%']);
       // Another panel: the monitor stops.
       app.$('.seg-btn[data-panel=terminal]').click();
       expect(app.requests.filter((r) => r.type === 'localAiWatch').at(-1)).toEqual({ type: 'localAiWatch', on: false });
@@ -884,20 +891,36 @@ describe('desktop app renderer', () => {
       app.$('.mode[data-mode=agentic]').click();
       app.$('#input').value = 'What day is it?';
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
-      // Agentic: the briefing goes first.
+      // Agentic: the briefing is the system prompt, written for a model on this PC.
       await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
       const first = app.requests.find((r) => r.type === 'localAiChat');
+      expect(first.messages.map((m) => m.role)).toEqual(['system', 'user']);
       expect(first.messages[0].content).toMatch(/^LLM2Shell Agentic mode is active/);
+      expect(first.messages[0].content).toContain('You keep about 32K tokens of this chat in mind.');
+      expect(first.messages[0].content).not.toMatch(/screenshot|Ready\./);
+      expect(first.messages[1].content).toMatch(/^What day is it\?/);
       expect(app.$$('#tab-list .chat-group').map((g) => g.textContent)).toEqual(['This PC']);
-      app.local('delta', { id: first.id, text: 'Ready.' });
-      app.localAnswers.shift()({ ok: true, text: 'Ready.' });
-      // Then your message; the answer streams in.
-      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 2);
-      const second = app.requests.filter((r) => r.type === 'localAiChat')[1];
-      expect(second.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
-      expect(second.messages[2].content).toMatch(/^What day is it\?/);
-      app.local('delta', { id: second.id, text: 'Checking.\n```powershell\nGet-Date\n```' });
-      app.localAnswers.shift()({ ok: true });
+      expect(app.$('#btn-open-tab').hidden).toBe(true); // no browser tab to open
+      expect(app.$('#btn-refresh').hidden).toBe(true);
+      // The answer streams in, with its speed.
+      app.local('usage', { running: true, ram: { totalGB: 32, usedGB: 20, usedPct: 63, qwenGB: 14, qwenPct: 44 }, vram: null,
+        gpu: { usedPct: 70, qwenPct: 68 }, paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.1, fileSizeGB: 2, filePct: 5, readsPerSec: 0, active: false } });
+      app.local('delta', { id: first.id, text: 'Checking.\n```powershell\nGet-Date\n```', speed: 23.6 });
+      await app.until(() => app.$('#local-usage .usage-speed') && app.$('#local-usage .usage-speed').textContent === 'Speed24 tokens/s');
+      // The best speed so far is the bar's end: full and green.
+      expect(app.$('#local-usage .usage-speed .speed').style.width).toBe('100%');
+      expect(app.$('#local-usage .usage-speed .speed').style.background).toMatch(/hsl\(120|rgb\(/);
+      app.local('delta', { id: first.id, speed: 11.8 });
+      await app.until(() => app.$('#local-usage .usage-speed').textContent === 'Speed12 tokens/s');
+      expect(app.$('#local-usage .usage-speed .speed').style.width).toBe('50%');
+      expect(app.$('#local-usage .usage-speed').title).toBe('Best on this PC: 24 tokens/s');
+      app.localAnswers.shift()({ ok: true, usage: { prompt: 5000, completion: 40, total: 5040 } });
+      // The model counts the chat: the Context card is exact.
+      await app.until(() => app.requests.some((r) => r.type === 'localAiTokens'));
+      await app.until(() => app.$('.ctx-total') && app.$('.ctx-total').textContent === '5.0K');
+      expect(app.$$('.env-title').map((t) => t.textContent)).toContain('Context');
+      expect(app.$('.ctx-of').textContent).toBe('of 32K · 15%');
+      expect(app.$('#local-usage .usage-speed').textContent).toBe('Speed12 tokens/s');
       // Its command runs through the bridge, as Agentic, for this chat.
       await app.until(() => app.sent.some((m) => m.type === 'run.any'));
       const run = app.sent.find((m) => m.type === 'run.any');
@@ -905,16 +928,45 @@ describe('desktop app renderer', () => {
       expect(run.key).toMatch(/^local:\d+$/);
       app.event({ type: 'term', key: run.key, source: 'agentic', event: { type: 'result', reqId: run.reqId, command: 'Get-Date', exitCode: 0, stdout: 'Saturday\n', stderr: '' } });
       // The result goes back to the model.
-      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 3);
-      const third = app.requests.filter((r) => r.type === 'localAiChat')[2];
-      expect(third.messages.at(-1).content).toMatch(/^### LLM2Shell result\n\n\*\*Status:\*\* success · \*\*Exit code:\*\* 0/);
-      expect(third.messages.at(-1).content).toContain('Saturday');
+      await app.until(() => app.requests.filter((r) => r.type === 'localAiChat').length === 2);
+      const second = app.requests.filter((r) => r.type === 'localAiChat')[1];
+      expect(second.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+      expect(second.messages.at(-1).content).toMatch(/^### LLM2Shell result\n\n\*\*Status:\*\* success · \*\*Exit code:\*\* 0/);
+      expect(second.messages.at(-1).content).toContain('Saturday');
       app.localAnswers.shift()({ ok: true });
-      await app.until(() => app.requests.some((r) => r.type === 'localAiSaveChat' && r.chat.messages.length === 6));
+      await app.until(() => app.requests.some((r) => r.type === 'localAiSaveChat' && r.chat.messages.length === 4));
       // Closing deletes it.
       app.$('.tab-row .tab-close').click();
       await app.until(() => app.requests.some((r) => r.type === 'localAiDeleteChat'));
       expect(app.$('#tab-list .tab-row')).toBeNull();
+    });
+
+    it('lists Qwen greyed out until it is installed', async () => {
+      const app = boot({ localAi: () => info() });
+      online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      app.$('#btn-model').click();
+      const item = app.$$('#model-menu .site-item').find((b) => b.querySelector('.m-label').textContent === 'Qwen4 35B');
+      expect(item.disabled).toBe(true);
+      expect(item.querySelector('.m-detail').textContent).toBe('Install in Settings › Local AI');
+    });
+
+    it('warns while you type that sending loads Qwen, unless it is already loaded', async () => {
+      const app = boot({ localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
+      online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      pickSite(app, 'qwen4 35b');
+      expect(app.$('#welcome-note').textContent).toBe(''); // nothing about browsers
+      expect(app.$('#load-note').hidden).toBe(true);
+      app.$('#input').value = 'Hello';
+      app.$('#input').dispatchEvent(new app.win.Event('input'));
+      expect(app.$('#load-note').hidden).toBe(false);
+      expect(app.$('#load-note').textContent).toBe('Sending loads Qwen4 35B into memory.');
+      // Another chat has it loaded: no warning.
+      app.local('state', { state: 'running', port: 5000, ctx: 131072, ctxTrain: 1048576 });
+      expect(app.$('#load-note').hidden).toBe(true);
     });
   });
 

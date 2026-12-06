@@ -192,6 +192,66 @@ describe('local AI: the model server', () => {
     expect(events).toEqual([{ choices: [{ delta: { content: 'Hel' } }] }, { choices: [{ delta: { reasoning_content: 'hmm' } }] }, null]);
   });
 
+  it('sets the context from graphics memory, within what the model was trained for', () => {
+    expect(L.contextFor(24)).toBe(262144);
+    expect(L.contextFor(12)).toBe(131072);
+    expect(L.contextFor(8)).toBe(65536);
+    expect(L.contextFor(4)).toBe(32768);
+    expect(L.contextFor(0)).toBe(32768);
+    expect(L.contextFor(24, 65536)).toBe(65536);
+  });
+
+  it('reports its context, exact token use, live speed and token counts', async () => {
+    const root = tmp();
+    const variant = L.VARIANTS.find((v) => v.id === 'UD-Q3_K_XL');
+    fs.mkdirSync(L.runtimeDir(root, 'cpu'), { recursive: true });
+    fs.writeFileSync(path.join(L.runtimeDir(root, 'cpu'), 'llama-server.exe'), 'exe');
+    fs.writeFileSync(path.join(root, 'installed.json'), JSON.stringify({ variant: variant.id, build: 'cpu' }));
+    let fake = null;
+    let asked = null;
+    let chatBody = null;
+    // A stand-in llama-server on the port the app picks.
+    const spawn = (exe, args) => {
+      const port = Number(args[args.indexOf('--port') + 1]);
+      const key = args[args.indexOf('--api-key') + 1];
+      asked = Number(args[args.indexOf('-c') + 1]);
+      fake = http.createServer((req, res) => {
+        if (req.url === '/health') { res.writeHead(200); res.end('{}'); return; }
+        if (req.headers.authorization !== 'Bearer ' + key) { res.writeHead(401); res.end(); return; }
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          if (req.url === '/v1/models') { res.writeHead(200); res.end(JSON.stringify({ data: [{ meta: { n_ctx: asked, n_ctx_train: 1048576 } }] })); return; }
+          if (req.url === '/tokenize') { res.writeHead(200); res.end(JSON.stringify({ tokens: new Array(JSON.parse(body).content.length).fill(1) })); return; }
+          chatBody = JSON.parse(body);
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('data: {"choices":[{"delta":{"content":"Hi"}}],"timings":{"predicted_per_second":24.5}}\n\n');
+          res.write('data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":2,"total_tokens":122}}\n\n');
+          res.end('data: [DONE]\n\n');
+        });
+      });
+      fake.listen(port, '127.0.0.1');
+      const child = new (require('events').EventEmitter)();
+      child.pid = 4242;
+      child.kill = () => { fake.close(); child.emit('exit', 0); };
+      return child;
+    };
+    const states = [];
+    const srv = L.createServer({ root, spawn, context: async () => L.contextFor(12), onState: (st) => states.push(st) });
+    expect(await srv.tokenize(['x'])).toMatchObject({ ok: false }); // counting never loads the model
+    expect(await srv.start()).toMatchObject({ ok: true, ctx: 131072, ctxTrain: 1048576 });
+    expect(asked).toBe(131072);
+    expect(states.at(-1)).toMatchObject({ state: 'running', ctx: 131072, ctxTrain: 1048576 });
+    const speeds = [];
+    const r = await srv.chat({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'hello' }], onSpeed: (v) => speeds.push(v) });
+    expect(r).toEqual({ ok: true, text: 'Hi', usage: { prompt: 120, completion: 2, total: 122 }, ctx: 131072 });
+    expect(speeds).toEqual([24.5]);
+    expect(chatBody).toMatchObject({ stream: true, stream_options: { include_usage: true }, timings_per_token: true });
+    expect(await srv.tokenize(['hello', 'abc'])).toEqual({ ok: true, counts: [5, 3] });
+    srv.stop();
+    expect(srv.limits()).toBe(null);
+  });
+
   it('says when nothing is installed', async () => {
     const srv = L.createServer({ root: tmp() });
     expect(await srv.start()).toMatchObject({ ok: false, message: expect.stringContaining('not installed') });
@@ -214,14 +274,14 @@ describe('local AI: use of this PC', () => {
       ram: { totalGB: 32, usedGB: 26, usedPct: 81, qwenGB: 19.8, qwenPct: 62 },
       vram: { totalGB: 12, usedGB: 10.6, usedPct: 88, qwenGB: 9.5, qwenPct: 79 },
       gpu: { usedPct: 74, qwenPct: 71 },
-      paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.2, fileSizeGB: 2, readsPerSec: 12, active: false }
+      paging: { drive: 'C:', systemDrive: true, fileUsedGB: 0.2, fileSizeGB: 2, filePct: 10, readsPerSec: 12, active: false }
     });
   });
 
   it('says when the system is paging, and to which drive', () => {
     const u = L.usageFrom({ pid: 0, pages: 840, pagefile: 'C:\\pagefile.sys', pagefileMB: 2970, pagefileSizeMB: 4096 }, totals);
     expect(u.running).toBe(false);
-    expect(u.paging).toEqual({ drive: 'C:', systemDrive: true, fileUsedGB: 2.9, fileSizeGB: 4, readsPerSec: 840, active: true });
+    expect(u.paging).toEqual({ drive: 'C:', systemDrive: true, fileUsedGB: 2.9, fileSizeGB: 4, filePct: 73, readsPerSec: 840, active: true });
     expect(L.usageFrom({ pages: 0, pagefile: 'D:\\pagefile.sys' }, totals).paging.systemDrive).toBe(false);
   });
 

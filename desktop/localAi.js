@@ -266,7 +266,7 @@ async function download(entry, dest, opts) {
       res.on('data', (chunk) => { hash.update(chunk); if (onBytes) onBytes(chunk.length); });
       res.on('error', reject);
       out.on('error', reject);
-      out.on('finish', resolve);
+      out.on('close', resolve); // after the file is closed, so it can be renamed, unpacked or deleted
       res.pipe(out);
     });
   }
@@ -296,10 +296,19 @@ function reuseSame(root, entry, dest) {
   return false;
 }
 
+// Windows' own tar (bsdtar) reads zips and "C:\..." paths. A tar found first on
+// PATH, such as Git's GNU tar, takes "C:" for a remote host and fails.
+function tarCommand(platform, env, exists) {
+  if ((platform || process.platform) !== 'win32') return 'tar';
+  const e = env || process.env;
+  const own = path.win32.join(e.SystemRoot || e.windir || 'C:\\Windows', 'System32', 'tar.exe');
+  return (exists || fs.existsSync)(own) ? own : 'tar';
+}
+
 function extract(zip, dir, execFile) {
   fs.mkdirSync(dir, { recursive: true });
   return new Promise((resolve, reject) => {
-    (execFile || cp.execFile)('tar', ['-xf', zip, '-C', dir], { windowsHide: true, timeout: 300000 }, (error) => {
+    (execFile || cp.execFile)(tarCommand(), ['-xf', zip, '-C', dir], { windowsHide: true, timeout: 300000 }, (error) => {
       if (error) reject(new Error('Could not unpack ' + path.basename(zip) + ': ' + error.message));
       else resolve();
     });
@@ -621,5 +630,5 @@ module.exports = {
   MODEL, VARIANTS, BUILDS, RUNTIME_TAG, HEADROOM_GB, MIN_RAM_GB,
   homeRoot, parseGpus, detectSystem, pickBuild, assess, readInstalled, install, uninstall, download,
   serverArgs, sseParser, createServer, modelPath, runtimeDir,
-  usageFrom, createMonitor, MONITOR_SCRIPT, PAGING_READS
+  usageFrom, createMonitor, MONITOR_SCRIPT, PAGING_READS, tarCommand
 };

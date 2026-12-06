@@ -166,6 +166,12 @@ describe('local AI: install', () => {
     expect(fs.readdirSync(root)).toEqual([]);
   });
 
+  it("unpacks with Windows' own tar, not one found first on PATH", () => {
+    expect(L.tarCommand('win32', { SystemRoot: 'D:\\Win' }, () => true)).toBe('D:\\Win\\System32\\tar.exe');
+    expect(L.tarCommand('win32', {}, () => false)).toBe('tar');
+    expect(L.tarCommand('linux', {}, () => true)).toBe('tar');
+  });
+
   it('refuses unknown sizes and builds', async () => {
     await expect(L.install({ root: tmp(), variantId: 'huge', build: 'cpu' })).rejects.toThrow('Unknown size');
     await expect(L.install({ root: tmp(), variantId: 'UD-Q3_K_XL', build: 'tpu' })).rejects.toThrow('Unknown llama.cpp build');

@@ -42,9 +42,21 @@ describe('background apps', () => {
     const executor = fakeExecutor();
     const apps = new BackgroundApps({ executor });
     const app = apps.start({ command: 'python game.py', cwd: '.' });
+    // No process number, so nothing real is stopped by this test.
+    apps.apps.get(app.id).child = { kill() {} };
     expect(apps.stop(999)).toBe(false);
     expect(apps.stop(app.id)).toBe(true);
     expect(apps.apps.get(app.id).stoppedByUser).toBe(true);
+  });
+
+  it('stops every app when the bridge shuts down, and says when that is done', async () => {
+    const executor = fakeExecutor();
+    const apps = new BackgroundApps({ executor });
+    const a = apps.start({ command: 'npm run dev', cwd: '.' });
+    const b = apps.start({ command: 'node server.js', cwd: '.' });
+    for (const app of [a, b]) apps.apps.get(app.id).child = { kill() {} };
+    await apps.stopAll();
+    expect([a, b].map((app) => apps.apps.get(app.id).stoppedByUser)).toEqual([true, true]);
   });
 });
 

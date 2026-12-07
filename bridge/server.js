@@ -753,7 +753,7 @@ function createBridgeServer(options = {}) {
             wss.close(() => server.close(() => r()));
           });
           tools.close();
-          apps.stopAll();
+          await apps.stopAll();
           await folderWrites.configure('');
         }
       });
@@ -768,12 +768,20 @@ if (require.main === module) {
     process.argv.includes('--agentic') || process.argv.includes('--allow-any-command') ||
     process.env.AWT_AGENTIC === '1' || process.env.AWT_ALLOW_ANY_COMMAND === '1';
   const bridge = createBridgeServer({ port, allowAnyCommand, useDefaultFolder: true });
-  // Stop MCP servers with the bridge.
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(signal, () => {
-      bridge.then((b) => b.close()).finally(() => process.exit(0));
-      setTimeout(() => process.exit(0), 2000).unref();
-    });
+  // Stop MCP servers and background apps with the bridge.
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    bridge.then((b) => b.close()).finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, shutdown);
+  // Started by the desktop app: it asks us to shut down, and when the app
+  // is gone (closed or crashed) the channel closes and we shut down too.
+  if (process.send) {
+    process.on('message', (msg) => { if (msg && msg.type === 'shutdown') shutdown(); });
+    process.on('disconnect', shutdown);
   }
   bridge
     .then(({ port: actual, token }) => {

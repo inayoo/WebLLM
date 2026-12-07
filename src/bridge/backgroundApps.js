@@ -66,19 +66,27 @@ class BackgroundApps {
   stop(id) {
     const app = this.apps.get(Number(id));
     if (!app) return false;
-    app.stoppedByUser = true;
-    const pid = app.child && app.child.pid;
-    if (!pid) return true;
-    if (process.platform === 'win32') {
-      cp.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
-    } else {
-      try { process.kill(-pid, 'SIGTERM'); } catch (_) { try { app.child.kill('SIGTERM'); } catch (_) {} }
-    }
+    this.kill(app);
     return true;
   }
 
+  // Resolves once the stop has been carried out.
+  kill(app) {
+    app.stoppedByUser = true;
+    const pid = app.child && app.child.pid;
+    if (!pid) return Promise.resolve();
+    if (process.platform === 'win32') {
+      return new Promise((resolve) => {
+        cp.execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+      });
+    }
+    try { process.kill(-pid, 'SIGTERM'); } catch (_) { try { app.child.kill('SIGTERM'); } catch (_) {} }
+    return Promise.resolve();
+  }
+
+  // Every app, for when the bridge shuts down; resolves when they are stopped.
   stopAll() {
-    for (const id of this.apps.keys()) this.stop(id);
+    return Promise.all([...this.apps.values()].map((app) => this.kill(app)));
   }
 
   list() {

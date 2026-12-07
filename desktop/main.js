@@ -414,8 +414,8 @@ ipcMain.handle('app:stopBridge', async () => {
   child.stoppedByApp = true;
   await new Promise((resolve) => {
     child.once('exit', resolve);
-    try { child.kill(); } catch (_) { resolve(); }
-    setTimeout(resolve, 3000);
+    endBridge(child);
+    setTimeout(() => { try { child.kill(); } catch (_) {} resolve(); }, 3000);
   });
   return { ok: true };
 });
@@ -436,8 +436,8 @@ ipcMain.handle('app:restartBridge', async (_event, { agentic } = {}) => {
   child.stoppedByApp = true;
   await new Promise((resolve) => {
     child.once('exit', resolve);
-    try { child.kill(); } catch (_) { resolve(); }
-    setTimeout(resolve, 3000);
+    endBridge(child);
+    setTimeout(() => { try { child.kill(); } catch (_) {} resolve(); }, 3000);
   });
   // Give the port a moment to close before the new bridge binds it.
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -492,7 +492,9 @@ async function startBridgeChild(agentic, restarting) {
     const child = cp.spawn(process.execPath, [script].concat(agentic === true ? ['--agentic'] : []), {
       cwd: path.join(__dirname, '..'),
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AWT_PORT: String(port) },
-      stdio: ['ignore', log, log],
+      // The channel lets the bridge shut down cleanly (stopping the apps the
+      // AI started), and tells it when the app is gone.
+      stdio: ['ignore', log, log, 'ipc'],
       windowsHide: true
     });
     bridgeChild = child;
@@ -509,6 +511,14 @@ async function startBridgeChild(agentic, restarting) {
   } finally {
     bridgeStarting = false;
   }
+}
+// Ask the bridge to shut down: it stops the apps the AI started, then exits.
+// Killing it outright on Windows skips that and leaves them running.
+function endBridge(child) {
+  try {
+    if (child.connected) { child.send({ type: 'shutdown' }); return; }
+  } catch (_) {}
+  try { child.kill(); } catch (_) {}
 }
 function bridgePortFile() {
   return path.join(app.getPath('userData'), 'bridge-port');
@@ -754,7 +764,7 @@ ipcMain.handle('update:install', () => {
 });
 
 app.on('will-quit', () => {
-  if (bridgeChild) { try { bridgeChild.kill(); } catch (_) {} }
+  if (bridgeChild) endBridge(bridgeChild);
 });
 
 // At launch the installed app first looks for an update in a small window of

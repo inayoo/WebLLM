@@ -1015,6 +1015,40 @@ describe('Gemini command automation', () => {
       expect(runRequests('awt:run.any').at(-1).command).toBe('mkdir build');
     });
 
+    describe('a message the site did not take', () => {
+      beforeAll(() => { siteExtra = { retrySend: '.retry' }; });
+      afterAll(() => { siteExtra = null; });
+      afterEach(() => vi.restoreAllMocks());
+
+      it('is sent again with the site’s retry button, a few seconds apart, three times at most', () => {
+        let clock = 1000000;
+        vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        allowAny();
+        pressed(anyToggle);
+        const query = doc.createElement('user-query');
+        query.innerHTML = '<div class="query-text">### LLM2Shell result</div>\n<span>Validation failed</span>';
+        let clicks = 0;
+        const retry = doc.createElement('button');
+        retry.className = 'retry';
+        retry.addEventListener('click', () => clicks++);
+        query.appendChild(retry);
+        composer.before(query);
+        const notes = () => app.calls.filter((m) => m.type === 'awt:notice').map((m) => m.text);
+        advanceAutoRun();
+        expect(clicks).toBe(0); // the page settles first
+        clock += 2500;
+        advanceAutoRun();
+        expect(clicks).toBe(1);
+        expect(notes()).toContain('Gemini did not take your message (Validation failed), so WebLLM sent it again.');
+        clock += 1000;
+        advanceAutoRun();
+        expect(clicks).toBe(1);
+        for (let i = 0; i < 4; i++) { clock += 6000; advanceAutoRun(); }
+        expect(clicks).toBe(3);
+        expect(notes().at(-1)).toBe('Gemini still did not take your message (Validation failed). Send it again in a moment.');
+      });
+    });
+
     describe('a site that gives the whole chat as data (DeepSeek)', () => {
       const turns = [
         { key: '1', user: true, markdown: 'first', files: [], done: true },

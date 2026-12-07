@@ -125,7 +125,7 @@
   }
   function onTick() {
     noteReplyEnd();
-    if (!state.autoRun) { try { checkLoop(); } catch (e) { /* the next tick retries */ } }
+    if (!state.autoRun) { try { checkLoop(); checkFailedSend(); } catch (e) { /* the next tick retries */ } }
     // Let pageMain.js run the page's own due timers and frames too.
     if (state.config.mirror && tabHidden()) {
       try { window.postMessage({ source: 'llm2shell', type: 'pump' }, '*'); } catch (e) {}
@@ -1580,6 +1580,7 @@
     resetModesForNavigation();
     noteReplyEnd();
     checkLoop();
+    checkFailedSend();
     var autoRun = state.autoRun;
     if (!autoRun || autoRun.pending) return;
 
@@ -1795,6 +1796,37 @@
     var tries = g && g.count === count && g.chat === chatIdFromUrl() ? g.tries + 1 : 1;
     state.loop = { response: response, text: text, step: 'stop', tries: tries, count: count, chat: chatIdFromUrl() };
     checkLoop();
+  }
+
+  // ------------------------------------------------------ failed sends
+  // DeepSeek sometimes does not take a message ("Validation failed") and
+  // puts a retry button on it. WebLLM clicks it, a few seconds apart, up to
+  // SEND_TRIES times for the same message.
+  var SEND_TRIES = 3;
+  function checkFailedSend() {
+    var cfg = state.config;
+    if (!cfg.retrySend || !cfg.mirror || geminiBusy()) return;
+    var turns = document.querySelectorAll(cfg.mirror.turn);
+    var last = turns[turns.length - 1];
+    var retry = last && last.matches(cfg.mirror.user) ? last.querySelector(cfg.retrySend) : null;
+    if (!retry) return; // tries stay with the message, which may fail again
+    var now = Date.now();
+    var key = (cfg.mirror.key && last.getAttribute(cfg.mirror.key)) || ((last.querySelector(cfg.mirror.userText) || last).textContent || '').slice(0, 200);
+    var f = state.failedSend;
+    if (!f || f.key !== key) f = state.failedSend = { key: key, tries: 0, at: now };
+    if (now - f.at < (f.tries ? 5000 : 2000)) return; // let the page settle first
+    var why = ((last.innerText || last.textContent || '').match(/[^\n]*(failed|error)[^\n]*/i) || [''])[0].trim();
+    if (f.tries >= SEND_TRIES) {
+      if (!f.told) {
+        f.told = true;
+        loopNotice(ai() + ' still did not take your message' + (why ? ' (' + why + ')' : '') + '. Send it again in a moment.');
+      }
+      return;
+    }
+    f.tries++;
+    f.at = now;
+    retry.click();
+    loopNotice(ai() + ' did not take your message' + (why ? ' (' + why + ')' : '') + ', so WebLLM sent it again.');
   }
 
   // Some models (DeepSeek) sometimes write their own built-in tool-call

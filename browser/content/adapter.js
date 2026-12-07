@@ -978,12 +978,17 @@
     limits = limits || { stdout: 10000, stderr: 4000 };
     var status;
     if (rec.multiple) status = 'not executed (more than one shell block)';
+    else if (rec.toolFormat) status = 'not executed (not a shell block)';
     else if (rec.sandbox) status = 'not allowed (sandbox)';
     else if (rec.invalid) status = 'not executed (malformed syntax)';
     else if (rec.timedOut) status = 'timed out';
     else status = rec.exitCode === 0 ? 'success' : 'failed';
 
     var lines = ['### LLM2Shell result', ''];
+    if (rec.toolFormat) {
+      lines.push(toolFormatNote(rec), '', '**Status:** ' + status);
+      return lines.join('\n');
+    }
     if (rec.multiple) {
       lines.push(multipleNote(rec), '', '**Status:** ' + status, '',
         'Put the whole step in one shell block (join commands with `;` or `&&`), wait for its result, then send the next step.');
@@ -1256,6 +1261,7 @@
   }
 
   function resultSummary(rec, attached, failed) {
+    if (rec.toolFormat) return toolFormatNote(rec) + ' Details are in ' + attached[0] + '.';
     if (rec.multiple) {
       return multipleNote(rec) + ' Send the step again as a single shell block. Details are in ' + attached[0] + '.';
     }
@@ -1604,7 +1610,10 @@
     }
 
     var block = firstAutomationBlock(response, autoRun);
-    if (!block) return;
+    if (!block) {
+      if (autoRun.unrestricted) checkToolFormat(autoRun, response, replyKey);
+      return;
+    }
     var pre = block.pre;
     var lang = block.lang;
     var command = blockText(pre);
@@ -1713,6 +1722,43 @@
   function multipleNote(rec) {
     return 'Not executed: your reply had ' + rec.multiple + ' shell blocks, and WebLLM runs only one shell block per reply. ' +
       'None of them ran. This may have been unintentional, or you may have lost track of the WebLLM instructions.';
+  }
+
+  // Some models (DeepSeek) sometimes write their own built-in tool-call
+  // markup instead of a shell block. Nothing runs; once the reply has
+  // settled, the AI is told to send the step as a shell block.
+  function toolFormatName(response) {
+    var text = response.textContent || '';
+    if (!/DSML|<\s*\/?\s*(?:function_calls|tool_calls?)\b/i.test(text)) return null;
+    if (!/invoke\s+name\s*=|function_calls|tool_calls?\b/i.test(text)) return null;
+    var name = /invoke\s+name\s*=\s*["']([\w.-]+)/i.exec(text);
+    return name ? name[1] : 'tool call';
+  }
+  function checkToolFormat(autoRun, response, replyKey) {
+    var name = toolFormatName(response);
+    if (!name) return;
+    var sig = (response.textContent || '').length;
+    var seen = autoRun.candidate;
+    if (!seen || seen.response !== response || seen.command !== sig || seen.lang !== 'toolformat') {
+      autoRun.candidate = { response: response, command: sig, lang: 'toolformat' };
+      return;
+    }
+    autoRun.seen.add(response);
+    if (replyKey) (autoRun.seenKeys = autoRun.seenKeys || new Set()).add(replyKey);
+    autoRun.candidate = null;
+    var text = 'Agentic mode did not run this reply: it used a built-in tool call instead of a shell block. ' + ai() + ' was told.';
+    appendOut('[LLM2Shell] ' + text + '\n', 'stderr');
+    quietRuntime({ type: 'awt:notice', level: 'info', text: text });
+    var autoSend = state.autoSend;
+    if (!autoSend || autoSend.pending) return;
+    var rec = { reqId: 'toolformat_' + Date.now(), toolFormat: name, exitCode: null, stdout: '', stderr: '' };
+    autoSend.pending = { reqId: rec.reqId };
+    sendResultAutomatically(rec);
+  }
+  function toolFormatNote(rec) {
+    var tool = /^llm2shell[_-]/i.test(rec.toolFormat) ? '`llm2shell ' + rec.toolFormat.replace(/^llm2shell[_-]/i, '').replace(/_/g, '-') + ' ...`' : 'the command';
+    return 'Not executed: your reply used a built-in tool call (' + rec.toolFormat + '), which WebLLM cannot run. ' +
+      'WebLLM runs only a fenced shell code block. Send the step again as one shell block with ' + tool + ' in it.';
   }
 
   function refuseMultipleBlocks(count) {

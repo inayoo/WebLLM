@@ -1988,7 +1988,10 @@
     if (!view) return;
     var visible = state.drawer && state.panel === 'environment';
     if (envTimer && !visible) { clearInterval(envTimer); envTimer = null; }
-    watchLocalUsage(visible && localInstalled() && !document.hidden);
+    // Only a chat with the model on this PC (or a new one with it picked) shows its card.
+    var tab = activeTab();
+    var localChat = tab ? siteOf(tab) === 'local' : state.newSite === 'local';
+    watchLocalUsage(visible && localChat && localInstalled() && !document.hidden);
     if (!visible) return;
     if (!envTimer) envTimer = setInterval(tickApps, 1000);
     view.innerHTML = '';
@@ -2004,7 +2007,7 @@
     var info = cached && cached.info;
     if (info && info.remote) view.appendChild(gitCard(folder, info));
     view.appendChild(contextCard());
-    var usageBox = localUsageCard();
+    var usageBox = localChat ? localUsageCard() : null;
     if (usageBox) view.appendChild(usageBox);
     view.appendChild(appsCard());
   }
@@ -3516,8 +3519,8 @@
     if (tps > best) { best = tps; store.set('webllm.localBestSpeed', String(Math.round(tps * 10) / 10)); }
     return best;
   }
-  function speedRow() {
-    var sp = state.localAi.speed;
+  function speedRow(on) {
+    var sp = on ? state.localAi.speed : null;
     var best = localBest(sp ? sp.tps : 0);
     var row = el('div', 'usage-row usage-speed');
     row.title = best ? 'Best on this PC: ' + Math.round(best) + ' tokens/s' : '';
@@ -3589,7 +3592,7 @@
     var pg = u.paging;
     rows.appendChild(usageRow('Paging', pg.filePct || 0, null,
       (pg.drive ? 'Page file on ' + pg.drive + ': ' + pg.fileUsedGB.toFixed(1) + ' of ' + pg.fileSizeGB.toFixed(1) + ' GB in use' : 'No page file') + ' · ' + pg.readsPerSec + ' reads a second', pg.active));
-    rows.appendChild(speedRow());
+    rows.appendChild(speedRow(on));
     card.appendChild(rows);
     if (pg.active) card.appendChild(el('div', 'usage-warn', 'Paging to ' + (pg.drive || 'disk') + ', so everything slows down. Use a smaller size or close other apps.'));
     var legend = el('div', 'usage-legend');
@@ -3627,6 +3630,7 @@
       localChats.forEach(function (c) { if (c.replyId && api.localAiAbort) api.localAiAbort(c.replyId); if (c.working) c.stopStep = true; });
       api.localAiStop().then(function () {
         state.localAi.server = 'off';
+        state.localAi.speed = null;
         if (state.localAi.usage) state.localAi.usage.running = false;
         toast(SITES.local.name + ' is off; its memory is free.');
         var card = $('local-usage');
@@ -3846,7 +3850,7 @@
       else if (kind === 'state') {
         state.localAi.server = data.state;
         if (data.state === 'running' && data.ctx) state.localAi.limits = { ctx: data.ctx, ctxTrain: data.ctxTrain || 0 };
-        if (data.state === 'off' && state.localAi.usage) state.localAi.usage.running = false;
+        if (data.state === 'off') { state.localAi.speed = null; if (state.localAi.usage) state.localAi.usage.running = false; }
         if (data.state === 'running' && state.active && isLocalKey(state.active)) renderEnvironment();
         renderComposer();
         if (settingsOpen() && state.settingsSection === 'local') renderSettings();

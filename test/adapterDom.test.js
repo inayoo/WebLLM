@@ -989,6 +989,27 @@ describe('Gemini command automation', () => {
       expect(runRequests('awt:run.any').at(-1).command).toBe('mkdir build');
     });
 
+    it('tells the AI when it writes a built-in tool call instead of a shell block', () => {
+      allowAny();
+      pressed(anyToggle);
+      const response = doc.createElement('model-response');
+      // As DeepSeek's page shows it.
+      response.textContent = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="llm2shell_attach">\n' +
+        '<｜｜DSML｜｜ parameter name="path" string="true">C:/tmp/shot.png</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+      composer.before(response);
+      advanceAutoRun();
+      expect(runRequests('awt:run.any')).toEqual([]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('your reply used a built-in tool call (llm2shell_attach)');
+      expect(sent[0]).toContain('`llm2shell attach ...`');
+      expect(doc.querySelector('.awt-out').textContent).toContain('used a built-in tool call');
+
+      // Ordinary prose does not trigger it, and the next shell block runs.
+      addResponse(['mkdir build']);
+      advanceAutoRun();
+      expect(runRequests('awt:run.any').at(-1).command).toBe('mkdir build');
+    });
+
     it('switches cleanly between read-only Auto-run and Agentic mode', () => {
       allowAny();
       pressed(runToggle);

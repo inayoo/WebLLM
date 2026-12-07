@@ -819,6 +819,12 @@ describe('desktop app renderer', () => {
     it('shows in the Environment panel what Qwen takes of this PC, and turns it off after a warning', async () => {
       const app = boot({ localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
       online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      // A browser chat's panel has no card for the model on this PC.
+      expect(app.$('#local-usage')).toBe(null);
+      expect(app.requests.some((r) => r.type === 'localAiWatch' && r.on === true)).toBe(false);
+      pickSite(app, 'qwen4 35b');
       await app.until(() => app.requests.some((r) => r.type === 'localAiWatch' && r.on === true));
       expect(app.$('#local-usage .env-title').textContent).toBe('Local AI · Qwen4 35B');
       app.local('state', { state: 'running', port: 5000 });

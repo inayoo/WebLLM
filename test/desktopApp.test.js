@@ -1497,6 +1497,41 @@ describe('desktop app renderer', () => {
     expect(app.$('.ctx-of').textContent).toBe('of 100K · 3%');
   });
 
+  it('shows DeepThink’s reasoning above the reply, and folds it away', () => {
+    const app = boot();
+    online(app);
+    const reply = (over) => Object.assign({ id: 'm1', role: 'model', markdown: '', files: [], done: false, thinking: 'The rays look **too subtle**.', thinkSecs: null, thinkDone: false }, over);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [
+      { id: 'u0', role: 'user', markdown: 'Fix the dial', files: [], done: true }, reply()] });
+    const think = () => app.$('.msg-model .think');
+    expect(think().classList.contains('live')).toBe(true);
+    expect(think().querySelector('.think-label').textContent).toBe('Thinking…');
+    expect(think().querySelector('.think-body strong').textContent).toBe('too subtle');
+    // It sits above the answer, which streams in under it.
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [reply({ markdown: 'Raised their opacity.', done: true, thinkSecs: 12, thinkDone: true })] });
+    expect(think().classList.contains('live')).toBe(false);
+    expect(think().querySelector('.think-label').textContent).toBe('Thought for 12 seconds');
+    expect(think().nextElementSibling.classList.contains('md')).toBe(true);
+    think().querySelector('.think-head').click();
+    expect(think().classList.contains('closed')).toBe(true);
+    expect(think().querySelector('.think-head').getAttribute('aria-expanded')).toBe('false');
+    // A reply with no reasoning has no block.
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm3', role: 'model', markdown: 'Hi', files: [], done: true }] });
+    expect(app.$$('.msg-model .think')).toHaveLength(1);
+  });
+
+  it('uses DeepSeek’s own token count for the context, with its 1M window', () => {
+    const app = boot();
+    online(app, [Object.assign({}, TABS[0], { usage: { tokens: 22095, max: 1048576 } })]);
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [
+      { id: 'u0', role: 'user', markdown: 'a'.repeat(400), files: [], done: true },
+      { id: 'm1', role: 'model', markdown: 'b'.repeat(400), files: [], done: true }] });
+    app.$('.seg-btn[data-panel=environment]').click();
+    expect(app.$$('.env-title').map((t) => t.textContent)).toContain('Context');
+    expect(app.$('.ctx-total').textContent).toBe('22K');
+    expect(app.$('.ctx-of').textContent).toBe('of 1M · 2%');
+  });
+
   it('sends results as text or a .md file, as set for each AI', async () => {
     const app = boot();
     online(app, [{ ...TABS[0], site: 'claude', resultsAsText: false }]);

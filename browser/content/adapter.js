@@ -3214,7 +3214,10 @@
       // Something on the page the user should look at (an error, signed
       // out, no message box), and whether the tab is in the background.
       problem: pageProblem(),
-      hidden: Boolean(document.hidden)
+      hidden: Boolean(document.hidden),
+      // The site's own count of this chat's tokens, where it gives one.
+      usage: state.config.contextMax && stored.chatId === chatIdFromUrl() && typeof stored.tokens === 'number'
+        ? { tokens: stored.tokens, max: state.config.contextMax } : null
     };
   }
 
@@ -3268,16 +3271,19 @@
 
   function turnFromNode(node, index, cfg, last, busy) {
     var isUser = node.matches(cfg.user);
-    var signature = (node.textContent || '').length + ':' + node.querySelectorAll('img').length;
+    var think = !isUser && typeof cfg.thinking === 'function' ? cfg.thinking(node) : null;
+    var signature = (node.textContent || '').length + ':' + node.querySelectorAll('img').length + ':' + (think ? think.done + ':' + think.seconds : '');
     var cached = mirror.cache.get(node);
-    var markdown;
+    var markdown, thinking;
     if (cached && cached.signature === signature) {
       markdown = cached.markdown;
+      thinking = cached.thinking;
     } else {
       var body = node.querySelector(isUser ? cfg.userText : cfg.responseBody) ||
         (!isUser && cfg.responseFallback ? node.querySelector(cfg.responseFallback) : null);
       markdown = body && window.LLM2ShellToMarkdown ? window.LLM2ShellToMarkdown(body) : '';
-      mirror.cache.set(node, { signature: signature, markdown: markdown });
+      thinking = think && think.el && window.LLM2ShellToMarkdown ? window.LLM2ShellToMarkdown(think.el) : '';
+      mirror.cache.set(node, { signature: signature, markdown: markdown, thinking: thinking });
     }
     var files = [];
     if (isUser) {
@@ -3288,13 +3294,19 @@
       var images = node.querySelectorAll(cfg.userImages).length;
       for (var i = 0; i < images; i++) files.push('image');
     }
-    return {
+    var turn = {
       id: (isUser ? 'u' : 'm') + index,
       role: isUser ? 'user' : 'model',
       markdown: markdown,
       files: files,
       done: isUser || !(last && busy)
     };
+    if (think) {
+      turn.thinking = thinking;
+      turn.thinkSecs = think.seconds;
+      turn.thinkDone = think.done || Boolean(markdown);
+    }
+    return turn;
   }
 
   // ChatGPT keeps only the turns near the viewport in the page and drops the
@@ -3331,6 +3343,7 @@
     if (stored.chatId !== id) stored = { chatId: id, turns: null, title: '', at: 0, loading: false, failed: false, els: new Map() };
     var last = stored.turns && stored.turns[stored.turns.length - 1];
     var every = geminiBusy() || (last && !last.done) ? 1500 : 8000;
+    if (state.replyDoneAt > stored.at) every = 600; // a reply just ended: its final text and count
     if (stored.loading || Date.now() - stored.at < every) return;
     stored.loading = true;
     var mine = stored;
@@ -3338,6 +3351,7 @@
       if (stored !== mine) return;
       mine.turns = res.turns;
       mine.title = res.title || '';
+      mine.tokens = typeof res.tokens === 'number' ? res.tokens : null;
       mine.failed = false;
     }, function () {
       if (stored === mine) mine.failed = true;
@@ -3383,7 +3397,51 @@
     return el;
   }
 
+  // A site whose page draws only the messages near the view (DeepSeek) gives
+  // the whole chat as data. Every turn comes from there; the turns the page
+  // has drawn take their place in it (matched by the page's keys, which are
+  // the site's message ids; a message you just sent has a temporary key and
+  // follows the turn before it), and the page gives the reply being written.
+  function fullMode() {
+    var cfg = state.config;
+    return Boolean(cfg.history && cfg.mirror && cfg.mirror.full && chatIdFromUrl() !== 'new');
+  }
+  function storedTurn(t, i, last, busy) {
+    var turn = { id: (t.user ? 'u' : 'm') + i, role: t.user ? 'user' : 'model', markdown: t.markdown, files: t.files || [],
+      done: t.user || (t.done && !(last && busy)) };
+    if (!t.user && t.thinking) { turn.thinking = t.thinking; turn.thinkSecs = Math.round(t.thinkSecs || 0); turn.thinkDone = true; }
+    return turn;
+  }
+  function fullTurns(busy) {
+    var cfg = state.config.mirror;
+    var list = stored.turns || [];
+    var at = {};
+    list.forEach(function (t, i) { at[t.key] = i; });
+    var out = list.map(function (t, i) { return storedTurn(t, i, i === list.length - 1, busy); });
+    var nodes = document.querySelectorAll(cfg.turn);
+    var keys = Array.prototype.map.call(nodes, function (n) { return n.getAttribute(cfg.key) || ''; });
+    var known = function (k) { return /^\d+$/.test(k) && at[k] != null; };
+    var first = -1;
+    for (var i = 0; i < keys.length; i++) if (known(keys[i])) { first = i; break; }
+    var prev = (first === -1 ? list.length : at[keys[first]] - first) - 1;
+    for (var j = 0; j < nodes.length; j++) {
+      var pos = known(keys[j]) ? at[keys[j]] : prev + 1;
+      prev = pos;
+      if (pos < 0) continue;
+      var lastNode = j === nodes.length - 1;
+      var live = turnFromNode(nodes[j], pos, cfg, lastNode, busy);
+      var have = list[pos];
+      // A finished turn from the data has the site's own Markdown: keep it.
+      if (have && have.done && have.user === (live.role === 'user') && !(lastNode && busy)) continue;
+      // The page may not show a finished reply's thinking time.
+      if (have && !have.user && live.thinking != null && live.thinkSecs == null && have.thinkSecs) live.thinkSecs = Math.round(have.thinkSecs);
+      out[pos] = live;
+    }
+    return out.filter(Boolean);
+  }
+
   function collectTurns(busy) {
+    if (fullMode() && stored.turns && stored.chatId === chatIdFromUrl()) return fullTurns(busy);
     if (historyMode()) {
       var list = stored.turns || [];
       return list.map(function (t, i) {
@@ -3405,20 +3463,25 @@
     return nodes.length ? nodes[nodes.length - 1].getAttribute(cfg.key) || '' : '';
   }
 
+  function sentKey(turn) {
+    return turn.markdown + '\u0000' + turn.done + '\u0000' + turn.files.join('|') +
+      (turn.thinking != null ? '\u0000' + turn.thinking + '\u0000' + turn.thinkSecs + '\u0000' + turn.thinkDone : '');
+  }
+
   function updateMirror() {
     noteReplyEnd();
     if (!state.config.mirror) return;
     var fromStore = historyMode();
-    if (fromStore) {
-      refreshHistory();
-      if (!stored.turns) return;
-    }
+    var full = fullMode();
+    if (fromStore || full) refreshHistory();
+    if (fromStore && !stored.turns) return;
+    var whole = full && stored.turns && stored.chatId === chatIdFromUrl();
     // Moving between the drawn page and the stored chat sends everything again.
-    var source = fromStore ? 'stored' : 'page';
+    var source = whole ? 'full' : fromStore ? 'stored' : 'page';
     if (mirror.source !== source) { mirror.source = source; mirror.chatId = undefined; }
     var busy = geminiBusy();
     var chatId = chatIdFromUrl();
-    var keyed = Boolean(state.config.mirror.key) && !fromStore;
+    var keyed = Boolean(state.config.mirror.key) && source === 'page';
     if (chatId !== mirror.chatId) {
       mirror.order = new Map();
       mirror.min = 0;
@@ -3442,11 +3505,11 @@
       mirror.sent = new Map();
     }
     var changed = turns.filter(function (turn) {
-      return mirror.sent.get(turn.id) !== turn.markdown + '\u0000' + turn.done + '\u0000' + turn.files.join('|');
+      return mirror.sent.get(turn.id) !== sentKey(turn);
     });
     if (!reset && !changed.length && busy === mirror.busy) return;
     changed.forEach(function (turn) {
-      mirror.sent.set(turn.id, turn.markdown + '\u0000' + turn.done + '\u0000' + turn.files.join('|'));
+      mirror.sent.set(turn.id, sentKey(turn));
     });
     mirror.count = turns.length;
     mirror.busy = busy;

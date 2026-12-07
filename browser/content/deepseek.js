@@ -32,18 +32,25 @@
         path.unshift(current);
         current = current.parent_id != null ? byId[current.parent_id] : null;
       }
+      var last = path[path.length - 1];
       return {
         title: (data.chat_session && data.chat_session.title) || '',
+        // DeepSeek's own count of the chat so far (what its Usage cost shows).
+        tokens: last && typeof last.accumulated_token_usage === 'number' ? last.accumulated_token_usage : null,
         turns: path.map(function (m) {
           var user = m.role === 'USER';
           var parts = m.fragments || [];
           var files = [];
           parts.forEach(function (f) { (f.files || []).forEach(function (file) { files.push(file.is_image ? 'image' : file.file_name || 'file'); }); });
+          var think = user ? [] : parts.filter(function (f) { return f.type === 'THINK'; });
           return {
             key: String(m.message_id),
             user: user,
             markdown: parts.filter(function (f) { return f.type === (user ? 'REQUEST' : 'RESPONSE'); })
               .map(function (f) { return f.content || ''; }).join('\n\n'),
+            // DeepThink's reasoning, and how long it took.
+            thinking: think.map(function (f) { return f.content || ''; }).join('\n\n'),
+            thinkSecs: think.reduce(function (sum, f) { return sum + (Number(f.elapsed_secs) || 0); }, 0),
             files: files,
             done: m.status === 'FINISHED'
           };
@@ -88,6 +95,8 @@
     // to the WebLLM app on this computer.
     drawsOnlyWhenShown: true,
     history: readHistory,
+    // DeepSeek's context window, in tokens (its Usage cost gives the share).
+    contextMax: 1048576,
     // DeepThink and Search are switches under the message box. The desktop
     // app shows them and can flip them.
     switches: {
@@ -113,7 +122,22 @@
       userFiles: '.ds-message [class*="file-name"], .ds-message .ds-file-name',
       userImages: '.ds-message img:not(.site_logo_img)',
       responseBody: '.ds-assistant-message-main-content',
-      responseFallback: '.ds-markdown:not(.ds-think-content .ds-markdown)'
+      responseFallback: '.ds-markdown:not(.ds-think-content .ds-markdown)',
+      // The page draws only messages near the view; the whole chat comes from
+      // DeepSeek's data, and the page gives the reply being written.
+      full: true,
+      // DeepThink's reasoning above a reply, under "Thinking…" or
+      // "Thought for N seconds".
+      thinking: function (node) {
+        var box = node.querySelector('.ds-think-content');
+        if (!box) return null;
+        var head = box.parentElement ? (box.parentElement.innerText || box.parentElement.textContent || '').split('\n')[0] : '';
+        var mins = /(\d+)\s*minute/i.exec(head);
+        var secs = /(\d+(?:\.\d+)?)\s*second/i.exec(head);
+        var done = /Thought for/i.test(head);
+        return { el: box.querySelector('.ds-markdown') || box, done: done,
+          seconds: done ? (mins ? Number(mins[1]) * 60 : 0) + (secs ? Number(secs[1]) : 0) : null };
+      }
     },
     inputSelectors: [
       'textarea[placeholder*="DeepSeek"]',

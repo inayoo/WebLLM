@@ -1411,6 +1411,7 @@
     node.classList.toggle('streaming', !m.done);
     var body = node.querySelector('.msg-body');
     var text = body.querySelector(':scope > .md');
+    paintThinking(m, body, text);
     var typing = !m.done && !m.markdown;
     if (typing) {
       if (shown.typing !== true) {
@@ -1436,10 +1437,48 @@
     }
     var files = s.messageMedia.get(m.id) || [];
     if (shown.media !== files.length) {
-      Array.prototype.slice.call(body.children).forEach(function (child) { if (child !== text) child.remove(); });
+      Array.prototype.slice.call(body.children).forEach(function (child) { if (child !== text && !child.classList.contains('think')) child.remove(); });
       appendMessageMedia(body, files);
       shown.media = files.length;
     }
+  }
+
+  // DeepThink's reasoning above the reply, as DeepSeek shows it: "Thinking…"
+  // while it reasons, then "Thought for N seconds". The header folds it away.
+  function thinkTime(secs) {
+    var n = Math.max(0, Math.round(secs));
+    if (n < 60) return n + (n === 1 ? ' second' : ' seconds');
+    var min = Math.floor(n / 60);
+    var rest = n % 60;
+    return min + (min === 1 ? ' minute' : ' minutes') + (rest ? ' ' + rest + (rest === 1 ? ' second' : ' seconds') : '');
+  }
+  function paintThinking(m, body, text) {
+    var box = body.querySelector(':scope > .think');
+    if (m.thinking == null || (!m.thinking && m.thinkDone)) { if (box) box.remove(); return; }
+    var key = m.thinking + '\u0000' + m.thinkDone + '\u0000' + m.thinkSecs;
+    if (box && box.dataset.key === key) return;
+    if (!box) {
+      box = el('div', 'think');
+      var head = button('', 'think-head');
+      head.setAttribute('aria-expanded', 'true');
+      head.innerHTML = SWITCH_ICONS.deepthink.replace('<svg ', '<svg class="think-icon" ') + '<span class="think-label"></span>' +
+        '<svg class="think-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>';
+      head.onclick = function () {
+        var closed = box.classList.toggle('closed');
+        m.thinkClosed = closed;
+        head.setAttribute('aria-expanded', closed ? 'false' : 'true');
+      };
+      box.appendChild(head);
+      box.appendChild(el('div', 'md think-body'));
+      if (m.thinkClosed) { box.classList.add('closed'); head.setAttribute('aria-expanded', 'false'); }
+      body.insertBefore(box, text);
+    }
+    box.dataset.key = key;
+    box.classList.toggle('live', !m.thinkDone);
+    box.querySelector('.think-label').textContent = !m.thinkDone ? 'Thinking…' : m.thinkSecs != null ? 'Thought for ' + thinkTime(m.thinkSecs) : 'Thought';
+    var thought = box.querySelector('.think-body');
+    thought.innerHTML = m.thinking ? md.render(m.thinking) : '';
+    linkPaths(thought);
   }
 
   // Whether a reply holds a command the extension will run: a fenced block
@@ -1486,6 +1525,10 @@
       m.markdown = incoming.markdown || '';
       m.files = incoming.files || [];
       m.done = incoming.done !== false;
+      // DeepSeek's DeepThink: its reasoning, and whether it has finished.
+      m.thinking = typeof incoming.thinking === 'string' ? incoming.thinking : null;
+      m.thinkSecs = typeof incoming.thinkSecs === 'number' ? incoming.thinkSecs : null;
+      m.thinkDone = incoming.thinkDone !== false;
       renderMessage(s, m);
       // Only replies seen being written count as new. Gemini also re-draws
       // old replies one by one after a page reload; those stay quiet.
@@ -2114,13 +2157,28 @@
 
   function tokens(n) { return n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'K' : String(n); }
   // A context size: model limits are powers of two (32768 is 32K).
-  function limit(n) { return n >= 1024 && n % 1024 === 0 ? n / 1024 + 'K' : tokens(n); }
+  function limit(n) {
+    if (n >= 1048576 && n % 1048576 === 0) return n / 1048576 + 'M';
+    return n >= 1024 && n % 1024 === 0 ? n / 1024 + 'K' : tokens(n);
+  }
 
   // How full a chat's context is: { parts: [{ label, color, value }], total, max, exact, note }.
   function contextOf(s) {
     var chat = isLocalKey(s.key) ? localChats.get(Number(String(s.key).slice(6))) : null;
     if (chat) return localContext(chat);
     var parts = contextEstimate(s);
+    // DeepSeek counts the chat itself (its Usage cost): the total is exact,
+    // and the parts share it as WebLLM sees them.
+    var tab = state.tabs.get(s.key);
+    var usage = tab && tab.usage;
+    if (usage && usage.tokens > 0 && usage.max > 0) {
+      var seen = contextTotal(parts) || 1;
+      return {
+        parts: CONTEXT_PARTS.map(function (p) { return { label: p.label, color: p.color, value: Math.round(parts[p.id] / seen * usage.tokens) }; }),
+        total: usage.tokens, max: usage.max, exact: true,
+        note: 'The total is ' + ai(tab) + '’s own count; the split is estimated.'
+      };
+    }
     return {
       parts: CONTEXT_PARTS.map(function (p) { return { label: p.label, color: p.color, value: parts[p.id] }; }),
       total: contextTotal(parts), max: CONTEXT_MAX, exact: false,

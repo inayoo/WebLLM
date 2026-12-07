@@ -875,3 +875,15 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 .browser-empty-title { color: var(--text); font-size: 15px; font-weight: 500; }
 .browser-empty-note { max-width: 380px; font-size: 13px; line-height: 1.45; }
 .browser-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-top: 8px; }
+
+/* DeepSeek's DeepThink reasoning above a reply, as DeepSeek shows it. */
+.think { margin: 0 0 12px; }
+.think-head { display: inline-flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; font-weight: 500; color: var(--muted); }
+.think-head:hover, .think.live .think-head { color: var(--text-2); }
+.think-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.think-chev { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 120ms; }
+.think.closed .think-chev { transform: rotate(-90deg); }
+.think-body { margin: 6px 0 0 7px; padding-left: 14px; border-left: 2px solid var(--border); font-size: 14px; line-height: 1.6; color: var(--muted); }
+.think-body p { margin: 0 0 8px; }
+.think-body * { color: inherit; }
+.think.closed .think-body { display: none; }

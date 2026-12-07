@@ -1015,6 +1015,48 @@ describe('Gemini command automation', () => {
       expect(runRequests('awt:run.any').at(-1).command).toBe('mkdir build');
     });
 
+    describe('a site that gives the whole chat as data (DeepSeek)', () => {
+      const turns = [
+        { key: '1', user: true, markdown: 'first', files: [], done: true },
+        { key: '2', user: false, markdown: 'one', thinking: 'hmm', thinkSecs: 3.4, files: [], done: true },
+        { key: '3', user: true, markdown: 'second', files: [], done: true },
+        { key: '4', user: false, markdown: 'two', thinking: '', thinkSecs: 0, files: [], done: true }
+      ];
+      beforeAll(() => {
+        siteExtra = {
+          history: () => Promise.resolve({ title: 'Chat', tokens: 5000, turns }),
+          contextMax: 1048576,
+          mirror: { turn: '[data-k]', user: '[data-k].mine', key: 'data-k', userText: '.t', responseBody: '.t', full: true,
+            thinking: (node) => { const box = node.querySelector('.th'); return box ? { el: box, seconds: null, done: false } : null; } }
+        };
+      });
+      afterAll(() => { siteExtra = null; });
+
+      it('keeps every message, with the page giving the newest ones and the reply being written', async () => {
+        new Function('window', fs.readFileSync(path.join(__dirname, '..', 'browser', 'content', 'markdown.js'), 'utf8'))(win);
+        // The page shows only the last stored reply, a message just sent
+        // (temporary key) and the reply being written, which is thinking.
+        const item = (key, mine, html) => { const d = doc.createElement('div'); d.setAttribute('data-k', key); if (mine) d.className = 'mine'; d.innerHTML = html; composer.before(d); };
+        item('4', false, '<p class="t">two</p>');
+        item('-2', true, '<p class="t">third</p>');
+        item('6', false, '<div class="th"><p>Checking the rays</p></div><p class="t"></p>');
+        const update = () => app.listeners[0]({ type: 'awt:tab.request', action: 'history', payload: {} }, {}, () => {});
+        update();
+        await new Promise((r) => setTimeout(r, 0));
+        await new Promise((r) => setTimeout(r, 0));
+        update();
+        const last = app.calls.filter((m) => m.type === 'awt:chat.update').at(-1);
+        expect(last.reset).toBe(true);
+        expect(last.messages.map((m) => [m.id, m.markdown])).toEqual([
+          ['u0', 'first'], ['m1', 'one'], ['u2', 'second'], ['m3', 'two'], ['u4', 'third'], ['m5', '']]);
+        expect(last.messages[1]).toMatchObject({ thinking: 'hmm', thinkSecs: 3, thinkDone: true });
+        expect(last.messages[3].thinking).toBeUndefined();
+        expect(last.messages[5]).toMatchObject({ thinking: 'Checking the rays', thinkDone: false });
+        const tab = app.calls.filter((m) => m.type === 'awt:tab.state').at(-1);
+        expect(tab.state.usage).toEqual({ tokens: 5000, max: 1048576 });
+      });
+    });
+
     describe('a reply stuck repeating itself', () => {
       const LOOP = '<system_warning>You have 1875 weighted tokens left</system_warning>\n'.repeat(12) + '<system_warning>You have 18';
       let clock;

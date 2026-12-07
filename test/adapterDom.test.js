@@ -431,6 +431,7 @@ describe('browser adapter DOM behaviour', () => {
   });
 });
 
+let siteExtra = null;
 describe('Gemini command automation', () => {
   let win, doc, app, composer, input, send, toggle, runToggle, anyToggle, pressed, sent, polling, retries, bridgeReadiness, confirms;
 
@@ -475,6 +476,10 @@ describe('Gemini command automation', () => {
       },
       clearInterval(id) { polling.delete(id); }
     });
+    if (siteExtra) {
+      const install = win.LLM2Shell.install;
+      win.LLM2Shell.install = (config) => install(Object.assign({}, config, siteExtra));
+    }
     for (const name of ['autoCommands', 'gemini']) {
       const source = fs.readFileSync(path.join(__dirname, '..', 'browser', 'content', name + '.js'), 'utf8');
       new Function('window', source)(win);
@@ -1008,6 +1013,101 @@ describe('Gemini command automation', () => {
       addResponse(['mkdir build']);
       advanceAutoRun();
       expect(runRequests('awt:run.any').at(-1).command).toBe('mkdir build');
+    });
+
+    describe('a reply stuck repeating itself', () => {
+      const LOOP = '<system_warning>You have 1875 weighted tokens left</system_warning>\n'.repeat(12) + '<system_warning>You have 18';
+      let clock;
+      beforeEach(() => {
+        clock = 1000000;
+        vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1500));
+      });
+      afterEach(() => vi.restoreAllMocks());
+      function busy(on) {
+        const old = composer.querySelector('[aria-label="Stop response"]');
+        if (old) old.remove();
+        if (!on) return null;
+        const stop = doc.createElement('button');
+        stop.setAttribute('aria-label', 'Stop response');
+        stop.addEventListener('click', () => stop.remove());
+        composer.appendChild(stop);
+        return stop;
+      }
+      function loopingReply() {
+        addResponse(['rm -rf build']);
+        const response = doc.querySelectorAll('model-response')[doc.querySelectorAll('model-response').length - 1];
+        response.appendChild(doc.createTextNode(LOOP));
+        return response;
+      }
+      const notes = () => app.calls.filter((m) => m.type === 'awt:notice').map((m) => m.text);
+
+      it('is stopped, and nothing in it runs, on a site with no regenerate', () => {
+        allowAny();
+        pressed(anyToggle);
+        busy(true);
+        loopingReply();
+        advanceAutoRun();
+        expect(composer.querySelector('[aria-label="Stop response"]')).toBe(null); // Stop was clicked
+        advanceAutoRun();
+        advanceAutoRun();
+        expect(notes()).toContain('Gemini’s reply started repeating itself, so WebLLM stopped it.');
+        expect(runRequests('awt:run.any')).toEqual([]);
+        expect(sent).toEqual([]);
+      });
+
+      it('leaves an ordinary long reply alone', () => {
+        allowAny();
+        pressed(anyToggle);
+        addResponse(['echo ok']);
+        const response = doc.querySelectorAll('model-response')[doc.querySelectorAll('model-response').length - 1];
+        response.appendChild(doc.createTextNode(Array.from({ length: 40 }, (_, i) => 'Step ' + i + ': check the file and the log.\n').join('')));
+        advanceAutoRun();
+        expect(notes().some((n) => /repeating/.test(n))).toBe(false);
+        expect(runRequests('awt:run.any').at(-1).command).toBe('echo ok');
+      });
+
+      describe('on a site with regenerate', () => {
+        beforeAll(() => { siteExtra = { regenerate: (response) => response.querySelector('.regen') }; });
+        afterAll(() => { siteExtra = null; });
+
+        it('asks again for the same message, and runs the new reply', () => {
+          allowAny();
+          pressed(anyToggle);
+          const response = loopingReply();
+          const regen = doc.createElement('button');
+          regen.className = 'regen';
+          regen.addEventListener('click', () => {
+            response.innerHTML = '<pre><code class="language-bash">echo fresh</code></pre>';
+          });
+          response.appendChild(regen);
+          advanceAutoRun();
+          expect(notes()).toContain('Gemini’s reply started repeating itself, so WebLLM stopped it and asked again.');
+          advanceAutoRun();
+          expect(runRequests('awt:run.any').map((r) => r.command)).toEqual(['echo fresh']);
+        });
+
+        it('gives up after two more tries', () => {
+          allowAny();
+          pressed(anyToggle);
+          const response = loopingReply();
+          let asked = 0;
+          const regen = () => {
+            const b = doc.createElement('button');
+            b.className = 'regen';
+            b.addEventListener('click', () => {
+              asked++;
+              response.textContent = 'Try ' + asked + '\n' + LOOP;
+              response.appendChild(regen());
+            });
+            return b;
+          };
+          response.appendChild(regen());
+          for (let i = 0; i < 6; i++) advanceAutoRun();
+          expect(asked).toBe(2);
+          expect(notes().at(-1)).toBe('Gemini’s reply kept repeating itself, so WebLLM stopped it. Try rewording your message.');
+          expect(runRequests('awt:run.any')).toEqual([]);
+        });
+      });
     });
 
     it('switches cleanly between read-only Auto-run and Agentic mode', () => {

@@ -125,6 +125,7 @@
   }
   function onTick() {
     noteReplyEnd();
+    if (!state.autoRun) { try { checkLoop(); } catch (e) { /* the next tick retries */ } }
     // Let pageMain.js run the page's own due timers and frames too.
     if (state.config.mirror && tabHidden()) {
       try { window.postMessage({ source: 'llm2shell', type: 'pump' }, '*'); } catch (e) {}
@@ -1578,6 +1579,7 @@
   function checkForAutomaticCommand() {
     resetModesForNavigation();
     noteReplyEnd();
+    checkLoop();
     var autoRun = state.autoRun;
     if (!autoRun || autoRun.pending) return;
 
@@ -1587,7 +1589,7 @@
       return;
     }
     var response = latestGeminiResponse();
-    if (!response || autoRun.seen.has(response)) return;
+    if (!response || autoRun.seen.has(response) || loopHeld(response)) return;
     var replyKey = responseKey(response);
     if (replyKey && autoRun.seenKeys && autoRun.seenKeys.has(replyKey)) { autoRun.seen.add(response); return; }
 
@@ -1722,6 +1724,77 @@
   function multipleNote(rec) {
     return 'Not executed: your reply had ' + rec.multiple + ' shell blocks, and WebLLM runs only one shell block per reply. ' +
       'None of them ran. This may have been unintentional, or you may have lost track of the WebLLM instructions.';
+  }
+
+  // ---------------------------------------------------------- loop guard
+  // A reply can get stuck repeating the same text until the site cuts it
+  // off. WebLLM stops it and asks again for the same message (the site's
+  // regenerate), up to LOOP_TRIES times; nothing in a looping reply runs.
+  var LOOP_TRIES = 2;
+  // The same 12 to 300 characters eight times or more, ending near the end
+  // of the reply (the site may cut the last one off midway).
+  function loops(text) {
+    var tail = String(text || '').slice(-4000);
+    var re = /([\s\S]{12,300}?)\1{7,}/g;
+    var m;
+    while ((m = re.exec(tail))) {
+      if (m.index + m[0].length < tail.length - m[1].length) continue;
+      var chars = {};
+      m[1].replace(/\s/g, '').split('').forEach(function (c) { chars[c] = true; });
+      if (Object.keys(chars).length >= 3) return true; // not a ruler like ----
+    }
+    return false;
+  }
+  function loopHeld(response) {
+    var g = state.loop;
+    return Boolean(g && g.response === response && (g.step !== 'done' || g.text === (response.textContent || '')));
+  }
+  function loopNotice(text) {
+    appendOut('[WebLLM] ' + text + '\n', 'stderr');
+    quietRuntime({ type: 'awt:notice', level: 'info', text: text });
+  }
+  function checkLoop() {
+    var cfg = state.config;
+    if (!cfg.autoSend || !cfg.autoRun) return;
+    var response = latestGeminiResponse();
+    if (!response) return;
+    var g = state.loop;
+    var text = response.textContent || '';
+    // One reply caught looping: stop it, then ask again once it has stopped.
+    if (g && g.response === response && g.step !== 'done') {
+      g.text = text;
+      if (geminiBusy()) { if (g.step === 'stop') { var stop = busyButton(); if (stop) stop.click(); g.step = 'stopping'; } return; }
+      g.step = 'done';
+      if (g.tries > LOOP_TRIES) {
+        loopNotice(ai() + '’s reply kept repeating itself, so WebLLM stopped it. Try rewording your message.');
+        return;
+      }
+      var again = cfg.regenerate ? cfg.regenerate(response) : null;
+      if (!again) {
+        loopNotice(ai() + '’s reply started repeating itself, so WebLLM stopped it.');
+        return;
+      }
+      // The new reply may reuse this one's place on the page: let it run.
+      if (state.autoRun) {
+        state.autoRun.seen.delete(response);
+        var key = responseKey(response);
+        if (key && state.autoRun.seenKeys) state.autoRun.seenKeys.delete(key);
+        state.autoRun.candidate = null;
+      }
+      again.click();
+      loopNotice(ai() + '’s reply started repeating itself, so WebLLM stopped it and asked again.');
+      return;
+    }
+    var now = Date.now();
+    if (now - (state.loopCheckedAt || 0) < 1000) return;
+    state.loopCheckedAt = now;
+    if (g && g.text === text) return;
+    if (!loops(text)) return;
+    // Tries count per message: the same reply place, asked again.
+    var count = document.querySelectorAll(cfg.autoRun.response).length;
+    var tries = g && g.count === count && g.chat === chatIdFromUrl() ? g.tries + 1 : 1;
+    state.loop = { response: response, text: text, step: 'stop', tries: tries, count: count, chat: chatIdFromUrl() };
+    checkLoop();
   }
 
   // Some models (DeepSeek) sometimes write their own built-in tool-call

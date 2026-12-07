@@ -75,6 +75,13 @@
     // The reply itself, not the DeepThink reasoning above it (.ds-think-content):
     // code in the reasoning never runs.
     autoRun: { response: '.ds-assistant-message-main-content', folderWrites: true },
+    // Regenerate under a reply: of its icon buttons only this one has
+    // aria-disabled (under your own message, that one is Edit). Used when a
+    // reply gets stuck repeating itself.
+    regenerate: function (response) {
+      var item = response.closest('[data-virtual-list-item-key]');
+      return item && item.querySelector('.ds-button--icon[aria-disabled="false"]');
+    },
     // DeepSeek lays out its messages only in a tab that is showing. In a
     // background tab the chat is read from the data DeepSeek's own page loads
     // it from, with this tab's sign-in; it stays in this browser and goes only

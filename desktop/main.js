@@ -86,9 +86,25 @@ ipcMain.handle('appBrowser:list', () => appBrowser.list());
 
 // ------------------------------------------------------------ local AI
 // Qwen4 on this PC (desktop/localAi.js). Installed only when the user asks,
-// into ~/.WebLLM/local-ai; started on demand, stopped when idle.
+// into a .WebLLM-local folder where they choose; started on demand, stopped
+// when idle. ~/.WebLLM/local-ai keeps what is installed, and the chats.
 const localRoot = localAi.homeRoot();
-let localJob = null; // { variant, progress, controller }
+let localJob = null; // { variant, dir, store, progress, controller }
+// The folder picked last, so a paused install continues in the same place.
+const placeFile = path.join(localRoot, 'location.json');
+function lastPlace() {
+  try { const d = JSON.parse(fs.readFileSync(placeFile, 'utf8')).dir; return typeof d === 'string' && d ? d : ''; } catch (_) { return ''; }
+}
+function defaultPlace(installed) {
+  if (localJob) return localJob.dir;
+  if (installed && installed.store) return path.dirname(installed.store);
+  return lastPlace() || os.homedir();
+}
+function placeInfo(dir, variantId, build, installed) {
+  const c = localAi.checkLocation({ root: localRoot, dir, variantId, build, installed });
+  const gb = (n) => Math.round(n / 1e9 * 10) / 10;
+  return { dir, store: c.store, drive: c.drive, freeGB: gb(c.freeBytes), needGB: gb(c.needBytes), enough: c.enough };
+}
 // Graphics memory of the best card, read once: it sets the context size.
 let localVramGB = null;
 async function localVram() {
@@ -112,46 +128,75 @@ ipcMain.handle('localAi:check', async () => {
   if (localVramGB === null) localVramGB = assess.gpu ? assess.gpu.vramGB : 0;
   return {
     model: localAi.MODEL, root: localRoot, sys, assess, installed,
-    installing: localJob ? { variant: localJob.variant, progress: localJob.progress } : null,
+    store: installed ? localAi.storeOf(localRoot, installed) : '', place: defaultPlace(installed),
+    installing: localJob ? { variant: localJob.variant, dir: localJob.dir, progress: localJob.progress } : null,
     running: localServer.running(),
     // The context it starts with on this PC, and, while it runs, its own report.
     context: localAi.contextFor(localVramGB), limits: localServer.limits()
   };
 });
-ipcMain.handle('localAi:install', async (_event, variantId) => {
+// Where a size would go in a folder: the drive's free space and what it needs.
+ipcMain.handle('localAi:place', async (_event, dir, variantId) => {
+  const installed = localAi.readInstalled(localRoot);
+  const plan = localAi.assess(await localAi.detectSystem(), installed);
+  if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir)) return { ok: false, message: 'Choose a folder.' };
+  try { return Object.assign({ ok: true }, placeInfo(dir, variantId, plan.build, installed)); } catch (error) { return { ok: false, message: error.message }; }
+});
+ipcMain.handle('localAi:pickPlace', async (_event, start) => {
+  if (!win) return null;
+  const options = { title: 'Install location', properties: ['openDirectory', 'createDirectory'] };
+  if (typeof start === 'string' && start && fs.existsSync(start)) options.defaultPath = start;
+  const result = await dialog.showOpenDialog(win, options);
+  return result.canceled || !result.filePaths || !result.filePaths[0] ? null : result.filePaths[0];
+});
+ipcMain.handle('localAi:install', async (_event, variantId, dir) => {
   if (localJob) return { ok: false, message: 'An install is already running.' };
   const installed = localAi.readInstalled(localRoot);
   const plan = localAi.assess(await localAi.detectSystem(), installed);
   if (!plan.variants.some((v) => v.id === variantId)) return { ok: false, message: 'Unknown size.' };
+  if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir)) return { ok: false, message: 'Choose where to install it.' };
+  const place = placeInfo(dir, variantId, plan.build, installed);
+  // Nothing is downloaded without room for all of it.
+  if (!place.enough) return { ok: false, message: 'Not enough space on ' + place.drive + ': it needs ' + place.needGB + ' GB and ' + place.freeGB + ' GB is free.' };
+  try { fs.mkdirSync(place.store, { recursive: true }); } catch (error) { return { ok: false, message: 'Could not make ' + place.store + ': ' + error.message }; }
+  fs.mkdirSync(localRoot, { recursive: true });
+  fs.writeFileSync(placeFile, JSON.stringify({ dir }));
   localServer.stop();
-  const job = { variant: variantId, progress: { phase: 'start', done: 0, total: 0 }, controller: new AbortController() };
+  const job = { variant: variantId, dir, store: place.store, progress: { phase: 'start', done: 0, total: 0 }, controller: new AbortController() };
   localJob = job;
   let last = 0;
+  const tell = (p) => toRenderer('localAi:progress', Object.assign({ variant: variantId, dir }, p));
   localAi.install({
-    root: localRoot, variantId, build: plan.build, signal: job.controller.signal,
+    root: localRoot, store: place.store, variantId, build: plan.build, signal: job.controller.signal,
     onProgress: (p) => {
       job.progress = p;
       const now = Date.now();
-      if (p.phase !== 'download' || now - last > 300) { last = now; toRenderer('localAi:progress', Object.assign({ variant: variantId }, p)); }
+      if (p.phase !== 'download' || now - last > 300) { last = now; tell(p); }
     }
   }).then(() => {
-    toRenderer('localAi:progress', { variant: variantId, phase: 'done' });
+    fs.rmSync(placeFile, { force: true });
+    tell({ phase: 'done' });
   }, (error) => {
     const stopped = job.controller.signal.aborted;
-    toRenderer('localAi:progress', { variant: variantId, phase: stopped ? 'paused' : 'error', message: stopped ? '' : error.message });
+    tell({ phase: stopped ? 'paused' : 'error', message: stopped ? '' : error.message });
   }).then(() => { if (localJob === job) localJob = null; });
   return { ok: true };
 });
 // Pause keeps what was downloaded (Install continues it); cancel deletes it.
 ipcMain.handle('localAi:cancel', (_event, remove) => {
+  const dir = localJob ? localJob.dir : lastPlace();
   if (localJob) localJob.controller.abort();
-  if (remove) {
+  if (remove && dir) {
     const installed = localAi.readInstalled(localRoot);
-    for (const v of localAi.VARIANTS) {
-      if (installed && installed.variant === v.id) continue;
-      fs.rmSync(path.join(localRoot, 'models', v.id), { recursive: true, force: true });
-    }
-    fs.rmSync(path.join(localRoot, 'downloads'), { recursive: true, force: true });
+    const store = localAi.storeIn(dir);
+    if (installed && localAi.storeOf(localRoot, installed) === store) {
+      // The installed size stays; only the new one's files go.
+      for (const v of localAi.VARIANTS) {
+        if (v.id !== installed.variant) fs.rmSync(path.join(store, 'models', v.id), { recursive: true, force: true });
+      }
+      fs.rmSync(path.join(store, 'downloads'), { recursive: true, force: true });
+    } else localAi.removeFiles(store);
+    fs.rmSync(placeFile, { force: true });
   }
   return { ok: true };
 });

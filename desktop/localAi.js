@@ -5,11 +5,14 @@
  *
  * Local AI: Qwen4-35B-A3B (Apache 2.0, from Hugging Face) running on this PC
  * with llama.cpp (MIT). Nothing is installed until the user presses Install.
- * Everything goes in ~/.WebLLM/local-ai:
+ * The user picks where it goes; WebLLM makes a .WebLLM-local folder there:
  *
  *   runtime/<build>/   llama.cpp for this PC's graphics (CUDA, Vulkan or CPU)
  *   models/<size>/     the model's GGUF files
- *   installed.json     what is installed
+ *
+ * ~/.WebLLM/local-ai keeps installed.json (what is installed, and where),
+ * the local chats and the server's log. Installs from before the choice have
+ * their files there too.
  *
  * Every download is pinned (a Hugging Face revision, a llama.cpp release) and
  * checked against its published SHA-256 before it is used.
@@ -107,6 +110,18 @@ function homeRoot(home = os.homedir()) {
   return path.join(home, '.WebLLM', 'local-ai');
 }
 
+// The folder made where the user chose to install.
+const STORE_NAME = '.WebLLM-local';
+function storeIn(dir) {
+  const d = path.resolve(String(dir || ''));
+  return path.basename(d).toLowerCase() === STORE_NAME.toLowerCase() ? d : path.join(d, STORE_NAME);
+}
+// Where the files of an install are: its own folder, or the home one for
+// installs from before the choice.
+function storeOf(root, installed) {
+  return installed && installed.store ? installed.store : root;
+}
+
 // ------------------------------------------------------------ this PC
 
 // Graphics cards from nvidia-smi (exact memory) and the registry (others).
@@ -146,7 +161,7 @@ function run(execFile, cmd, args, timeout) {
   });
 }
 
-/** RAM, processor, graphics and free space where ~/.WebLLM lives. */
+/** RAM, processor, graphics and free space in the home folder. */
 async function detectSystem(deps = {}) {
   const execFile = deps.execFile || cp.execFile;
   const home = deps.home || os.homedir();
@@ -190,26 +205,23 @@ function assess(sys, installed) {
   const vramGB = gpu ? gpu.vramGB : 0;
   const budgetGB = Math.round((sys.ramGB + vramGB) * 10) / 10;
   const build = pickBuild(gpu);
+  // Free space is checked where the user installs (checkLocation).
   const runtimeGB = installed && installed.build === build ? 0 : BUILDS[build].bytes / GB;
   const variants = VARIANTS.map((v) => {
     const sizeGB = v.bytes / GB;
     const needGB = Math.ceil(sizeGB + HEADROOM_GB);
-    const diskGB = sizeGB + runtimeGB + SPARE_DISK_GB;
     let fit = needGB <= budgetGB ? 'fits' : needGB <= budgetGB + TIGHT_GB ? 'tight' : 'big';
     if (sys.ramGB < MIN_RAM_GB) fit = 'big';
-    const space = sys.freeGB >= diskGB || (installed && installed.variant === v.id);
-    return { id: v.id, bits: v.bits, label: v.label, detail: v.detail, sizeGB: Math.round(sizeGB * 10) / 10, needGB, fit, space,
+    return { id: v.id, bits: v.bits, label: v.label, detail: v.detail, sizeGB: Math.round(sizeGB * 10) / 10, needGB, fit,
       downloadGB: Math.round((sizeGB + runtimeGB) * 10) / 10 };
   });
-  const usable = variants.filter((v) => v.space);
-  const fitting = usable.filter((v) => v.fit === 'fits');
+  const fitting = variants.filter((v) => v.fit === 'fits');
   const recommended = fitting.length ? fitting[fitting.length - 1].id
-    : usable.some((v) => v.fit === 'tight') ? usable.filter((v) => v.fit === 'tight')[0].id : null;
+    : variants.some((v) => v.fit === 'tight') ? variants.filter((v) => v.fit === 'tight')[0].id : null;
   const reasons = [];
   const smallest = variants[0];
   if (sys.ramGB < MIN_RAM_GB) reasons.push('It needs at least ' + MIN_RAM_GB + ' GB of memory; this PC has ' + sys.ramGB + ' GB.');
   else if (smallest.fit === 'big') reasons.push('It needs at least ' + smallest.needGB + ' GB of memory and graphics memory together; this PC has ' + sys.ramGB + ' GB' + (gpu ? ' + ' + vramGB + ' GB' : '') + '.');
-  if (!smallest.space) reasons.push('It needs ' + Math.ceil(smallest.sizeGB + runtimeGB + SPARE_DISK_GB) + ' GB of free space; this PC has ' + sys.freeGB + ' GB.');
   return { gpu, vramGB, budgetGB, build, buildLabel: BUILDS[build].label, variants, recommended, belowMinimum: reasons.length > 0, reasons };
 }
 
@@ -221,6 +233,37 @@ function readInstalled(root) {
 function variantById(id) { return VARIANTS.filter((v) => v.id === id)[0] || null; }
 function modelPath(root, f) { return path.join(root, 'models', ...f.path.split('/')); }
 function runtimeDir(root, build) { return path.join(root, 'runtime', RUNTIME_TAG + '-' + build); }
+
+// Bytes of a file already there: whole, or the part of an earlier download.
+function haveBytes(p, size) {
+  try { if (fs.statSync(p).size === size) return size; } catch (_) {}
+  try { return Math.min(size, fs.statSync(p + '.part').size); } catch (_) { return 0; }
+}
+
+/**
+ * Installing a size in `dir`: the folder it makes there, the drive's free
+ * space, and what the install still needs (what is already there counts,
+ * plus room to unpack). { store, drive, freeBytes, needBytes, enough }.
+ */
+function checkLocation({ root, dir, variantId, build, installed, statfs }) {
+  const variant = variantById(variantId);
+  if (!variant) throw new Error('Unknown size: ' + variantId);
+  if (!BUILDS[build]) throw new Error('Unknown llama.cpp build: ' + build);
+  const store = storeIn(dir);
+  // The nearest folder that exists, for the drive's free space.
+  let probe = store;
+  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  let freeBytes = 0;
+  try { const st = (statfs || fs.statfsSync)(probe); freeBytes = st.bavail * st.bsize; } catch (_) { freeBytes = 0; }
+  let need = variant.files.reduce((sum, f) => sum + f.size - haveBytes(modelPath(store, f), f.size), 0);
+  const runtimeReady = installed && installed.build === build && storeOf(root, installed) === store &&
+    fs.existsSync(path.join(runtimeDir(store, build), 'llama-server.exe'));
+  // llama.cpp is downloaded, then unpacked next to its zips: twice its size.
+  if (!runtimeReady) need += BUILDS[build].bytes * 2;
+  const needBytes = need + SPARE_DISK_GB * GB;
+  const top = path.parse(store).root;
+  return { store, drive: top.replace(/[\\/]+$/, ''), freeBytes, needBytes, enough: freeBytes >= needBytes };
+}
 
 // GET with redirects; resolves with the response stream.
 function get(url, headers, signal, hops) {
@@ -297,11 +340,11 @@ async function download(entry, dest, opts) {
 }
 
 // A model file of another size with the same content is linked, not downloaded.
-function reuseSame(root, entry, dest) {
+function reuseSame(store, entry, dest) {
   for (const v of VARIANTS) {
     for (const f of v.files) {
       if (f.sha256 !== entry.sha256 || f.path === entry.path) continue;
-      const other = modelPath(root, f);
+      const other = modelPath(store, f);
       // A file there was checked against its checksum when it was downloaded.
       if (fs.existsSync(other)) {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -336,20 +379,23 @@ function extract(zip, dir, execFile) {
  * Installs a size of the model and llama.cpp for this PC. Progress: { phase,
  * done, total, file }. Stops (keeping what it has) when `signal` aborts.
  */
-async function install({ root, variantId, build, onProgress, signal, execFile, downloadFile }) {
+async function install({ root, store, variantId, build, onProgress, signal, execFile, downloadFile }) {
   const variant = variantById(variantId);
   if (!variant) throw new Error('Unknown size: ' + variantId);
   if (!BUILDS[build]) throw new Error('Unknown llama.cpp build: ' + build);
   const fetchOne = downloadFile || download;
   const installed = readInstalled(root);
-  const runtimeReady = installed && installed.build === build && fs.existsSync(path.join(runtimeDir(root, build), 'llama-server.exe'));
+  const before = installed ? storeOf(root, installed) : null;
+  store = store || root;
+  fs.mkdirSync(store, { recursive: true });
+  const runtimeReady = installed && installed.build === build && before === store && fs.existsSync(path.join(runtimeDir(store, build), 'llama-server.exe'));
   const runtimeFiles = runtimeReady ? [] : BUILDS[build].files;
   const total = runtimeFiles.reduce((s, f) => s + f.size, 0) + variant.bytes;
   let done = 0;
   const tell = (phase, name) => { if (onProgress) onProgress({ phase, file: name || '', done, total }); };
   const onBytes = (n) => { done += n; tell('download', current); };
   let current = '';
-  const zips = path.join(root, 'downloads');
+  const zips = path.join(store, 'downloads');
   for (const f of runtimeFiles) {
     current = f.name;
     tell('download', f.name);
@@ -357,7 +403,7 @@ async function install({ root, variantId, build, onProgress, signal, execFile, d
   }
   if (runtimeFiles.length) {
     tell('unpack', 'llama.cpp');
-    const dir = runtimeDir(root, build);
+    const dir = runtimeDir(store, build);
     fs.rmSync(dir, { recursive: true, force: true });
     for (const f of runtimeFiles) await extract(path.join(zips, f.name), dir, execFile);
     if (!fs.existsSync(path.join(dir, 'llama-server.exe'))) throw new Error('llama.cpp unpacked without llama-server.exe.');
@@ -365,24 +411,35 @@ async function install({ root, variantId, build, onProgress, signal, execFile, d
   }
   for (const f of variant.files) {
     current = path.basename(f.path);
-    const dest = modelPath(root, f);
+    const dest = modelPath(store, f);
     const entry = Object.assign({}, f, { url: 'https://huggingface.co/' + MODEL.repo + '/resolve/' + MODEL.revision + '/' + f.path });
-    if (!fs.existsSync(dest) && reuseSame(root, f, dest)) { done += f.size; tell('download', current); continue; }
+    if (!fs.existsSync(dest) && reuseSame(store, f, dest)) { done += f.size; tell('download', current); continue; }
     await fetchOne(entry, dest, { onBytes, signal });
   }
   // Other sizes are removed: one size at a time keeps the disk free.
   for (const v of VARIANTS) {
-    if (v.id !== variantId) fs.rmSync(path.join(root, 'models', v.id), { recursive: true, force: true });
+    if (v.id !== variantId) fs.rmSync(path.join(store, 'models', v.id), { recursive: true, force: true });
   }
-  if (installed && installed.build !== build) fs.rmSync(runtimeDir(root, installed.build), { recursive: true, force: true });
+  if (before && before !== store) removeFiles(before); // moved: the old place is emptied
+  else if (installed && installed.build !== build) fs.rmSync(runtimeDir(store, installed.build), { recursive: true, force: true });
   const record = { model: MODEL.full, variant: variantId, build, runtime: RUNTIME_TAG, revision: MODEL.revision, at: new Date().toISOString() };
+  if (store !== root) record.store = store;
+  fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(path.join(root, 'installed.json'), JSON.stringify(record, null, 2));
   tell('done');
   return record;
 }
 
+// The model, llama.cpp and downloads in a folder; a .WebLLM-local folder left empty goes too.
+function removeFiles(store) {
+  for (const sub of ['models', 'runtime', 'downloads']) fs.rmSync(path.join(store, sub), { recursive: true, force: true });
+  if (path.basename(store) === STORE_NAME) { try { fs.rmdirSync(store); } catch (_) { /* not empty */ } }
+}
+
 function uninstall(root) {
-  for (const sub of ['models', 'runtime', 'downloads']) fs.rmSync(path.join(root, sub), { recursive: true, force: true });
+  const store = storeOf(root, readInstalled(root));
+  removeFiles(store);
+  if (store !== root) removeFiles(root);
   fs.rmSync(path.join(root, 'installed.json'), { force: true });
 }
 
@@ -482,13 +539,14 @@ function createServer({ root, spawn, idleMs, onState, context }) {
     const installed = readInstalled(root);
     const variant = installed && variantById(installed.variant);
     if (!variant) return { ok: false, message: 'Qwen4 is not installed. Install it in Settings, under Local AI.' };
-    const exe = path.join(runtimeDir(root, installed.build), 'llama-server.exe');
+    const store = storeOf(root, installed);
+    const exe = path.join(runtimeDir(store, installed.build), 'llama-server.exe');
     if (!fs.existsSync(exe)) return { ok: false, message: 'llama.cpp is missing. Install Qwen4 again in Settings, under Local AI.' };
     ready = (async () => {
       port = await freePort();
       key = crypto.randomBytes(18).toString('hex');
       const asked = (typeof context === 'function' ? await context() : context) || 32768;
-      const args = serverArgs({ model: modelPath(root, variant.files[0]), port, key, threads: os.cpus().length, context: asked });
+      const args = serverArgs({ model: modelPath(store, variant.files[0]), port, key, threads: os.cpus().length, context: asked });
       const logFile = path.join(root, 'server.log');
       const log = fs.openSync(logFile, 'w');
       tell({ state: 'starting' });
@@ -715,7 +773,8 @@ function createMonitor({ root, spawn, onSample, totals }) {
 
 module.exports = {
   MODEL, VARIANTS, BUILDS, RUNTIME_TAG, HEADROOM_GB, MIN_RAM_GB, CONTEXT_STEPS, contextFor,
-  homeRoot, parseGpus, detectSystem, pickBuild, assess, readInstalled, install, uninstall, download,
+  homeRoot, STORE_NAME, storeIn, storeOf, checkLocation, removeFiles,
+  parseGpus, detectSystem, pickBuild, assess, readInstalled, install, uninstall, download,
   serverArgs, sseParser, createServer, modelPath, runtimeDir,
   usageFrom, createMonitor, MONITOR_SCRIPT, PAGING_READS, tarCommand
 };

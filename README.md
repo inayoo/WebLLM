@@ -165,13 +165,15 @@ Each start adds shipped files that are missing; it never overwrites yours.
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache 2.0) on
 this PC with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Nothing
 is installed until you press **Install**. WebLLM first checks this PC (memory,
-graphics card and its memory, free space) and recommends the biggest of four
+graphics card and its memory) and recommends the biggest of four
 sizes that fits: 2-bit (23.4 GB), 3-bit (30.9 GB), 4-bit (36.2 GB) or 6-bit
 (52.2 GB), from
 [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
 Below the minimum (about 32 GB of memory and graphics memory together, 16 GB
-of memory, and the space), it warns you. The model and the llama.cpp build for
-your graphics (CUDA, Vulkan or CPU) go in `~\.WebLLM\local-ai`; every file is
+of memory), it warns you. Install asks where: it shows the free space on that
+drive, does not download without room for all of it, and makes a
+`.WebLLM-local` folder there for the model and the llama.cpp build for your
+graphics (CUDA, Vulkan or CPU); every file is
 pinned and checked against its published SHA-256, and a paused download
 continues where it stopped. Once installed, pick **Qwen4 35B** under Models
 for a new chat: it answers on this PC, its chats are kept in

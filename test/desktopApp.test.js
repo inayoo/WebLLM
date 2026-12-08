@@ -94,7 +94,16 @@ function boot(options = {}) {
   if (options.localAi) {
     Object.assign(win.llm2shell, {
       localAiCheck: () => { requests.push({ type: 'localAiCheck' }); return Promise.resolve(JSON.parse(JSON.stringify(options.localAi()))); },
-      localAiInstall: (variant) => { requests.push({ type: 'localAiInstall', variant }); return Promise.resolve({ ok: true }); },
+      localAiInstall: (variant, dir) => { requests.push({ type: 'localAiInstall', variant, dir }); return Promise.resolve({ ok: true }); },
+      // A drive with 40 GB free; a folder named small has 10 GB.
+      localAiPlace: (dir, variant) => {
+        requests.push({ type: 'localAiPlace', dir, variant });
+        const drive = dir.slice(0, 2);
+        const freeGB = /small/.test(dir) ? 10 : 40;
+        const needGB = 33.5;
+        return Promise.resolve({ ok: true, dir, store: dir.replace(/\\$/, '') + '\\.WebLLM-local', drive, freeGB, needGB, enough: freeGB >= needGB });
+      },
+      localAiPickPlace: () => { requests.push({ type: 'localAiPickPlace' }); return Promise.resolve(options.pickPlace ? options.pickPlace() : null); },
       localAiCancel: (remove) => { requests.push({ type: 'localAiCancel', remove }); return Promise.resolve({ ok: true }); },
       localAiRemove: () => { requests.push({ type: 'localAiRemove' }); return Promise.resolve({ ok: true }); },
       localAiStart: () => Promise.resolve({ ok: true }),
@@ -766,7 +775,7 @@ describe('desktop app renderer', () => {
   describe('local AI (Qwen4 on this PC)', () => {
     const variant = (id, bits, sizeGB, fit, extra) => Object.assign({ id, bits, label: bits + '-bit', detail: 'd', sizeGB, needGB: Math.ceil(sizeGB + 8), fit, space: true, downloadGB: sizeGB + 0.6 }, extra);
     const info = (over) => Object.assign({
-      model: { full: 'Qwen4-35B-A3B', license: 'Apache-2.0' }, root: 'C:\\Users\\me\\.WebLLM\\local-ai',
+      model: { full: 'Qwen4-35B-A3B', license: 'Apache-2.0' }, root: 'C:\\Users\\me\\.WebLLM\\local-ai', place: 'C:\\Users\\me',
       sys: { ramGB: 31.9, cpu: 'AMD Ryzen 5 5500', threads: 12, freeGB: 130, gpus: [] },
       assess: { gpu: { name: 'NVIDIA GeForce RTX 3060', vramGB: 12 }, vramGB: 12, budgetGB: 43.9, build: 'cuda-13.5', buildLabel: 'llama.cpp for NVIDIA (CUDA 13)',
         variants: [variant('UD-IQ2_XXS', 2, 23.4, 'fits'), variant('UD-Q3_K_XL', 3, 30.9, 'fits'), variant('UD-Q4_K_XL', 4, 36.2, 'tight'), variant('UD-Q6_K_XL', 6, 52.2, 'big')],
@@ -781,10 +790,11 @@ describe('desktop app renderer', () => {
 
     it('checks this PC, recommends a size, and installs it only when asked', async () => {
       let state = info();
-      const app = boot({ localAi: () => state });
+      let picked = 'D:\\small';
+      const app = boot({ localAi: () => state, pickPlace: () => picked });
       online(app, []);
       await openLocal(app);
-      expect(app.$$('.local-spec-v').map((v) => v.textContent)).toEqual(['32 GB', 'GeForce RTX 3060 · 12 GB', 'AMD Ryzen 5 5500', '130 GB']);
+      expect(app.$$('.local-spec-v').map((v) => v.textContent)).toEqual(['32 GB', 'GeForce RTX 3060 · 12 GB', 'AMD Ryzen 5 5500']);
       expect(app.$('.local-card-title + .local-specs')).not.toBeNull();
       expect(app.$$('.local-card-title')[1].textContent).toBe('Recommended for this PC: 3-bit');
       expect(app.$$('.local-size').map((b) => b.querySelector('.local-tag').textContent)).toEqual(['Fits', 'Fits', 'Tight', 'Too big']);
@@ -795,8 +805,27 @@ describe('desktop app renderer', () => {
       const install = app.$$('.local-actions button')[0];
       expect(install.textContent).toBe('Install 3-bit · 31.5 GB');
       install.click();
+      // A window asks where: the home folder first, with its drive's free space.
+      await app.until(() => app.$('#place-nums') && /free/.test(app.$('#place-nums').textContent));
+      expect(app.$('#modal h2').textContent).toBe('Install Qwen4-35B-A3B · 3-bit');
+      expect(app.$('#place-path').textContent).toBe('C:\\Users\\me\\.WebLLM-local');
+      expect(app.$('#place-nums').textContent).toBe('Needs 33.5 GB · 40.0 GB free');
+      expect(app.$('#place-install').disabled).toBe(false);
+      // Another drive without room: no install.
+      app.$$('#modal .set-path button')[0].click();
+      await app.until(() => app.$('#place-path').textContent === 'D:\\small\\.WebLLM-local');
+      expect(app.$('#place-warn').hidden).toBe(false);
+      expect(app.$('#place-warn').textContent).toBe('Not enough space on D:Free up 23.5 GB or choose another drive.');
+      expect(app.$('#place-install').disabled).toBe(true);
+      picked = 'E:\\';
+      app.$$('#modal .set-path button')[0].click();
+      await app.until(() => app.$('#place-path').textContent === 'E:\\.WebLLM-local' && !app.$('#place-install').disabled);
+      expect(app.$('#place-warn').hidden).toBe(true);
+      expect(app.requests.some((r) => r.type === 'localAiInstall')).toBe(false);
+      app.$('#place-install').click();
       await app.flush();
-      expect(app.requests.find((r) => r.type === 'localAiInstall')).toEqual({ type: 'localAiInstall', variant: 'UD-Q3_K_XL' });
+      expect(app.$('#modal').hidden).toBe(true);
+      expect(app.requests.find((r) => r.type === 'localAiInstall')).toEqual({ type: 'localAiInstall', variant: 'UD-Q3_K_XL', dir: 'E:\\' });
       app.local('progress', { variant: 'UD-Q3_K_XL', phase: 'download', done: 0, total: 31.5e9, file: 'part 1' });
       app.local('progress', { variant: 'UD-Q3_K_XL', phase: 'download', done: 12.8e9, total: 31.5e9, file: 'part 1' });
       expect(app.$('h3').textContent).toBe('Installing Qwen4-35B-A3B · 3-bit');
@@ -804,6 +833,12 @@ describe('desktop app renderer', () => {
       expect(app.$('#local-progress').textContent).toMatch(/^12\.8 GB of 31\.5 GB/);
       app.$$('.local-actions button').find((b) => b.textContent === 'Pause').click();
       expect(app.requests.find((r) => r.type === 'localAiCancel')).toEqual({ type: 'localAiCancel', remove: false });
+      // Continue goes on in the same place, without asking again.
+      app.local('progress', { variant: 'UD-Q3_K_XL', dir: 'E:\\', phase: 'paused', done: 12.8e9, total: 31.5e9 });
+      app.$$('.local-actions button').find((b) => b.textContent === 'Continue').click();
+      await app.flush();
+      expect(app.requests.filter((r) => r.type === 'localAiInstall').at(-1)).toEqual({ type: 'localAiInstall', variant: 'UD-Q3_K_XL', dir: 'E:\\' });
+      expect(app.$('#modal').hidden).toBe(true);
       // Done: installed, and in the AI menu.
       state = info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } });
       app.local('progress', { variant: 'UD-Q3_K_XL', phase: 'done' });

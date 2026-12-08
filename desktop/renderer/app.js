@@ -3706,7 +3706,7 @@
       state.localAi.info = info;
       if (info && info.limits) state.localAi.limits = info.limits;
       if (info && info.running && state.localAi.server === 'off') state.localAi.server = 'running';
-      if (info && info.installing) state.localAi.progress = Object.assign({ variant: info.installing.variant }, info.installing.progress);
+      if (info && info.installing) state.localAi.progress = Object.assign({ variant: info.installing.variant, dir: info.installing.dir }, info.installing.progress);
       if (!state.localAi.chosen && info) state.localAi.chosen = (info.installed && info.installed.variant) || info.assess.recommended || info.assess.variants[0].id;
       if (settingsOpen() && state.settingsSection === 'local') renderSettings();
       renderComposer();
@@ -3746,8 +3746,7 @@
     var specs = el('div', 'local-specs');
     [['Memory', Math.round(info.sys.ramGB) + ' GB'],
       ['Graphics', a.gpu ? a.gpu.name.replace(/^NVIDIA |^AMD |^Intel\(R\) /, '') + ' · ' + Math.round(a.gpu.vramGB) + ' GB' : 'None usable'],
-      ['Processor', (info.sys.cpu || '').replace(/ \d+-Core Processor$/i, '').replace(/\(R\)|\(TM\)|CPU @.*$/gi, '').trim() || '–'],
-      ['Free space', Math.round(info.sys.freeGB) + ' GB']].forEach(function (kv) {
+      ['Processor', (info.sys.cpu || '').replace(/ \d+-Core Processor$/i, '').replace(/\(R\)|\(TM\)|CPU @.*$/gi, '').trim() || '–']].forEach(function (kv) {
       var c = el('div', '');
       c.appendChild(el('div', 'local-spec-k', kv[0]));
       c.appendChild(el('div', 'local-spec-v', kv[1]));
@@ -3769,17 +3768,16 @@
       text.appendChild(el('div', 'local-size-detail', v.fit === 'tight' ? 'Needs about ' + v.needGB + ' GB of memory and graphics memory together' : v.detail));
       item.appendChild(text);
       item.appendChild(el('span', 'local-size-gb', v.sizeGB.toFixed(1) + ' GB'));
-      var tag = !v.space ? ['space', 'No space'] : v.fit === 'fits' ? ['fits', 'Fits'] : v.fit === 'tight' ? ['tight', 'Tight'] : ['big', 'Too big'];
+      var tag = v.fit === 'fits' ? ['fits', 'Fits'] : v.fit === 'tight' ? ['tight', 'Tight'] : ['big', 'Too big'];
       item.appendChild(el('span', 'local-tag ' + tag[0], tag[1]));
       item.onclick = function () { state.localAi.chosen = v.id; renderSettings(); };
       sizes.appendChild(item);
     });
     box.appendChild(sizes);
     var acts = el('div', 'local-actions');
-    var risky = chosen.fit !== 'fits' || !chosen.space;
+    var risky = chosen.fit !== 'fits';
     var go = button((risky ? 'Install anyway · ' : 'Install ') + chosen.bits + '-bit · ' + chosen.downloadGB.toFixed(1) + ' GB', 'btn small' + (risky ? '' : ' primary'));
-    go.disabled = !chosen.space;
-    go.onclick = function () { localInstall(chosen.id); };
+    go.onclick = function () { localPlaceDialog(info, chosen); };
     acts.appendChild(go);
     if (state.localAi.changing) {
       var back = button('Keep the installed size', 'btn small');
@@ -3787,7 +3785,7 @@
       acts.appendChild(back);
     }
     acts.appendChild(el('span', 'set-note', 'Model ' + chosen.sizeGB.toFixed(1) + ' GB' + (chosen.downloadGB > chosen.sizeGB + 0.05 ? ' + ' + a.buildLabel + ' ' + (chosen.downloadGB - chosen.sizeGB).toFixed(1) + ' GB' : '') +
-      ', into ' + info.root + '. From Hugging Face (' + info.model.license + '); every file is checked against its published checksum.'));
+      '. From Hugging Face (' + info.model.license + '); every file is checked against its published checksum.'));
     box.appendChild(acts);
     panel.appendChild(box);
   }
@@ -3807,7 +3805,10 @@
     var acts = el('div', 'local-actions');
     if (p.phase === 'paused' || p.phase === 'error') {
       var more = button(p.phase === 'paused' ? 'Continue' : 'Try again', 'btn small primary');
-      more.onclick = function () { localInstall(p.variant); };
+      more.onclick = function () {
+        if (p.dir) localInstall(p.variant, p.dir);
+        else localPlaceDialog(info, info.assess.variants.filter(function (x) { return x.id === p.variant; })[0] || info.assess.variants[0]);
+      };
       acts.appendChild(more);
     } else {
       var pause = button('Pause', 'btn small');
@@ -3835,7 +3836,7 @@
     row.appendChild(siteIcon('local'));
     var text = el('div', '');
     text.appendChild(el('div', 'local-size-name', info.model.full + ' · ' + v.bits + '-bit'));
-    text.appendChild(el('div', 'set-note', 'Installed · ' + (v.sizeGB || 0).toFixed(1) + ' GB in ' + info.root));
+    text.appendChild(el('div', 'set-note', 'Installed · ' + (v.sizeGB || 0).toFixed(1) + ' GB in ' + (info.store || info.root)));
     row.appendChild(text);
     box.appendChild(row);
     var on = state.localAi.server === 'running';
@@ -3857,7 +3858,7 @@
     acts.appendChild(change);
     var remove = button('Remove', 'btn small');
     remove.onclick = function () {
-      confirmDialog('Remove ' + info.model.full + '?', ['This deletes the model and llama.cpp from ' + info.root + ' (' + (v.sizeGB || 0).toFixed(1) + ' GB). Your local chats stay.'], 'Remove', 'Cancel').then(function (yes) {
+      confirmDialog('Remove ' + info.model.full + '?', ['This deletes the model and llama.cpp from ' + (info.store || info.root) + ' (' + (v.sizeGB || 0).toFixed(1) + ' GB). Your local chats stay.'], 'Remove', 'Cancel').then(function (yes) {
         if (!yes) return;
         api.localAiRemove().then(function (r) {
           if (!r.ok) toast(r.message, true);
@@ -3869,12 +3870,103 @@
     acts.appendChild(remove);
     box.appendChild(acts);
   }
-  function localInstall(variant) {
-    state.localAi.progress = { variant: variant, phase: 'start', done: 0, total: 0 };
+  // Where to install: a folder the user picks, the free space on its drive,
+  // and Install only when there is room for all of it.
+  var FOLDER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+  function localPlaceDialog(info, v) {
+    var modal = $('modal');
+    modal.innerHTML = '';
+    var dialog = el('div', 'dialog place');
+    dialog.appendChild(el('h2', '', 'Install ' + info.model.full + ' · ' + v.bits + '-bit'));
+    dialog.appendChild(el('div', 'place-label', 'Location'));
+    var row = el('div', 'set-path');
+    var icon = el('span', 'set-path-icon');
+    icon.innerHTML = FOLDER_ICON;
+    row.appendChild(icon);
+    var text = el('div', 'set-path-text');
+    var value = el('div', 'set-path-value', '');
+    value.id = 'place-path';
+    text.appendChild(value);
+    text.appendChild(el('div', 'set-note', 'WebLLM makes this folder and downloads the model into it.'));
+    row.appendChild(text);
+    var change = button('Change', 'btn small');
+    row.appendChild(change);
+    dialog.appendChild(row);
+    var space = el('div', 'place-space');
+    var head = el('div', 'place-space-head');
+    var drive = el('span', '', '');
+    var nums = el('span', 'place-nums', 'Checking…');
+    nums.id = 'place-nums';
+    head.appendChild(drive);
+    head.appendChild(nums);
+    space.appendChild(head);
+    var bar = el('div', 'local-bar');
+    var fill = el('span', '');
+    bar.appendChild(fill);
+    space.appendChild(bar);
+    dialog.appendChild(space);
+    var warn = el('div', 'local-warn');
+    warn.id = 'place-warn';
+    warn.hidden = true;
+    dialog.appendChild(warn);
+    var actions = el('div', 'dialog-actions');
+    var no = button('Cancel', 'btn');
+    var go = button('Install', 'btn');
+    go.id = 'place-install';
+    go.disabled = true;
+    actions.appendChild(no);
+    actions.appendChild(go);
+    dialog.appendChild(actions);
+    modal.appendChild(dialog);
+    modal.hidden = false;
+    var dir = info.place || '';
+    var asked = 0;
+    function check() {
+      var mine = ++asked;
+      go.disabled = true;
+      nums.textContent = 'Checking…';
+      api.localAiPlace(dir, v.id).then(function (r) {
+        if (mine !== asked) return;
+        if (!r || !r.ok) { value.textContent = dir; nums.textContent = ''; warn.hidden = false; warn.textContent = (r && r.message) || 'Could not check this folder.'; return; }
+        value.textContent = r.store;
+        drive.textContent = 'Space on ' + r.drive;
+        nums.textContent = 'Needs ' + r.needGB.toFixed(1) + ' GB · ' + r.freeGB.toFixed(1) + ' GB free';
+        fill.style.width = (r.freeGB > 0 ? Math.min(100, r.needGB / r.freeGB * 100) : 100).toFixed(1) + '%';
+        space.classList.toggle('short', !r.enough);
+        warn.hidden = r.enough;
+        warn.innerHTML = '';
+        if (!r.enough) {
+          warn.innerHTML = WARN_ICON;
+          var t = el('div', '');
+          t.appendChild(el('b', '', 'Not enough space on ' + r.drive));
+          t.appendChild(document.createTextNode('Free up ' + Math.max(0.1, r.needGB - r.freeGB).toFixed(1) + ' GB or choose another drive.'));
+          warn.appendChild(t);
+        }
+        go.disabled = !r.enough;
+      });
+    }
+    function close() {
+      asked++;
+      modal.hidden = true;
+      modal.innerHTML = '';
+      document.removeEventListener('keydown', onKey, true);
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
+    document.addEventListener('keydown', onKey, true);
+    change.onclick = function () {
+      api.localAiPickPlace(dir).then(function (picked) { if (picked) { dir = picked; check(); } });
+    };
+    no.onclick = close;
+    modal.onclick = function (e) { if (e.target === modal) close(); };
+    go.onclick = function () { close(); localInstall(v.id, dir); };
+    check();
+  }
+  function localInstall(variant, dir) {
+    state.localAi.progress = { variant: variant, dir: dir, phase: 'start', done: 0, total: 0 };
     state.localAi.rate = 0;
     state.localAi.changing = false;
     renderSettings();
-    api.localAiInstall(variant).then(function (r) {
+    api.localAiInstall(variant, dir).then(function (r) {
       if (!r.ok) { state.localAi.progress = null; toast(r.message, true); renderSettings(); }
     });
   }

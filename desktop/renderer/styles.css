@@ -887,3 +887,16 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 .think-body p { margin: 0 0 8px; }
 .think-body * { color: inherit; }
 .think.closed .think-body { display: none; }
+
+/* Install location: Settings › Local AI › Install */
+.dialog.place { width: min(520px, 92vw); }
+.place-label { margin: 4px 0 8px; color: var(--text-2); font-size: 13px; }
+.dialog.place .set-path { background: var(--surface-3); }
+.place-space { margin-top: 16px; }
+.place-space-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; color: var(--text-2); font-size: 13px; }
+.place-nums { color: var(--text); }
+.place-space.short .place-nums { color: var(--red); }
+.place-space.short .local-bar > span { background: var(--red); }
+.dialog.place .set-path .btn.small { background: var(--surface-2); color: var(--text); }
+.dialog .btn:disabled { color: #5f6368; cursor: default; }
+.local-warn[hidden] { display: none; }

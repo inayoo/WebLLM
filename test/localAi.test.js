@@ -55,19 +55,17 @@ describe('local AI: this PC', () => {
     const a = L.assess(pc(31.9, [rtx3060], 130), null);
     expect(a.build).toBe('cuda-13.5');
     expect(a.budgetGB).toBe(43.9);
-    expect(a.variants.map((v) => [v.bits, v.fit, v.space])).toEqual([[2, 'fits', true], [3, 'fits', true], [4, 'tight', true], [6, 'big', true]]);
+    expect(a.variants.map((v) => [v.bits, v.fit])).toEqual([[2, 'fits'], [3, 'fits'], [4, 'tight'], [6, 'big']]);
     expect(a.recommended).toBe('UD-Q3_K_XL');
     expect(a.belowMinimum).toBe(false);
     // The download includes llama.cpp for NVIDIA the first time.
     expect(a.variants[1].downloadGB).toBe(31.5);
     // A 64 GB PC with a 24 GB card gets the 6-bit model.
     expect(L.assess(pc(64, [{ name: 'RTX 4090', vendor: 'nvidia', vramGB: 24, driver: '600.1' }], 400), null).recommended).toBe('UD-Q6_K_XL');
-    // No space: nothing recommended for lack of it.
+    // Free space is checked where it installs, not here.
     const full = L.assess(pc(64, [], 20), null);
-    expect(full.variants.every((v) => !v.space)).toBe(true);
-    expect(full.recommended).toBeNull();
-    expect(full.belowMinimum).toBe(true);
-    expect(full.reasons.join(' ')).toContain('GB of free space; this PC has 20 GB');
+    expect(full.belowMinimum).toBe(false);
+    expect(full.recommended).not.toBeNull();
   });
 
   it('says when a PC is below the minimum', () => {
@@ -164,6 +162,52 @@ describe('local AI: install', () => {
 
     L.uninstall(root);
     expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('installs into a .WebLLM-local folder where the user chooses, and moves when asked', async () => {
+    const root = tmp();
+    const place = tmp();
+    const store = L.storeIn(place);
+    expect(store).toBe(path.join(place, '.WebLLM-local'));
+    expect(L.storeIn(store)).toBe(store); // picking the folder itself does not nest it
+    await L.install({ root, store, variantId: 'UD-IQ2_XXS', build: 'cpu', downloadFile: fakeDownload([]), execFile: fakeExtract });
+    expect(fs.existsSync(path.join(store, 'models', 'UD-IQ2_XXS'))).toBe(true);
+    expect(fs.existsSync(path.join(L.runtimeDir(store, 'cpu'), 'llama-server.exe'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'models'))).toBe(false);
+    const rec = L.readInstalled(root);
+    expect(rec.store).toBe(store);
+    expect(L.storeOf(root, rec)).toBe(store);
+    // Somewhere else: the files go there and the old place is emptied.
+    const other = L.storeIn(tmp());
+    await L.install({ root, store: other, variantId: 'UD-IQ2_XXS', build: 'cpu', downloadFile: fakeDownload([]), execFile: fakeExtract });
+    expect(fs.existsSync(store)).toBe(false);
+    expect(L.readInstalled(root).store).toBe(other);
+    L.uninstall(root);
+    expect(fs.existsSync(other)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'installed.json'))).toBe(false);
+    // An install from before the choice keeps its files in the home folder.
+    expect(L.storeOf(root, { variant: 'UD-IQ2_XXS', build: 'cpu' })).toBe(root);
+  });
+
+  it('checks the free space where it would install, counting what is already there', () => {
+    const root = tmp();
+    const dir = path.join(tmp(), 'not', 'made', 'yet');
+    const variant = L.VARIANTS.find((v) => v.id === 'UD-Q3_K_XL');
+    const runtime = L.BUILDS.cpu.bytes * 2;
+    const statfs = (p) => { statted = p; return { bavail: 50e9 / 4096, bsize: 4096 }; };
+    let statted = '';
+    const c = L.checkLocation({ root, dir, variantId: variant.id, build: 'cpu', installed: null, statfs });
+    expect(c.store).toBe(path.join(dir, '.WebLLM-local'));
+    expect(fs.existsSync(statted)).toBe(true); // the nearest folder that exists
+    expect(c.needBytes).toBe(variant.bytes + runtime + 2e9);
+    expect(c.freeBytes).toBe(50e9);
+    expect(c.enough).toBe(true);
+    expect(L.checkLocation({ root, dir, variantId: 'UD-Q6_K_XL', build: 'cpu', installed: null, statfs }).enough).toBe(false);
+    // Half of the first file downloaded already: that half is not needed again.
+    const first = L.modelPath(c.store, variant.files[0]);
+    fs.mkdirSync(path.dirname(first), { recursive: true });
+    fs.writeFileSync(first + '.part', Buffer.alloc(1000));
+    expect(L.checkLocation({ root, dir, variantId: variant.id, build: 'cpu', installed: null, statfs }).needBytes).toBe(c.needBytes - 1000);
   });
 
   it("unpacks with Windows' own tar, not one found first on PATH", () => {

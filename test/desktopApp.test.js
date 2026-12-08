@@ -982,6 +982,34 @@ describe('desktop app renderer', () => {
       expect(app.$('#tab-list .tab-row')).toBeNull();
     });
 
+    it('keeps the Context card exact for a saved chat after the app restarts', async () => {
+      const installed = () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } });
+      const app = boot({ consent: true, localAi: installed });
+      online(app, []);
+      await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
+      await app.flush();
+      pickSite(app, 'qwen4 35b');
+      app.$('.mode[data-mode=agentic]').click();
+      app.$('#input').value = 'Hello';
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+      await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
+      const first = app.requests.find((r) => r.type === 'localAiChat');
+      app.local('delta', { id: first.id, text: 'Hi.' });
+      app.localAnswers.shift()({ ok: true, usage: { prompt: 5000, completion: 2, total: 5002 } });
+      await app.until(() => app.requests.some((r) => r.type === 'localAiSaveChat' && r.chat.system));
+      const saved = app.requests.filter((r) => r.type === 'localAiSaveChat').at(-1).chat;
+      expect(saved.system).toMatchObject({ key: expect.stringMatching(/^[0-9a-f]+:\d+$/), tokens: expect.any(Number) });
+      // A new run: Qwen is off, yet the saved counts make it exact.
+      const again = boot({ consent: true, localAi: installed, localChats: [JSON.parse(JSON.stringify(saved))] });
+      online(again, []);
+      await again.until(() => again.requests.some((r) => r.type === 'localAiCheck'));
+      await again.until(() => again.$('#tab-list .tab-row'));
+      again.$('#tab-list .tab-row').click();
+      await again.until(() => again.$('.ctx-total') && again.$('.ctx-total').textContent === '5.0K');
+      expect(again.$$('.env-title').map((t) => t.textContent)).toContain('Context');
+      expect(again.requests.some((r) => r.type === 'localAiTokens')).toBe(false);
+    });
+
     it('runs Qwen\'s native tool calls through the bridge and answers each call', async () => {
       const app = boot({ consent: true, localAi: () => info({ installed: { variant: 'UD-Q3_K_XL', build: 'cuda-13.5' } }) });
       online(app, []);

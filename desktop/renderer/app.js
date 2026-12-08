@@ -2050,6 +2050,9 @@
     var info = cached && cached.info;
     if (info && info.remote) view.appendChild(gitCard(folder, info));
     view.appendChild(contextCard());
+    // While the model runs, it counts what it has not counted yet.
+    var shown = tab && isLocalKey(tab.key) ? localChats.get(Number(String(tab.key).slice(6))) : null;
+    if (shown && !shown.busy && state.localAi.server === 'running') countLocalTokens(shown);
     var usageBox = localChat ? localUsageCard() : null;
     if (usageBox) view.appendChild(usageBox);
     view.appendChild(appsCard());
@@ -3204,9 +3207,18 @@
     var build = window.LLM2ShellAutoRunAnyPrompt;
     return typeof build === 'function' ? build({ os: 'Windows', shell: 'powershell', workspace: chat.workspace || '', local: true, context: localCtx() }) : '';
   }
-  function localSystemTokens(text) {
+  // A short fingerprint of a briefing, kept with the chat with its count.
+  function textKey(text) {
+    var h = 2166136261;
+    for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16) + ':' + text.length;
+  }
+  // The briefing's exact size: counted in this run, or saved with the chat.
+  function localSystemTokens(text, chat) {
     var known = state.localAi.system;
-    return known && known.text === text ? known.tokens : null;
+    if (known && known.text === text) return known.tokens;
+    var saved = chat && chat.system;
+    return saved && saved.key === textKey(text) ? saved.tokens : null;
   }
   function localPart(m) {
     var text = String(m.markdown || '');
@@ -3222,7 +3234,7 @@
     var system = chat.agentic ? localBriefing(chat) : '';
     if (system) done = done.filter(function (m) { return !(m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')); });
     var kept = chat.dropped ? done.slice(0, 1).concat(done.slice(1 + chat.dropped)) : done;
-    var systemTokens = system ? localSystemTokens(system) : 0;
+    var systemTokens = system ? localSystemTokens(system, chat) : 0;
     if (system) {
       if (systemTokens == null) exact = false;
       sums.instructions += systemTokens != null ? systemTokens : Math.ceil(system.length / 4);
@@ -3247,20 +3259,30 @@
   }
   // Counts the messages the model has not counted yet (only while it runs).
   function countLocalTokens(chat) {
-    if (!api.localAiTokens) return;
+    if (!api.localAiTokens || chat.counting) return;
     var need = chat.messages.filter(function (m) { return m.done !== false && m.tokens == null; });
     var system = chat.agentic ? localBriefing(chat) : '';
-    var countSystem = system && localSystemTokens(system) == null;
+    var known = system ? localSystemTokens(system, chat) : null;
+    var countSystem = system && known == null;
+    if (system && known != null && !(chat.system && chat.system.key === textKey(system))) {
+      chat.system = { key: textKey(system), tokens: known };
+      saveLocal(chat);
+    }
     if (!need.length && !countSystem) return;
     var texts = need.map(function (m) { return String(m.markdown || ''); });
     if (countSystem) texts.push(system);
+    chat.counting = true;
     api.localAiTokens(texts).then(function (r) {
+      chat.counting = false;
       if (!r || !r.ok) return;
       need.forEach(function (m, i) { m.tokens = r.counts[i]; });
-      if (countSystem) state.localAi.system = { text: system, tokens: r.counts[need.length] };
+      if (countSystem) {
+        state.localAi.system = { text: system, tokens: r.counts[need.length] };
+        chat.system = { key: textKey(system), tokens: r.counts[need.length] };
+      }
       saveLocal(chat);
       if (state.active === 'local:' + chat.id) renderEnvironment();
-    });
+    }, function () { chat.counting = false; });
   }
 
   function isLocalKey(key) { return /^local:/.test(String(key || '')); }
@@ -3275,7 +3297,7 @@
   function saveLocal(chat) {
     if (!api.localAiSaveChat) return;
     api.localAiSaveChat({ id: chat.id, title: chat.title, created: chat.created, agentic: chat.agentic, sessionId: chat.sessionId,
-      sessions: chat.sessions, workspace: chat.workspace, seq: chat.seq, prompt: chat.prompt, lastSent: chat.lastSent, lastSystem: Boolean(chat.lastSystem), dropped: chat.dropped || 0,
+      sessions: chat.sessions, workspace: chat.workspace, seq: chat.seq, prompt: chat.prompt, lastSent: chat.lastSent, lastSystem: Boolean(chat.lastSystem), dropped: chat.dropped || 0, system: chat.system || null,
       messages: chat.messages.filter(function (m) { return m.done !== false; }) });
   }
   // The chat as the app's chat view sees it.
@@ -3379,7 +3401,7 @@
     // briefing sent as a message in an older chat is left out).
     var system = chat.agentic ? localBriefing(chat) : '';
     var history = chat.messages.filter(function (m) { return m !== reply && !(system && m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')); });
-    var systemSize = system ? (localSystemTokens(system) || Math.ceil(system.length / 3)) : 0;
+    var systemSize = system ? (localSystemTokens(system, chat) ||Math.ceil(system.length / 3)) : 0;
     var kept = LOCAL.fit(history, localBudget() - systemSize, function (m) { return (m.tokens != null ? m.tokens : Math.ceil(String(m.markdown || '').length / 3)) + 8; });
     // A tool result whose call was left out cannot go alone.
     while (kept.length > 1 && kept[1].role === 'tool') kept.splice(1, 1);
@@ -4025,7 +4047,8 @@
               raw: m.raw, toolCalls: Array.isArray(m.toolCalls) ? m.toolCalls : undefined, toolCallId: m.toolCallId, name: m.name };
           }),
           seq: Number(c.seq) || (c.messages || []).length, queued: '',
-          prompt: typeof c.prompt === 'number' ? c.prompt : null, lastSent: Array.isArray(c.lastSent) ? c.lastSent : [], lastSystem: Boolean(c.lastSystem), dropped: Number(c.dropped) || 0 };
+          prompt: typeof c.prompt === 'number' ? c.prompt : null, lastSent: Array.isArray(c.lastSent) ? c.lastSent : [], lastSystem: Boolean(c.lastSystem), dropped: Number(c.dropped) || 0,
+          system: c.system && typeof c.system.key === 'string' && typeof c.system.tokens === 'number' ? { key: c.system.key, tokens: c.system.tokens } : null };
         localChats.set(chat.id, chat);
       });
       refreshLocal();

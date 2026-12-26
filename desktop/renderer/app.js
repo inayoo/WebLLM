@@ -877,7 +877,7 @@
     send.classList.toggle('ready', mode === 'send' && !send.disabled && Boolean(tab || state.newSitePicked));
     send.classList.toggle('queue', mode === 'queue' && !send.disabled);
     send.classList.toggle('stop', mode === 'stop');
-    send.title = mode === 'stop' ? 'Stop ' + ai() : mode === 'queue' ? 'Queue: sent with ' + ai() + '’s next step (Enter)' : 'Send (Enter)';
+    send.title = mode === 'stop' ? 'Stop ' + ai() : mode === 'queue' ? (tab.busy ? 'Queue: sent with ' + ai() + '’s next step (Enter)' : 'Send while the command runs (Enter)') : 'Send (Enter)';
     send.setAttribute('aria-label', mode === 'stop' ? 'Stop' : mode === 'queue' ? 'Queue' : 'Send');
     if (send.dataset.icon !== mode) {
       send.dataset.icon = mode;
@@ -887,7 +887,8 @@
           ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11"/><path d="M4 12h11"/><path d="M4 17h7"/><path d="M17 14l3 3-3 3"/></svg>'
           : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>';
     }
-    input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step'
+    input.placeholder = queueing && !tab.busy && !isLocalKey(tab.key) ? 'A command is running. You can still write to ' + ai()
+      : queueing ? ai() + ' is working. Your message will go with its next step'
       : !tab && !state.newSitePicked ? 'Ask anything' : 'Ask ' + ai();
     renderQueued(tab);
     renderLoadNote(tab);

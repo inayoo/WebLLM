@@ -590,7 +590,9 @@ as soon as it runs.
   message (and any files) shows as the last message in the chat, with **Cancel**
   under it, and goes in front of the next result LLM2Shell sends back, so Gemini reads it
   with that step. If Gemini finishes without running anything else, the queued
-  message is sent on its own once Gemini is idle.
+  message is sent on its own once Gemini is idle. While a command has been
+  running for a moment, the message goes out right away: Gemini answers it, the
+  command keeps running, and its result follows.
 - **Workspace folder.** The folder under the message box (or `Ctrl+O`)
   picks a folder as the chat's workspace.
   The chat gets its own terminal session that starts in that folder, so the

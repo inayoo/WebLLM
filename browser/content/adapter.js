@@ -71,6 +71,8 @@
     // A message the user queued while Gemini was working. It goes in front
     // of the next automatic result, or alone once Gemini is idle.
     queued: { text: '', files: [] },
+    aside: null, // the same while it goes out next to a running command
+    asideAt: 0,
     prompt: '',
     panel: null
   };
@@ -1048,6 +1050,14 @@
       if (autoSend && rec.reqId && autoSend.wanted[rec.reqId]) { delete autoSend.wanted[rec.reqId]; state.held.push(rec); }
       return;
     }
+    if (state.aside) {
+      // A message of yours is on its way into the box: the result goes after it.
+      autoSend.pending = null;
+      state.held.push(rec);
+      state.heldSince = state.heldSince || Date.now();
+      saveHeld();
+      return;
+    }
     pending.reqId = null;
     // Results still waiting go along, in one message.
     var recs = [rec].concat(state.held);
@@ -1227,7 +1237,9 @@
   function flushHeld() {
     var autoSend = state.autoSend;
     var config = state.config.autoSend;
-    if (!autoSend || (!state.held.length && !state.draft) || autoSend.pending || (state.autoRun && state.autoRun.pending)) return;
+    if (!autoSend || (!state.held.length && !state.draft) || autoSend.pending || state.aside || (state.autoRun && state.autoRun.pending)) return;
+    // It waits only until your message from in between is answered.
+    if (state.asideAt && geminiBusy()) state.heldSince = Date.now(); else state.asideAt = 0;
     tellHeld();
     // Just sent, or answering: the page is still taking the last message.
     if (geminiBusy() || humanCheck() || Date.now() - state.lastSentAt < HOLD_MS) return;
@@ -1364,7 +1376,46 @@
     }
     return true;
   }
+  // While a command runs the AI only waits for it, so your message can go to
+  // it right away. The command goes on, and its result follows when it is done.
+  // A quick command takes your message along with its result instead, and
+  // nothing goes while the AI has another command waiting to run.
+  var ASIDE_MS = 2000;
+  var ASIDE_NOTE = '(WebLLM note: your last command is still running, and its result comes by itself when it is done. Answer this message now, without a command unless it asks for one.)';
+  function sendAside() {
+    var autoRun = state.autoRun;
+    var step = autoRun && autoRun.pending;
+    var going = state.autoSend && state.autoSend.pending;
+    if (state.aside || !hasQueue() || !step || !step.reqId || !step.sentAt || !going || going.reqId !== step.reqId) return;
+    if (step.noAside || Date.now() - step.sentAt < ASIDE_MS || Date.now() - state.lastSentAt < HOLD_MS) return;
+    if (geminiBusy() || humanCheck()) return;
+    var config = state.config.autoSend;
+    var input = findInput();
+    var composer = input && input.closest(config.composer);
+    if (!composer || readInput(input).trim() || composer.querySelector(config.attachment)) return;
+    var latest = latestGeminiResponse();
+    var key = latest && responseKey(latest);
+    var known = !latest || latest === step.response || autoRun.seen.has(latest) || Boolean(key && autoRun.seenKeys && autoRun.seenKeys.has(key));
+    if (!known && firstAutomationBlock(latest, autoRun)) return;
+    var taken = state.aside = takeQueue();
+    var text = (taken.text.trim() + '\n\n' + ASIDE_NOTE).trim();
+    sendFromDesktop(text, taken.files, function (reply) {
+      state.aside = null;
+      if (reply.ok) state.asideAt = Date.now();
+      else {
+        // It goes along with the result instead.
+        step.noAside = true;
+        restoreQueue(taken);
+        var box = findInput();
+        if (box && inputHolds(box, text)) applyInputValue(box, '');
+      }
+      reportTabState(true);
+    });
+    reportTabState(true);
+  }
   function flushQueueIfIdle() {
+    sendAside();
+    if (state.aside) return;
     if (!hasQueue() || !state.config.mirror) { queueIdleTicks = 0; return; }
     queueIdleTicks = automationIdle() ? queueIdleTicks + 1 : 0;
     if (queueIdleTicks < 2) return; // idle for two checks in a row
@@ -3489,11 +3540,16 @@
     media.chips = new WeakMap();
   }
 
+  function queuedNow() {
+    var all = [state.aside, hasQueue() ? state.queued : null].filter(Boolean);
+    if (!all.length) return null;
+    return { text: all.map(function (q) { return q.text; }).filter(Boolean).join('\n\n'), files: all.reduce(function (n, q) { return n.concat(q.files.map(function (f) { return f.name; })); }, []) };
+  }
   function tabState() {
     return {
       // Gemini answering, or a command running or on its way back to it.
-      working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending) || state.held.length || state.draft),
-      queued: hasQueue() ? { text: state.queued.text, files: state.queued.files.map(function (f) { return f.name; }) } : null,
+      working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending) || state.held.length || state.draft || state.aside),
+      queued: queuedNow(),
       model: currentModel(),
       resultsAsText: Boolean(state.resultsAsText),
       // On/off switches next to the message box (DeepSeek's DeepThink and Search).

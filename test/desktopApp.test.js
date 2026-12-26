@@ -2076,8 +2076,8 @@ describe('desktop app renderer', () => {
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
     };
 
-    it('has a switch for every AI and one for each, with its icon; all off by default', async () => {
-      const app = boot({ appBrowser: true });
+    it('has a switch for every AI and one for each, with its icon', async () => {
+      const app = boot({ appBrowser: true, appSites: { deepseek: false } });
       online(app, []);
       await openBrowsers(app);
       const all = () => app.$$('.set-row').find((r) => r.textContent.includes('Every AI inside WebLLM')).querySelector('.switch');
@@ -2127,11 +2127,16 @@ describe('desktop app renderer', () => {
       expect(app.$('.set-ai-row')).toBeNull();
     });
 
-    it('keeps DeepSeek inside the app for someone who had the earlier DeepSeek switch on', async () => {
-      const app = boot({ appBrowser: true, appChats: true });
-      online(app, []);
-      await openBrowsers(app);
-      expect(app.$$('.set-ai-row .switch').map((sw) => sw.getAttribute('aria-checked'))).toEqual(['false', 'false', 'false', 'true']);
+    it('runs DeepSeek inside the app by default, unless it was turned off', async () => {
+      const on = async (options) => {
+        const app = boot({ appBrowser: true, ...options });
+        online(app, []);
+        await openBrowsers(app);
+        return app.$$('.set-ai-row .switch').map((sw) => sw.getAttribute('aria-checked'));
+      };
+      expect(await on({})).toEqual(['false', 'false', 'false', 'true']);
+      expect(await on({ appChats: true })).toEqual(['false', 'false', 'false', 'true']);
+      expect(await on({ appSites: { claude: true, deepseek: false } })).toEqual(['false', 'false', 'true', 'false']);
     });
 
     it('opens new Gemini chats inside the app when its switch is on', async () => {
@@ -2177,7 +2182,7 @@ describe('desktop app renderer', () => {
     });
 
     it('opens new chats in the browser as before while the switch is off', async () => {
-      const app = boot({ consent: true, appBrowser: true });
+      const app = boot({ consent: true, appBrowser: true, appSites: { deepseek: false } });
       online(app, []);
       app.event({ type: 'extensions', extensions: [{ clientId: 3, browser: 'Opera GX' }] });
       await app.flush();

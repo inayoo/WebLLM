@@ -311,6 +311,29 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .btn.primary:hover:not(:disabled) { background: #c2d7fb; }
 .btn.warn { color: var(--amber); }
 
+/* New chat: DeepSeek chats kept on this PC, to go on with. */
+.saved { width: min(760px, calc(100% - 48px)); margin: 6px auto 0; min-height: 0; display: flex; flex-direction: column; }
+.saved[hidden] { display: none; }
+.main.empty.has-saved .composer { margin-bottom: 0; }
+.main.empty.has-saved .saved { margin-bottom: auto; padding-bottom: 20px; }
+.saved-head { padding: 6px 14px; font-size: 13px; color: var(--muted); }
+.saved-rows { min-height: 0; overflow: auto; }
+.saved-row { position: relative; display: flex; align-items: center; border-radius: 10px; }
+.saved-row:hover, .saved-row:focus-within { background: var(--surface-2); }
+.saved-open { flex: 1; min-width: 0; height: auto; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 10px; background: none; text-align: left; font-size: 14px; color: var(--text-2); }
+.saved-open:hover { background: none; color: var(--text); }
+.saved-open .site-icon { width: 16px; height: 16px; }
+.saved-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.saved-more { flex: none; max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--muted); }
+.saved-remove { flex: none; width: 28px; height: 28px; margin-right: 6px; border-radius: 8px; font-size: 17px; color: var(--muted); opacity: 0; }
+.saved-row:hover .saved-remove, .saved-remove:focus-visible { opacity: 1; }
+.saved-remove:hover { background: var(--surface-3); color: var(--text); }
+.saved-all { align-self: flex-start; height: auto; padding: 6px 14px; background: none; font-size: 13px; color: var(--blue); }
+/* The part of a chat from before it went on in a new one. */
+.past { display: contents; }
+.past-line { align-self: stretch; display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
+.past-line::before, .past-line::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
 .jump { position: absolute; left: 50%; bottom: 150px; transform: translateX(-50%); width: 36px; height: 36px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); display: flex; align-items: center; justify-content: center; z-index: 3; }
 .jump[hidden] { display: none; }
 

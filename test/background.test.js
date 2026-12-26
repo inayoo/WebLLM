@@ -366,7 +366,7 @@ describe('desktop app relay', () => {
     expect(worker.messages.at(-1).tabs.map((tab) => tab.tabId)).toEqual([5]);
 
     worker.request({ type: 'awt:chat.update', chatId: 'c1', reset: true, messages: [{ id: 'u0' }] }, { tab: { id: 5 } }, () => {});
-    expect(worker.messages.at(-1)).toEqual({ type: 'chat.update', tabId: 5, chatId: 'c1', reset: true, busy: false, messages: [{ id: 'u0' }] });
+    expect(worker.messages.at(-1)).toEqual({ type: 'chat.update', tabId: 5, chatId: 'c1', whole: false, reset: true, busy: false, messages: [{ id: 'u0' }] });
   });
 
   it('inside the WebLLM app, looks for closed tabs itself (Electron reports none)', async () => {

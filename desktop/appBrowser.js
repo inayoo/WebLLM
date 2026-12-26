@@ -25,6 +25,8 @@ const SITE_URLS = {
 // What a page may ask for. Everything else (camera, location, notifications…)
 // is refused without asking.
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+// A site that sends you from a chat to its start page this soon does not have it.
+const LOST_MS = 25000;
 // How long a page stays off its sign-in address before you count as signed in.
 const SIGNED_IN_MS = 1200;
 // The size chats lay out at while they wait off the screen.
@@ -56,6 +58,16 @@ const SIGN_IN_PATHS = {
   claude: /^\/(login|signup|magic-link)\b/,
   deepseek: /^\/(sign_in|sign_up|forgot_password)\b/
 };
+// The addresses that are a chat, not a site's start page.
+const CHAT_PATHS = {
+  gemini: /^\/app\/[\w-]+/,
+  chatgpt: /^\/c\/[\w-]+/,
+  claude: /^\/chat\/[\w-]+/,
+  deepseek: /^\/a\/chat\/s\/[\w-]+/
+};
+function isChat(site, url) {
+  try { return Boolean(CHAT_PATHS[site]) && CHAT_PATHS[site].test(new URL(url).pathname); } catch (_) { return false; }
+}
 // What the page wants from you before its chat can go on: 'signin' (its own
 // sign-in page, or one it sent you to), 'human' (Cloudflare's check in front
 // of the site), or ''.
@@ -108,14 +120,19 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
       return;
     }
     if (!sameSite(entry.site, url)) return;
-    if (!entry.signin) { entry.home = url; return; }
+    if (isChat(entry.site, url)) entry.lost = '';
+    if (!entry.signin) {
+      if (!isChat(entry.site, url) && isChat(entry.site, entry.home) && Date.now() < entry.until) entry.lost = entry.home;
+      entry.home = url;
+      return;
+    }
     // A page can pass through the site on its way to signing in: wait a moment.
     if (entry.settled) return;
     entry.settled = setTimeout(() => {
       entry.settled = null;
       if (wc.isDestroyed()) return;
       entry.signin = false;
-      const go = (e, page) => page.loadURL(e.home).catch(() => { /* reported through the page state */ });
+      const go = (e, page) => { e.until = Date.now() + LOST_MS; return page.loadURL(e.home).catch(() => { /* reported through the page state */ }); };
       if (entry.home !== wc.getURL()) go(entry, wc);
       for (const other of views.values()) {
         const page = other.view.webContents;
@@ -205,7 +222,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     persist();
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
-      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()),
+      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()), lost: entry.lost,
       canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
     });
   }
@@ -222,7 +239,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (view.setBorderRadius) view.setBorderRadius(12); // as the panel and window around it
     const wc = view.webContents;
     const tabId = wc.id;
-    views.set(tabId, { view, site, home: url, signin: false, settled: null });
+    views.set(tabId, { view, site, home: url, signin: false, settled: null, until: Date.now() + LOST_MS, lost: '' });
     // Links that open a new window go to the user's browser.
     wc.setWindowOpenHandler(({ url: target }) => {
       if (/^https?:\/\//i.test(target)) shell.openExternal(target);
@@ -269,6 +286,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (action === 'back' && nav.canGoBack()) nav.goBack();
     else if (action === 'forward' && nav.canGoForward()) nav.goForward();
     else if (action === 'reload') wc.reload();
+    else if (action === 'new') { entry.until = 0; entry.lost = ''; wc.loadURL(SITE_URLS[entry.site]).catch(() => { /* reported through the page state */ }); }
     else if (action === 'external') {
       const url = wc.getURL();
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -293,7 +311,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
       const site = views.get(tabId).site;
       const url = wc.isDestroyed() ? '' : wc.getURL();
       const title = wc.isDestroyed() ? '' : wc.getTitle();
-      return { tabId, site, url, title, needs: pageNeeds(site, url, title) };
+      return { tabId, site, url, title, needs: pageNeeds(site, url, title), lost: views.get(tabId).lost };
     });
   }
 

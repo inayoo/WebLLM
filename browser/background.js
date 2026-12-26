@@ -535,7 +535,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendTabs();
     } else {
       send({ type: 'chat.update', tabId, chatId: message.chatId, reset: message.reset === true,
-        busy: message.busy === true, messages: message.messages || [] }, false);
+        busy: message.busy === true, whole: message.whole === true, messages: message.messages || [] }, false);
     }
     sendResponse({ ok: connected });
     return false;

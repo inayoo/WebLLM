@@ -23,7 +23,12 @@
       headers: { authorization: 'Bearer ' + token }
     }).then(function (r) { return r.json(); }).then(function (j) {
       var data = j && j.data && j.data.biz_data;
-      if (!data || !Array.isArray(data.chat_messages)) throw new Error((j && j.msg) || 'DeepSeek sent no chat.');
+      if (!data || !Array.isArray(data.chat_messages)) {
+        var error = new Error((j && j.msg) || 'DeepSeek sent no chat.');
+        // It answered, and signed in: another account's chat, or a deleted one.
+        error.missing = Boolean(j && j.code === 0);
+        throw error;
+      }
       var byId = {};
       data.chat_messages.forEach(function (m) { byId[m.message_id] = m; });
       var path = [];

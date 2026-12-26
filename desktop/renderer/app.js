@@ -35,6 +35,8 @@
   var APPS_REMINDER_RE = /\s*\(WebLLM: (background apps still running:|this chat is near)[^)]*\)/g;
   // Notes WebLLM passes to the AI out of your view (a branch switch).
   var HIDDEN_NOTE_RE = /\s*\(WebLLM note: [^)]*\)/g;
+  // What WebLLM saved of an earlier chat, sent along with your message.
+  var EARLIER_CHAT_RE = /\s*\\?\[Earlier chat\\?\][\s\S]*?\\?\[End of earlier chat\\?\]/;
   function withoutNotes(text) { return String(text || '').replace(HIDDEN_NOTE_RE, '').replace(APPS_REMINDER_RE, '').replace(SHELL_REMINDER_RE, ''); }
   function readResultsText() {
     try { return JSON.parse(store.get('llm2shell.resultsText') || '{}') || {}; } catch (e) { return {}; }
@@ -522,6 +524,7 @@
     if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(sidebarOrder()[0]); return; }
     advanceNewChat();
     checkTabs();
+    checkLost();
     state.sessions.forEach(function (s) { renderWaiting(s); });
     renderAll();
   }
@@ -795,8 +798,9 @@
     var main = $('main');
     var s = activeSession();
     var tab = activeTab();
-    var empty = !s || (!s.messages.size && !(tab && tab.queued));
+    var empty = !s || (!s.messages.size && !s.past && !(tab && tab.queued));
     main.classList.toggle('empty', empty);
+    renderSaved();
     var title = $('welcome-title');
     var note = $('welcome-note');
     var actions = $('welcome-actions');
@@ -1572,6 +1576,7 @@
       s.messages = new Map();
       if (changedChat) {
         s.cards.forEach(function (c) { if (c.el) c.el.remove(); });
+        keepPast(s, s.chatId, msg.chatId);
         s.chatId = msg.chatId;
         s.cards = loadCards(msg.chatId);
         s.messageMedia = loadMessageMedia(msg.chatId);
@@ -1584,7 +1589,7 @@
       var m = s.messages.get(incoming.id);
       var wasStreaming = m && !m.done;
       if (!m) { m = { id: incoming.id, role: incoming.role }; s.messages.set(incoming.id, m); }
-      m.markdown = incoming.markdown || '';
+      m.markdown = incoming.role === 'user' ? String(incoming.markdown || '').replace(EARLIER_CHAT_RE, '') : incoming.markdown || '';
       m.files = incoming.files || [];
       m.done = incoming.done !== false;
       // DeepSeek's DeepThink: its reasoning, and whether it has finished.
@@ -4183,11 +4188,11 @@
     if (!state.appViews.has(tabId)) state.appViews.set(tabId, { tabId: tabId, site: site, url: '' });
   }
   // The page opens first: it wakes the extension, which then connects.
-  function openInAppChat(site) {
+  function openInAppChat(site, url) {
     var opened;
     return startAppBrowser().then(function (r) {
       if (!r.ok) throw new Error(r.message || 'Could not start the browser inside the app.');
-      return api.appBrowserOpen(site);
+      return api.appBrowserOpen(site, url);
     }).then(function (reply) {
       if (!reply || !reply.ok) return reply || { ok: false };
       opened = reply;
@@ -4195,6 +4200,164 @@
       return ensureAppBrowser().then(function (ext) { return { ok: true, tabId: opened.tabId, clientId: ext.clientId }; });
     });
   }
+  // ---------------------------------------------------------- saved chats
+  // DeepSeek chats are kept on this PC as they happen (desktop/savedChats.js).
+  // One opens at its address on DeepSeek. When the account you are signed in
+  // to does not have it, the saved messages show, and your next message takes
+  // what was saved along to a new chat.
+  var SAVED_ROWS = 5;
+  var PAST_SHOWN = 80;
+  var saved = { list: [], at: 0, all: false, asking: false };
+  function askSaved() {
+    if (!api.savedChats || saved.asking) return;
+    saved.asking = true;
+    api.savedChats().then(function (list) { saved.list = list || []; }, function () { /* as it was */ }).then(function () {
+      saved.asking = false;
+      saved.at = Date.now();
+      renderSaved();
+    });
+  }
+  function ago(at) {
+    var mins = Math.round((Date.now() - at) / 60000);
+    return mins < 2 ? 'just now' : mins < 60 ? mins + ' min ago' : mins < 1440 ? Math.round(mins / 60) + ' h ago' : mins < 2880 ? 'yesterday' : Math.round(mins / 1440) + ' days ago';
+  }
+  function renderSaved() {
+    var box = $('saved');
+    var fresh = !state.active && !state.pendingNew && online() && Boolean(api.savedChats);
+    if (fresh && Date.now() - saved.at > 5000) askSaved();
+    var show = fresh && saved.list.length > 0;
+    box.hidden = !show;
+    $('main').classList.toggle('has-saved', show);
+    var list = saved.all ? saved.list : saved.list.slice(0, SAVED_ROWS);
+    var sig = show ? JSON.stringify([list.map(function (c) { return [c.id, c.task, c.cwd, ago(c.at)]; }), saved.list.length]) : '';
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.innerHTML = '';
+    if (!show) return;
+    box.appendChild(el('div', 'saved-head', 'Saved DeepSeek chats'));
+    var rows = el('div', 'saved-rows');
+    list.forEach(function (c) {
+      var name = c.task || c.title || 'Untitled chat';
+      var row = el('div', 'saved-row');
+      var open = button('', 'saved-open', name);
+      open.appendChild(siteIcon(c.site));
+      open.appendChild(el('span', 'saved-title', name));
+      if (c.cwd) open.appendChild(el('span', 'saved-more', folderName(c.cwd)));
+      open.appendChild(el('span', 'saved-more', ago(c.at)));
+      open.onclick = function () { openSaved(c); };
+      var remove = button('×', 'saved-remove', 'Delete the copy on this PC');
+      remove.setAttribute('aria-label', 'Delete the saved copy of ' + name);
+      remove.onclick = function () {
+        confirmDialog('Delete the saved copy?', ['WebLLM deletes what it saved of “' + name + '” on this PC. The chat stays in your DeepSeek account.'], 'Delete', 'Cancel').then(function (yes) {
+          if (yes) api.savedChatRemove(c.id).then(askSaved);
+        });
+      };
+      row.appendChild(open);
+      row.appendChild(remove);
+      rows.appendChild(row);
+    });
+    box.appendChild(rows);
+    if (saved.list.length > SAVED_ROWS) {
+      var more = button(saved.all ? 'Show fewer' : 'Show all ' + saved.list.length, 'saved-all');
+      more.onclick = function () { saved.all = !saved.all; renderSaved(); };
+      box.appendChild(more);
+    }
+  }
+  function openSaved(c) {
+    var there = null;
+    state.tabs.forEach(function (tab, key) { if (c.url && tab.url === c.url) there = key; });
+    if (there) { selectSession(there); return; }
+    var pending = { text: '', files: [], saved: c, site: c.site, tabId: null, clientId: null, key: null, started: Date.now(), stageText: 'Opening the chat…', settingUp: true };
+    state.pendingNew = pending;
+    renderAll();
+    openInAppChat(c.site, c.url || undefined).then(function (reply) {
+      if (!reply || !reply.ok) throw new Error((reply && reply.message) || 'Could not open the chat.');
+      pending.tabId = reply.tabId;
+      pending.clientId = reply.clientId || null;
+      advanceNewChat();
+      return waitFor(function () { return pending.key || state.pendingNew !== pending; }, NEW_TAB_TIMEOUT, function () { return newChatNeeds(pending); });
+    }).then(function (found) {
+      if (!found) throw new Error('The chat’s page did not connect. Try again.');
+      // Saved without an address: it can only go on in a new chat.
+      if (!c.url && pending.key) return carryOn(pending.key, c.id, false);
+      return null;
+    }).catch(function (error) { toast(error.message, true); }).then(function () {
+      if (state.pendingNew === pending) state.pendingNew = null;
+      renderAll();
+    });
+  }
+  // Pages whose chat this account does not have.
+  function checkLost() {
+    if (!api.savedChatAt) return;
+    state.tabs.forEach(function (tab, key) {
+      if (siteOf(tab) !== 'deepseek' || !inAppKey(key) || pageNeed(tab.tabId)) return;
+      var page = state.appViews.get(tab.tabId);
+      var dead = Boolean(tab.missing); // the page stays there, empty
+      var url = (page && page.lost) || (dead ? tab.url : '');
+      var s = session(key);
+      if (!url || s.carry || s.lostUrl === url) return;
+      s.lostUrl = url;
+      api.savedChatAt(siteOf(tab), url).then(function (id) { if (id) carryOn(key, id, dead); });
+    });
+  }
+  function carryOn(key, id, dead) {
+    var s = session(key);
+    s.carry = id;
+    s.preparing = api.savedChat(id).then(function (chat) {
+      if (!chat) { s.carry = null; return null; }
+      showPast(s, chat.messages, 'This ' + SITES[chat.site].name + ' account does not have the chat above. It goes on in a new one.');
+      var tab = state.tabs.get(key);
+      if (dead && tab) api.appBrowserNav(tab.tabId, 'new');
+      renderAll();
+      scrollToBottom(true);
+      return waitFor(function () { var t = state.tabs.get(key); return Boolean(t && t.ready !== false && !t.missing && (!t.chatId || t.chatId === 'new')); }, 20000).then(function (ready) {
+        // As it was: in its folder, running commands if you allowed that before.
+        if (!ready || !chat.agentic || !(state.hello && state.hello.allowAnyCommand) || store.get('llm2shell.agenticWarning') !== 'hidden') return null;
+        return (chat.cwd ? useWorkspace(key, chat.cwd).catch(function () { /* the folder is gone */ }) : Promise.resolve()).then(function () { return reqRetry(key, 'agentic', { on: true }); });
+      });
+    }).then(function () { s.preparing = null; }, function () { s.preparing = null; });
+    return s.preparing;
+  }
+  // The messages from before, above this chat's own.
+  function showPast(s, messages, line) {
+    dropPast(s);
+    var box = el('div', 'past');
+    if (messages.length > PAST_SHOWN) box.appendChild(sysLine((messages.length - PAST_SHOWN) + ' earlier messages are saved in ~/.WebLLM/chats'));
+    messages.slice(-PAST_SHOWN).forEach(function (m) {
+      if (m.role === 'user') {
+        if (m.kind !== 'result') { box.appendChild(userBubble(null, m.text, [])); return; }
+        if (m.mine) box.appendChild(userBubble(null, m.mine, []));
+        box.appendChild(sysLine('Result sent to ' + ai(state.tabs.get(s.key)), '', m.text));
+        return;
+      }
+      var node = el('div', 'msg-model');
+      node.appendChild(avatarFor(s));
+      var body = el('div', 'msg-body');
+      var text = el('div', 'md');
+      text.innerHTML = md.render(m.text);
+      body.appendChild(text);
+      node.appendChild(body);
+      box.appendChild(node);
+    });
+    box.appendChild(el('div', 'past-line', line));
+    s.chatEl.insertBefore(box, s.chatEl.firstChild);
+    s.past = box;
+  }
+  function dropPast(s) { if (s.past) s.past.remove(); s.past = null; }
+  // Another chat in this tab: its own earlier part, if it has one.
+  function keepPast(s, was, now) {
+    if (s.carry || (s.past && (!was || was === 'new'))) return;
+    dropPast(s);
+    var tab = state.tabs.get(s.key);
+    if (!api.savedChatPast || !tab || siteOf(tab) !== 'deepseek' || !now || now === 'new') return;
+    api.savedChatPast('deepseek', now).then(function (r) {
+      if (!r || !r.messages.length || s.chatId !== now || s.past) return;
+      showPast(s, r.messages, 'The chat went on in a new one here.');
+      renderWelcome();
+      if (s === activeSession()) scrollToBottom();
+    });
+  }
+
   // "Open <AI> here": a page in the panel, to sign in or start a chat.
   function openInAppPage(site) {
     startAppBrowser().then(function (r) {
@@ -4385,6 +4548,7 @@
     renderNeed();
     tellNeeds();
     renderBrowserPanel();
+    checkLost();
   }
   function bindAppBrowser() {
     if (!api.appBrowserOpen) return;
@@ -4648,11 +4812,22 @@
     state.sending = true;
     session(key).sendingAt = Date.now();
     renderComposer();
+    var s = session(key);
     var out = withNote(key, text);
-    return Promise.all(files.map(function (f) {
-      return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
-    })).then(function (payloadFiles) {
-      var payload = { text: out.text, files: payloadFiles };
+    var earlier = '';
+    // A saved chat that goes on here: what was saved of it goes along.
+    return Promise.resolve(s.preparing).then(function () {
+      if (!s.carry) return '';
+      var t = state.tabs.get(key) || here;
+      if (t && t.agentic && briefsFirst(key)) brief = true;
+      return api.savedChatCarry(s.carry, t.tabId, Boolean(t.agentic));
+    }).then(function (block) {
+      earlier = block || '';
+      return Promise.all(files.map(function (f) {
+        return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
+      }));
+    }).then(function (payloadFiles) {
+      var payload = { text: out.text + earlier, files: payloadFiles };
       if (first) payload.wait = true;
       if (brief) payload.brief = true;
       return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
@@ -4661,6 +4836,7 @@
         toast(reply.message || ai() + ' did not take the message.', true);
         restoreDraft(text, files);
       } else {
+        if (earlier) s.carry = null;
         noteDelivered(key, out.note);
         if (reply.message) toast(reply.message);
       }

@@ -380,6 +380,28 @@ describe('the chat’s window', () => {
     }
   });
 
+  it('shows a message you send while a command runs, and the answer next to the command', () => {
+    const t = chat();
+    t.tui.submit('Test it');
+    t.say({ type: 'sent' });
+    t.say({ type: 'run', id: 'r1', command: 'npm test' });
+    t.tui.submit('Which port?');
+    t.tui.draw();
+    expect(t.sent.at(-1)).toMatchObject({ type: 'send', text: 'Which port?' });
+    expect(t.lower()).toContain('› Which port?  waits for DeepSeek');
+    t.say({ type: 'state', title: '', switches: [], usage: null, queued: '', url: '' });
+    t.say({ type: 'delivered' });
+    expect(t.printed.join('\n')).toContain('› Which port?');
+    expect(t.lower()).not.toContain('Which port?');
+    t.say({ type: 'reply', id: 'm3', markdown: 'Port 3000, as', done: false });
+    expect(t.upper()).toMatch(/npm test[\s\S]*Port 3000, as[\s\S]*Writing…/);
+    t.say({ type: 'reply', id: 'm3', markdown: 'Port 3000, as before.', done: true });
+    expect(t.printed.join('\n')).toContain('Port 3000, as before.');
+    expect(t.upper()).toMatch(/npm test[\s\S]*Running a command…/);
+    t.say({ type: 'ran', id: 'r1', exitCode: 0, ms: 9000 });
+    expect(t.printed.filter((l) => l.includes('npm test'))).toHaveLength(1);
+  });
+
   it('says when a message was sent and nothing came back', () => {
     vi.useFakeTimers();
     const t = chat();
@@ -409,7 +431,7 @@ describe('the chat’s window', () => {
     const list = [{ url: 'https://x/a', task: 'Build a board', cwd: here, agentic: false, at: Date.now() - 60 * 60000 * 3 }, { url: 'https://x/b', task: 'Old one', cwd: path.join(here, 'gone'), agentic: false, at: 1 }];
     const ask = async () => { t.tui.command('resume'); await t.key('x'); expect(t.sent.at(-1)).toEqual({ type: 'chats' }); t.say({ type: 'chats', chats: list }); await t.key('x'); };
     await ask();
-    expect(t.lower()).toMatch(/› Build a board +3 h ago .*cli-here-/);
+    expect(t.lower()).toMatch(/› Build a board +\S*cli-here-\S* +3 h ago/);
     expect(t.lower()).toContain('gone');
     await t.key('escape');
     expect(t.tui.cwd).toBe(from);

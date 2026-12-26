@@ -51,8 +51,23 @@ webllm -p --chat "explain this error" -f error.log
 - In most terminals shift+enter sends. Use ctrl+j for a new line.
 - A long chat makes DeepSeek forget its start. `/compact` goes on in a new
   chat with a summary.
+- A chat that goes on in another DeepSeek account starts with a summary and the
+  last messages, not all of it. Files you attached do not go along.
+
+## Saved chats
+
+DeepSeek chats are kept on this computer, in `~/.WebLLM/chats`, one folder per
+chat: `summary.md`, the messages, and `chat.md` with the whole chat once it has
+gone on elsewhere. `/resume` lists the chats of all folders and works in the
+folder of the one you pick; `webllm -c` takes the last one of this folder. If the
+DeepSeek account you are signed in to does not have the chat, it goes on in a new
+one that gets the summary with your next message. Delete a chat's folder to
+forget it.
 
 ## In the chat
+
+While a command runs you can write: DeepSeek answers, and the command's result
+follows. While DeepSeek writes, your message waits.
 
 Type `/` for the commands, `@` for a file, `!` to run a command yourself, and
 `/help` for the keys.

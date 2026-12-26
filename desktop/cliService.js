@@ -10,8 +10,8 @@
  * small window, and goes away once that is done.
  *
  * From the terminal: hello, open, login, send, queue, unqueue, stop, run,
- * switch, chats. To it: hello, status, need, opened, state, sent, reply, run,
- * output, ran, notice, held, moved, done, error, chats.
+ * switch, chats. To it: hello, status, need, opened, state, sent, delivered, reply,
+ * run, output, ran, notice, held, moved, done, error, chats.
  *
  * Chats are kept on this PC (savedChats.js). One that the DeepSeek account you
  * are signed in to does not have goes on in a new chat: what was saved of it
@@ -430,6 +430,7 @@ function createCliService(deps) {
     async queue({ text, files }) {
       const reply = await this.ask('queue', { text: String(text || ''), files: files || [] });
       if (!reply.ok) this.send({ type: 'notice', level: 'warn', text: reply.message || 'Could not queue the message.' });
+      else this.queued = { at: Date.now(), seen: false };
       this.report();
     }
     // You let a command run that the safety net held. Its result goes to the AI.
@@ -447,6 +448,14 @@ function createCliService(deps) {
       this.finish({ ok: false, stopped: true, message: 'Stopped.' });
     }
 
+    // A queued message has gone out: with a result, or next to a command.
+    checkQueued() {
+      const q = this.queued;
+      const tab = this.tab();
+      if (!q || !tab) return;
+      if (tab.queued) q.seen = true;
+      else if (q.seen || Date.now() - q.at > (times.queued || 3000)) { this.queued = null; this.send({ type: 'delivered' }); }
+    }
     // Is the answer complete, or stuck? Looked at a few times a second.
     tick() {
       if (this.closed) return;
@@ -456,6 +465,7 @@ function createCliService(deps) {
         return;
       }
       this.checkNeed();
+      this.checkQueued();
       const turn = this.turn;
       if (turn && turn.sending) return;
       if (this.opened && !this.losing && this.gone()) {
@@ -596,7 +606,7 @@ function createCliService(deps) {
           guard(async () => { await chat.openPage(undefined, false); chat.send({ type: 'signedin' }); });
           break;
         case 'send': guard(() => chat.message(msg)); break;
-        case 'unqueue': guard(() => chat.ask('unqueue')); break;
+        case 'unqueue': chat.queued = null; guard(() => chat.ask('unqueue')); break;
         case 'stop': guard(() => chat.stop()); break;
         case 'run': guard(() => chat.run(msg)); break;
         case 'switch': guard(() => chat.flip(String(msg.id || ''), msg.on === true)); break;
@@ -618,7 +628,7 @@ function createCliService(deps) {
   function start() {
     getBridge().on('message', onBridge);
     getBridge().on('status', onStatus);
-    const at = deps.pipe || pipePath({ packaged: process.env.WEBLLM_PACKAGED === '1' || deps.packaged === true });
+    const at = deps.pipe || process.env.WEBLLM_PIPE || pipePath({ packaged: process.env.WEBLLM_PACKAGED === '1' || deps.packaged === true });
     if (process.platform !== 'win32') { try { fs.unlinkSync(at); } catch (_) { /* none left behind */ } }
     server = net.createServer(connect);
     server.on('error', () => { /* the command says the app did not answer */ });

@@ -20,7 +20,7 @@ const { fileList, mentioned, readFiles, isMedia } = require('./files');
 const { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
-  ['enter', 'send; while DeepSeek works, queue for its next step'],
+  ['enter', 'send, also while a command runs; while DeepSeek writes, it waits'],
   ['ctrl+j, \\ enter', 'new line'],
   ['esc', 'stop DeepSeek'],
   ['up, down', 'earlier messages; up also takes a queued message back'],
@@ -44,6 +44,14 @@ const tilde = (dir) => {
   const home = os.homedir();
   return dir.toLowerCase() === home.toLowerCase() ? '~' : dir.toLowerCase().startsWith(home.toLowerCase() + path.sep) ? '~' + dir.slice(home.length) : dir;
 };
+// A long folder keeps its end, which tells it apart.
+function short(dir, max) {
+  const text = tilde(dir);
+  if (text.length <= max) return text;
+  const tail = text.slice(-(max - 1));
+  const at = tail.search(/[\\/]/);
+  return '…' + (at > 0 ? tail.slice(at) : tail);
+}
 function ago(at) {
   const s = (Date.now() - at) / 1000;
   if (s < 90) return 'a moment ago';
@@ -227,6 +235,12 @@ class Tui {
         this.out.write('\x1b]0;' + clean(msg.title && this.chatted ? msg.title : 'WebLLM').replace(/\n/g, ' ').slice(0, 80) + '\x07');
         break;
       case 'sent': this.quietSince = Date.now(); if (this.working) this.working.sent = true; break;
+      case 'delivered':
+        if (!this.queuedText) break;
+        script.user(this.queuedText);
+        this.queuedText = '';
+        this.quietSince = Date.now();
+        break;
       case 'moved': script.note(msg.saved ? MOVED : 'This DeepSeek account does not have the chat above. Your next message starts a new one.'); break;
       case 'reply':
         if (msg.markdown || msg.thinking) this.quietSince = 0;
@@ -272,7 +286,7 @@ class Tui {
     const agentic = this.script.agentic;
     this.script.agentic = false; // its commands ran before: show them as text
     turns.slice(mine.length ? mine[Math.max(0, mine.length - 2)] : -2).forEach((m, i) => {
-      if (m.role === 'user') { if (own(m)) this.script.user(task(m.markdown).replace(/\s*\(WebLLM: [^)]*\)/g, '')); } else this.script.reply({ id: 'h' + i, markdown: m.markdown, done: true });
+      if (m.role === 'user') { if (own(m)) this.script.user(task(m.markdown).replace(/\s*\(WebLLM(?: note)?: [^)]*\)/g, '')); } else this.script.reply({ id: 'h' + i, markdown: m.markdown, done: true });
     });
     const answer = this.script.answer;
     this.script.reset();
@@ -285,6 +299,7 @@ class Tui {
     const held = this.held;
     this.held = null;
     script.over(msg.text);
+    this.queuedText = '';
     this.quietSince = this.counted = 0;
     this.branch = gitBranch(this.cwd);
     this.working = null;
@@ -303,8 +318,8 @@ class Tui {
   }
 
   // ------------------------------------------------------------- questions
-  ask(title, items, at = 0) {
-    return new Promise((resolve) => { this.picker = { title, items, at, resolve }; this.draw(); });
+  ask(title, items, at = 0, most = 0) {
+    return new Promise((resolve) => { this.picker = { title, items, at, most, resolve }; this.draw(); });
   }
   // On or off, with the cursor on what it is not now. Null: as it was.
   async choose(name, about, on, words) {
@@ -360,7 +375,7 @@ class Tui {
     this.attached = [];
     this.again = { text, files: message.files, shown };
     this.log.set('y' + this.log.size, { role: 'You', text: shown });
-    if (this.working && this.ready) { this.connection.send({ type: 'send', ...message }); this.state.queued = text; this.queuedText = text; return; }
+    if (this.working && this.ready) { this.connection.send({ type: 'send', ...message }); this.queuedText = [this.queuedText, shown].filter(Boolean).join('\n\n'); this.state.queued = this.queuedText; return; }
     this.script.user(shown + (message.files.length ? '\n' + message.files.map((f) => '[' + f.name + ']').join(' ') : ''));
     if (this.ready) this.deliver(message);
     else {
@@ -432,7 +447,8 @@ class Tui {
     if (!connection) return false;
     const chats = await new Promise((resolve) => { this.onChats = resolve; connection.send({ type: 'chats' }); });
     if (!chats.length) { this.flash('There is no earlier chat yet'); this.draw(); return false; }
-    const chat = await this.ask([this.st.bold('Go back to')], chats.map((c) => ({ label: (c.task || c.title || 'Untitled').split('\n')[0], detail: ago(c.at).padEnd(14) + (c.cwd ? tilde(c.cwd) : ''), value: c })));
+    const room = Math.max(16, Math.min(44, Math.floor(this.screen.columns * 0.35)));
+    const chat = await this.ask([this.st.bold('Go back to')], chats.map((c) => ({ label: (c.task || c.title || 'Untitled').split('\n')[0], detail: (c.cwd ? short(c.cwd, room) : '').padEnd(room + 2) + ago(c.at), value: c })), 0, this.screen.columns - room - 22);
     if (!chat) return false;
     let dir = this.cwd;
     let gone = '';
@@ -645,7 +661,7 @@ class Tui {
     if (key.name === 'enter') { this.enter(); this.findMenu(); return; }
     if (key.name === 'up' && this.state.queued && !this.editor.parts.length) {
       this.editor.set(this.queuedText || this.state.queued);
-      this.state.queued = '';
+      this.state.queued = this.queuedText = '';
       this.connection.send({ type: 'unqueue' });
       return;
     }
@@ -736,12 +752,12 @@ class Tui {
 
   // --------------------------------------------------------------- drawing
   boxWidth() { return Math.max(10, Math.min(this.screen.columns - 1, 120) - 6); }
-  list(items, at, keys) {
+  list(items, at, keys, most = 0) {
     const st = this.st;
     const room = Math.max(3, Math.min(MENU_ROWS, this.screen.height - 9));
     const from = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room));
     const shown = items.slice(from, from + room);
-    const col = Math.min(Math.max(48, Math.min(90, this.screen.columns - 24)), Math.max(...items.map((i) => width(i.label))) + 3);
+    const col = Math.min(most ? Math.max(20, most) : Math.max(48, Math.min(90, this.screen.columns - 24)), Math.max(...items.map((i) => width(i.label))) + 3);
     const foot = keys ? [st.dim('    ' + (items.length > room ? at + 1 + ' of ' + items.length + ' · ' : '') + keys)] : [];
     return shown.map((item, i) => {
       const on = from + i === at;
@@ -778,7 +794,8 @@ class Tui {
     const parts = [...set(5, 'deepthink', 'DeepThink'), ...set(4, 'search', 'Search'),
       part(3, script.agentic ? 'commands on' : 'only chat', script.agentic),
       ...(this.branch ? [part(1, this.branch)] : []),
-      part(6, (more ? '~' : '') + count(used) + (s.usage && s.usage.max ? ' of ' + count(s.usage.max) : '') + ' tokens' + (full ? ' (' + full + '%)' : '')),
+      // A site that gives no count: then only what is coming in.
+      ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + count(used) + (s.usage && s.usage.max ? ' of ' + count(s.usage.max) : '') + ' tokens' + (full ? ' (' + full + '%)' : ''))]),
       ...(full >= 80 ? [part(7, '/compact makes room')] : []),
       ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
     while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
@@ -791,7 +808,7 @@ class Tui {
     if (this.picker) {
       const p = this.picker;
       const max = this.screen.columns - 2;
-      lines.push(...p.title.flatMap((l) => wrap(l, max, { first: '  ', rest: '  ' })), '', ...this.list(p.items, p.at), '', st.dim('  ↑↓ choose · enter to take it · esc to cancel'));
+      lines.push(...p.title.flatMap((l) => wrap(l, max, { first: '  ', rest: '  ' })), '', ...this.list(p.items, p.at, '', p.most), '', st.dim('  ↑↓ choose · enter to take it · esc to cancel'));
       this.screen.frame({ lower: lines });
       return;
     }
@@ -804,7 +821,7 @@ class Tui {
     // The list lies on the chat, so the box stays where it is.
     const over = this.menu ? ['', ...this.list(this.menu.items, this.menu.at, '↑↓ choose · tab complete · enter ' + (this.menu.kind === 'command' ? 'run' : 'take'))] : [];
     if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map((f) => '[' + f.name + ']').join(' ')), inner) + st.dim('  backspace removes'));
-    if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), inner) + st.dim('  queued · ↑ to edit'), '');
+    if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), inner) + st.dim('  waits for DeepSeek · ↑ to edit'), '');
     const edge = st[this.working ? 'dim' : 'blue'];
     lines.push(edge('╭' + '─'.repeat(inner + 4) + '╮'));
     const top = lines.length;

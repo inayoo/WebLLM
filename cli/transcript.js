@@ -198,18 +198,18 @@ class Transcript {
   // ----------------------------------------------------- what is changing
   live(room) {
     const r = this.current;
-    let lines = [];
-    if (this.run) lines = [...this.head(this.run, 'yellow'), ...this.tail(this.run)];
-    else if (r && !r.done) {
+    let lines = this.run ? [...this.head(this.run, 'yellow'), ...this.tail(this.run)] : [];
+    // An answer can come while a command still runs.
+    if (r && !r.done) {
       const block = r.blocks[this.next(r)];
-      if (block && !(this.agentic && isCommand(block))) lines = this.lines(r.started, block);
+      if (block && !(this.agentic && isCommand(block))) lines.push(...(lines.length ? [''] : []), ...this.lines(r.started, block));
     }
     if (lines.length > room) lines = lines.slice(-Math.max(1, room));
     return lines.length ? [...lines, ''] : [];
   }
   doing() {
-    if (this.run) return 'Running a command';
     const r = this.current;
+    if (this.run && (!r || r.done || !r.blocks.length)) return 'Running a command';
     if (!r || r.done) return '';
     if (!r.blocks.length) return r.thinking ? 'Thinking' : '';
     return this.agentic && isCommand(r.blocks[r.blocks.length - 1]) ? 'Writing a command' : 'Writing';

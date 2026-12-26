@@ -295,7 +295,8 @@ Some of the commands:
 
 | Command | What it does |
 | --- | --- |
-| `/new`, `/resume` | A new chat, or an earlier one of this folder |
+| `/new`, `/resume` | A new chat, or an earlier one of any folder; it goes on in that folder |
+| `/think`, `/search` | DeepThink and web search, on or off |
 | `/compact` | Goes on in a new chat with a summary of this one |
 | `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |
 | `/review`, `/diff` | Looks for mistakes in your changes, or shows them |
@@ -303,6 +304,17 @@ Some of the commands:
 | `/mode` | Lets DeepSeek run commands, or only chat (shift+tab) |
 | `/apps` | What DeepSeek left running, to stop it |
 | `/docs`, `/help` | The guide with known issues, and the keys |
+
+The line under the message box shows DeepThink, Search, whether commands run, the
+folder's git branch and how full the chat is. While a command runs you can go on
+writing: DeepSeek answers, and the command's result follows.
+
+**Saved chats.** WebLLM keeps your DeepSeek chats on this PC, in
+`~\.WebLLM\chats`: the messages and a summary, one folder per chat. When the
+DeepSeek account you are signed in to does not have a chat, `/resume`,
+`webllm -c` and the app's list of saved chats show it from there, and it goes on
+in a new chat: your next message takes the summary and the last messages along.
+The app's **×** on a chat deletes the copy; so does deleting its folder.
 
 **Agents and scripts** use `webllm -p`. `webllm docs`
 ([cli/GUIDE.md](cli/GUIDE.md)) has the exit codes, the JSON output and the

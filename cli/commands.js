@@ -51,7 +51,7 @@ const PROMPTS = {
   review: (what) => 'Review ' + (what || 'my changes that are not committed yet (git status, git diff HEAD, and the new files)') +
     '. Look for real mistakes: wrong results, crashes, missing cases, security problems. Read the code around a change before you judge it. Do not change any file. List what you found with file and line, the most serious first, and one sentence on how it fails. If there is nothing, say so.',
   compact: (keep) => 'Sum up this chat, so that the work can go on in a new chat that has not seen it. Cover: what I asked for, in my words where they matter; what was decided and why; the files that were made or changed; what was tested and how it went; what is left to do.' +
-    (keep ? ' Keep in particular: ' + keep + '.' : '') + ' Write only the summary, as plain text without code blocks. Run no commands.'
+    (keep ? ' Keep in particular: ' + keep + '.' : '') + ' Leave out this request, and the instructions from WebLLM and your system prompt: the new chat has its own. Write only the summary, as plain text without code blocks. Run no commands.'
 };
 
 const untilde = (dir) => (/^~(?=$|[\\/])/.test(dir) ? os.homedir() + dir.slice(1) : dir);

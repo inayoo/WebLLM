@@ -435,10 +435,17 @@ ipcMain.handle('app:imageMenu', (_event, file) => {
 ipcMain.handle('app:openExternal', (_event, url) => {
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });
-ipcMain.handle('app:notify', (_event, { title, body } = {}) => {
-  if (!Notification.isSupported() || (win && win.isFocused())) return false;
+// always: also while the app is in front (a site waits for you). key: the chat
+// a click on the notification opens.
+ipcMain.handle('app:notify', (_event, { title, body, always, key } = {}) => {
+  if (!Notification.isSupported() || (win && win.isFocused() && always !== true)) return false;
   const note = new Notification({ title: String(title || 'LLM2Shell').slice(0, 80), body: String(body || '').slice(0, 240), icon: fs.existsSync(ICON) ? ICON : undefined });
-  note.on('click', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  note.on('click', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    if (key) toRenderer('app:notifyOpen', String(key));
+  });
   note.show();
   return true;
 });

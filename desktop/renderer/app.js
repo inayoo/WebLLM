@@ -1197,8 +1197,19 @@
   }
   // Every couple of seconds: update each chat's problem, mark its card,
   // tell the user once when one appears where they are not looking.
+  var signinTold = {}; // site -> when you were last told to sign in
   function checkTabs() {
     var changed = false;
+    // One sign-in serves every chat of an AI: said once, not by each of them.
+    var signinSaid = function (key) {
+      var tab = state.tabs.get(key);
+      if (!tab || !inAppKey(key) || pageNeed(tab.tabId) !== 'signin') return false;
+      var site = siteOf(tab);
+      var said = Date.now() - (signinTold[site] || 0) < 10 * 60000;
+      signinTold[site] = Date.now();
+      return said;
+    };
+    if (!document.hidden) signinSaid(state.active);
     state.order.forEach(function (key) {
       var s = state.sessions.get(key);
       if (!s) return;
@@ -1207,7 +1218,7 @@
       var fresh = text && !s.problem;
       s.problem = text;
       changed = true;
-      if (fresh && (key !== state.active || document.hidden)) {
+      if (fresh && (key !== state.active || document.hidden) && !signinSaid(key)) {
         var tab = state.tabs.get(key);
         api.notify((tab && tab.title) || ai(tab), text + (inAppKey(key) ? '' : ' Check the browser tab.'));
       }

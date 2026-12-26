@@ -94,6 +94,36 @@ describe('the browser inside the app', () => {
     expect(t.browser.list()[0]).toMatchObject({ tabId, needs: 'signin' });
   });
 
+  it('after one sign-in, takes every chat of that AI back to where it was', async () => {
+    const chats = ['a', 'b'].map((id) => ({ site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/' + id }));
+    const t = setup([...chats, { site: 'claude', url: 'https://claude.ai/chat/c' }]);
+    await t.browser.restore();
+    const [a, b, c] = t.host().contentView.children.map((v) => v.webContents);
+    const go = (wc, url) => { wc.url = url; wc.fire('did-navigate-in-page'); };
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    go(a, 'https://chat.deepseek.com/sign_in');
+    go(b, 'https://chat.deepseek.com/sign_in');
+    go(c, 'https://claude.ai/login');
+    // The chats are kept for the next start, not the sign-in pages.
+    expect(t.store.list.map((x) => x.url)).toEqual([chats[0].url, chats[1].url, 'https://claude.ai/chat/c']);
+    // Only passing through the site: nothing moves.
+    go(a, 'https://chat.deepseek.com/');
+    go(a, 'https://chat.deepseek.com/sign_in');
+    await wait(1300);
+    expect(a.url).toBe('https://chat.deepseek.com/sign_in');
+    expect(b.url).toBe('https://chat.deepseek.com/sign_in');
+    go(a, 'https://chat.deepseek.com/');
+    await wait(1300);
+    expect(a.url).toBe(chats[0].url);
+    expect(b.url).toBe(chats[1].url);
+    expect(c.url).toBe('https://claude.ai/login');
+    // Still signed out there: it stays, and sets off nothing.
+    go(b, 'https://chat.deepseek.com/sign_in');
+    await wait(1300);
+    expect(b.url).toBe('https://chat.deepseek.com/sign_in');
+    expect(a.url).toBe(chats[0].url);
+  });
+
   it('loads the extension once into its own session, starts its worker, and refuses other permissions', async () => {
     const t = setup();
     expect(await t.browser.start()).toEqual({ ok: true });

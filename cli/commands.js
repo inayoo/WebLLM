@@ -33,6 +33,7 @@ const COMMANDS = [
   { name: 'status', detail: 'Chat, folder, settings and context', also: ['context', 'usage'] },
   { name: 'docs', detail: 'The guide, with known issues', also: ['issues', 'guide'] },
   { name: 'login', detail: 'Open DeepSeek’s sign-in window' },
+  { name: 'logout', detail: 'Sign out of DeepSeek, to use another account' },
   { name: 'accounts', detail: 'Saved sign-ins, and forget one', also: ['account'] },
   { name: 'help', detail: 'Keys and commands', also: ['keys'] },
   { name: 'exit', detail: 'Leave', also: ['quit'] }

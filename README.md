@@ -310,7 +310,7 @@ Some of the commands:
 | `/attach`, `/cd` | Sends a file or picture along, works in another folder |
 | `/mode` | Lets DeepSeek run commands, or only chat (shift+tab) |
 | `/apps` | What DeepSeek left running, to stop it |
-| `/accounts` | The saved sign-ins, to forget one |
+| `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
 | `/docs`, `/help` | The guide with known issues, and the keys |
 
 The line under the message box shows DeepThink, Search, whether commands run, the

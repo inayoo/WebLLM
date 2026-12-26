@@ -30,6 +30,7 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   webllm -r                  pick an earlier chat
   webllm -p "..."            print the answer and exit (also in a pipe)
   webllm login               sign in to DeepSeek
+  webllm logout              sign out, to use another account
   webllm docs                the guide: known issues, and how agents use this
 
   -p, --print                answer on stdout, then exit
@@ -85,7 +86,7 @@ function parseArgs(argv) {
         o.words.push(arg);
     }
   }
-  if (o.words.length === 1 && /^(login|help|version|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
+  if (o.words.length === 1 && /^(login|logout|help|version|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
   o.prompt = o.words.join(' ').trim();
   return o;
 }
@@ -193,12 +194,26 @@ async function login() {
   return code;
 }
 
+async function logout() {
+  const st = look(process.stdout);
+  const connection = await connect({ onStart: () => console.log(st.dim('Starting WebLLM…')) });
+  if (connection.old) { console.error(OLD); connection.end(); return 1; }
+  connection.send({ type: 'logout' });
+  let said;
+  try { said = await connection.next('signedout', 'error'); } catch (error) { console.error(error.message); return 1; }
+  connection.end();
+  if (said.type === 'error') { console.error(said.message); return 1; }
+  console.log('Signed out of DeepSeek. The next webllm asks you to sign in.');
+  return 0;
+}
+
 async function main(argv) {
   const o = parseArgs(argv);
   if (o.help) { process.stdout.write(USAGE); return 0; }
   if (o.version) { console.log(VERSION); return 0; }
   if (o.docs) { process.stdout.write(fs.readFileSync(path.join(__dirname, 'GUIDE.md'), 'utf8')); return 0; }
   if (o.login) return login();
+  if (o.logout) return logout();
   let cwd = path.resolve(o.cwd || '.');
   try { cwd = fs.realpathSync.native(cwd); if (!fs.statSync(cwd).isDirectory()) throw new Error(); } catch (_) { throw new Error('There is no folder ' + cwd + '.'); }
   o.attached = readFiles(o.files.map((f) => path.resolve(f)));

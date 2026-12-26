@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('llm2shell', {
   accounts: () => ipcRenderer.invoke('accounts:get'),
   accountsSaving: (on) => ipcRenderer.invoke('accounts:saving', on === true),
   accountRemove: (id) => ipcRenderer.invoke('accounts:remove', id),
+  accountSignOut: () => ipcRenderer.invoke('accounts:signOut'),
   accountFill: (tabId, id) => ipcRenderer.invoke('accounts:fill', tabId, id),
   onAccounts: (listener) => ipcRenderer.on('accounts:changed', (_event, state) => listener(state)),
   savedChats: () => ipcRenderer.invoke('savedChats:list'),

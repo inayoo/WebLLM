@@ -7,7 +7,7 @@ const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION, SITE_
 // A small stand-in for the parts of Electron the module uses.
 function fakeElectron() {
   let nextId = 1;
-  const log = { saved: [], loaded: [], workers: [], external: [], windows: [], permission: null, check: null, partition: null };
+  const log = { cookies: [], removed: [], saved: [], loaded: [], workers: [], external: [], windows: [], permission: null, check: null, partition: null };
   class View {
     constructor() { this.children = []; }
     addChildView(v) { this.removeChildView(v); this.children.push(v); v.parent = this; }
@@ -53,7 +53,8 @@ function fakeElectron() {
   }
   const ses = {
     flushStorageData: () => { log.saved.push('storage'); },
-    cookies: { flushStore: () => { log.saved.push('cookies'); return Promise.resolve(); } },
+    clearStorageData: async (what) => { log.cleared = what; },
+    cookies: { get: async () => log.cookies, remove: async (url, name) => { log.cookies = log.cookies.filter((c) => c.name !== name); log.removed.push(url); }, flushStore: () => { log.saved.push('cookies'); return Promise.resolve(); } },
     setPermissionRequestHandler: (fn) => { log.permission = fn; },
     setPermissionCheckHandler: (fn) => { log.check = fn; },
     extensions: { loadExtension: (dir) => { log.loaded.push(dir); return Promise.resolve({ id: 'abc', url: 'chrome-extension://abc/' }); } },
@@ -354,6 +355,20 @@ describe('the browser inside the app', () => {
     expect(kept).toEqual([{ site: 'deepseek', email: 'b@example.com', password: 'right' }]);
     expect(head.told.offer).toBe(false);
     expect(view.bounds.y).toBe(low);
+  });
+
+  it('signs out of one site, and leaves the others alone', async () => {
+    const t = setup();
+    await t.browser.open('deepseek', 'https://chat.deepseek.com/a/chat/s/a');
+    await t.browser.open('claude');
+    const [a, b] = t.host().contentView.children.map((v) => v.webContents);
+    t.log.cookies = [['one', 'chat.deepseek.com'], ['two', '.deepseek.com'], ['three', '.claude.ai'], ['four', 'notdeepseek.com']].map(([name, domain]) => ({ name, domain, path: '/', secure: true }));
+    expect(await t.browser.signOut('deepseek')).toEqual({ ok: true });
+    expect(t.log.cookies.map((c) => c.name)).toEqual(['three', 'four']);
+    expect(t.log.removed).toEqual(['https://chat.deepseek.com/', 'https://deepseek.com/']);
+    expect(t.log.cleared.origin).toBe('https://chat.deepseek.com');
+    expect([a.reloaded, b.reloaded]).toEqual([true, undefined]);
+    expect(await t.browser.signOut('nope')).toMatchObject({ ok: false });
   });
 
   it('keeps the chats of the webllm command apart from the app’s own', async () => {

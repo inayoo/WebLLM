@@ -204,6 +204,29 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
       headPopup(entry);
     }
   }
+  // Forgets a site's sign-in here, and shows its pages as they are then: they
+  // ask you to sign in, and go back to their chats after it.
+  async function signOut(site) {
+    if (!SITE_URLS[site]) return { ok: false, message: 'That AI cannot run inside the app yet.' };
+    const started = await start();
+    if (!started.ok) return started;
+    const at = new URL(SITE_URLS[site]);
+    const domain = at.hostname.split('.').slice(-2).join('.');
+    try {
+      // Asked for by domain, Electron leaves out the cookies of one host only.
+      const mine = (await ses.cookies.get({})).filter((c) => ('.' + c.domain).endsWith('.' + domain));
+      for (const c of mine) await ses.cookies.remove((c.secure ? 'https://' : 'http://') + c.domain.replace(/^\./, '') + c.path, c.name);
+      await ses.clearStorageData({ origin: at.origin, storages: ['localstorage', 'indexdb', 'cachestorage', 'serviceworkers'] });
+    } catch (error) { return { ok: false, message: 'Could not sign out: ' + (error && error.message) }; }
+    save();
+    for (const entry of views.values()) {
+      const wc = entry.view.webContents;
+      if (entry.site !== site || wc.isDestroyed()) continue;
+      entry.typed = null;
+      wc.reload();
+    }
+    return { ok: true };
+  }
   // The browser writes a sign-in to disk only some time later. Do it now: it
   // must outlast a crash or a power cut.
   function save() {
@@ -469,7 +492,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     host = null;
   }
 
-  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, accountsChanged, has: (tabId) => views.has(tabId) };
+  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, accountsChanged, signOut, has: (tabId) => views.has(tabId) };
 }
 
 module.exports = { createAppBrowser, sameSite, signInForm, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

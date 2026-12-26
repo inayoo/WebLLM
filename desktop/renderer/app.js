@@ -2723,6 +2723,13 @@
         box.appendChild(settingRow(a.email, SITES[a.site] ? SITES[a.site].name : '', remove));
       });
     }
+    var out = button('Sign out', 'btn small');
+    out.onclick = function () {
+      confirmDialog('Sign out of DeepSeek?', ['All DeepSeek chats in WebLLM then ask you to sign in, also those in a terminal. Saved chats and accounts stay.'], 'Sign out', 'Cancel').then(function (yes) {
+        if (yes) api.accountSignOut().then(function (r) { toast(r.ok ? 'Signed out of DeepSeek' : r.message, !r.ok); });
+      });
+    };
+    box.appendChild(settingRow('DeepSeek in WebLLM', 'Sign out to use another account.', out));
     panel.appendChild(box);
   }
 

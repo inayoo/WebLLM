@@ -449,6 +449,20 @@ describe('the chat’s window', () => {
     fs.rmSync(here, { recursive: true, force: true });
   });
 
+  it('signs out when you ask, but not in the middle of an answer', async () => {
+    const t = chat();
+    t.tui.working = { at: Date.now() };
+    t.tui.command('logout');
+    await t.key('x');
+    expect(t.sent.some((m) => m.type === 'logout')).toBe(false);
+    t.tui.working = null;
+    t.tui.command('logout');
+    await t.key('x');
+    expect(t.sent.at(-1)).toEqual({ type: 'logout' });
+    t.say({ type: 'signedout' });
+    expect(t.printed.join('\n')).toContain('Signed out of DeepSeek');
+  });
+
   it('lists the saved accounts, and forgets the one you pick', async () => {
     const t = chat({ columns: 100 });
     t.tui.command('accounts');
@@ -486,6 +500,7 @@ describe('the webllm command', () => {
     expect(parseArgs(['-p', '--chat', '--think', '-f', 'a.txt', '--file=b.txt', 'why?'])).toMatchObject({ print: true, agentic: false, think: true, files: ['a.txt', 'b.txt'], prompt: 'why?' });
     expect(parseArgs(['--json', '-c', '-C', 'x', '--', '-v'])).toMatchObject({ json: true, print: true, resume: 'last', cwd: 'x', prompt: '-v' });
     expect(parseArgs(['LOGIN'])).toMatchObject({ login: true, prompt: '' });
+    expect(parseArgs(['Logout'])).toMatchObject({ logout: true, prompt: '' });
     expect(parseArgs(['login', 'fails'])).toMatchObject({ prompt: 'login fails' });
     expect(() => parseArgs(['--nope'])).toThrow('--nope');
     expect(() => parseArgs(['-f'])).toThrow('needs a value');
@@ -613,6 +628,7 @@ describe('the app’s side of the command', () => {
       open: async (site, url, opts) => { log.opened.push([site, url, opts]); pages.set(7, { tabId: 7, site, url: url || 'https://chat.deepseek.com/', needs: page.needs || '', popup: false }); return { ok: true, tabId: 7 }; },
       list: () => [...pages.values()],
       popup: (id, title, onClosed) => { log.popups.push(title); pages.get(id).popup = true; log.shut = () => { pages.get(id).popup = false; onClosed(); }; return { ok: true }; },
+      signOut: async (site) => { log.signedOut = site; for (const p of pages.values()) p.needs = 'signin'; return { ok: true }; },
       closePopup: (id) => { log.closedPopups++; pages.get(id).popup = false; },
       close: (id) => { log.closed.push(id); pages.delete(id); }
     };
@@ -811,6 +827,19 @@ describe('the app’s side of the command', () => {
     fs.writeFileSync(path.join(root, 'desktop', 'renderer', 'app.js'), 'two!');
     expect(buildStamp(root)).not.toBe(first);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('signs out of DeepSeek, and shows the sign-in window for the open chat', async () => {
+    const t = await setup();
+    const c = await t.client();
+    c.send({ type: 'logout' }); // without a chat: webllm logout
+    await c.until('signedout');
+    expect(t.log.signedOut).toBe('deepseek');
+    c.send({ type: 'open', cwd: t.dir });
+    await c.until('opened');
+    c.send({ type: 'logout' });
+    expect(await c.until((m) => m.type === 'need' && m.need)).toMatchObject({ need: 'signin' });
+    expect(t.log.popups).toHaveLength(1);
   });
 
   it('tells the terminal the emails of the saved accounts, never a password', async () => {

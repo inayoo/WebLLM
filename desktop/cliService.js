@@ -9,7 +9,7 @@
  * chats. When the page needs you (a sign-in, a human check) it opens in a
  * small window, and goes away once that is done.
  *
- * From the terminal: hello, open, login, send, queue, unqueue, stop, run,
+ * From the terminal: hello, open, login, logout, send, queue, unqueue, stop, run,
  * switch, chats, accounts, forget. To it: hello, status, need, opened, state, sent, delivered, reply,
  * run, output, ran, notice, held, moved, done, error,
  * chats, accounts.
@@ -619,6 +619,14 @@ function createCliService(deps) {
           // On a chat you put the window away from, it opens again.
           if (chat.tabId != null) { chat.away = false; if (!chat.wants()) chat.send({ type: 'signedin' }); break; }
           guard(async () => { await chat.openPage(undefined, false); chat.send({ type: 'signedin' }); });
+          break;
+        case 'logout':
+          guard(async () => {
+            const out = await appBrowser.signOut(SITE);
+            if (!out.ok) throw new Error(out.message);
+            chat.away = false;
+            chat.send({ type: 'signedout' });
+          });
           break;
         case 'send': guard(() => chat.message(msg)); break;
         case 'unqueue': chat.queued = null; guard(() => chat.ask('unqueue')); break;

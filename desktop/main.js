@@ -95,6 +95,7 @@ const accountsNow = () => ({ available: accounts.available(), saving: accounts.s
 ipcMain.handle('accounts:get', () => accountsNow());
 ipcMain.handle('accounts:saving', (_event, on) => accounts.setSaving(on === true));
 ipcMain.handle('accounts:remove', (_event, id) => accounts.remove(String(id || '')));
+ipcMain.handle('accounts:signOut', () => appBrowser.signOut('deepseek'));
 ipcMain.handle('accounts:fill', (_event, tabId, id) => appBrowser.fill(tabIdOf(tabId), String(id || '')));
 // The browser inside the app (the Browser panel). The extension loads from the
 // app's own files: the app is not packed into an archive.

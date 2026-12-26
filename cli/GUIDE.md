@@ -64,7 +64,8 @@ DeepSeek's sign-in window has the switch **Save email and password**, off at
 first. With it on, WebLLM keeps what you sign in with, once it has worked,
 encrypted by Windows for your user. Next time, click the account at the top of
 the window: it fills in the fields, and you press Log in. `/accounts` lists them
-and forgets one. Signing in with Google or Apple is not saved.
+and forgets one. `/logout` or `webllm logout` signs out, to use another account.
+Signing in with Google or Apple is not saved.
 
 ## Saved chats
 

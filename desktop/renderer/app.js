@@ -27,11 +27,9 @@
   // plain-text report when a file could not be attached. A message you
   // queued goes in front of them, so they can start after a blank line.
   var AUTO_NOTE = /(^|\n\n)(?=LLM2Shell result attached as |Not allowed: the sandbox is on|Not executed: your reply had \d+ shell blocks|### LLM2Shell result\b)/;
-  // In Agentic mode every message ends with this, because over a long chat
-  // the AI can forget that it runs commands. The app hides it in its view.
-  var SHELL_REMINDER = '(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs and its result comes back to you. Start servers, apps and anything that keeps running with llm2shell start.)';
   var GITHUB_URL = 'https://github.com/inayoo/WebLLM';
-  var TOOL_REMINDER = '(WebLLM: you can run shell commands on my computer. Use your tools for each step; start servers, apps and anything that keeps running with start_app.)';
+  // Earlier versions ended every Agentic message with a reminder; older chats
+  // still hold them, hidden from view.
   var SHELL_REMINDER_RE = /\s*\(WebLLM: you can run shell commands on my computer\.[^)]*\)/g;
   // While apps the AI started keep running, each message you send says so.
   var APPS_REMINDER_RE = /\s*\(WebLLM: (background apps still running:|this chat is near)[^)]*\)/g;
@@ -4571,9 +4569,7 @@
   function withNote(key, text) {
     var s = state.sessions.get(key);
     var note = s ? [s.workspaceNote, s.sandboxNote].filter(Boolean).join('\n') : '';
-    var tab = state.tabs.get(key);
     var out = note ? note + '\n\n' + text : text;
-    if (tab && tab.agentic && String(text || '').trim()) out += '\n\n' + (isLocalKey(key) ? TOOL_REMINDER : SHELL_REMINDER);
     var running = appsReminder(key);
     if (running && String(text || '').trim()) out += '\n\n' + running;
     var full = contextReminder(key);

@@ -523,7 +523,7 @@ describe('desktop app renderer', () => {
     expect(app.notices).toEqual([]);
   });
 
-  it('reminds the AI in Agentic mode that it runs commands, and hides that line in the chat view', async () => {
+  it('sends your message as you wrote it, and hides the reminders in older chats', async () => {
     const app = boot();
     online(app, [{ ...TABS[0], agentic: true }]);
     const input = app.$('#input');
@@ -531,8 +531,8 @@ describe('desktop app renderer', () => {
     input.dispatchEvent(new app.win.Event('input'));
     input.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await app.flush();
-    const text = app.actions('send')[0].payload.text;
-    expect(text).toMatch(/^Clean up the build folder\n\n\(WebLLM: you can run shell commands on my computer\. .+\)$/);
+    expect(app.actions('send')[0].payload.text).toBe('Clean up the build folder');
+    const text = 'Clean up the build folder\n\n(WebLLM: you can run shell commands on my computer. Put the next step in one fenced shell block; it runs.)';
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, messages: [{ id: 'u0', role: 'user', markdown: text, files: [], done: true }] });
     expect(app.$('.msg-user .bubble').textContent.trim()).toBe('Clean up the build folder');
 
@@ -1137,7 +1137,7 @@ describe('desktop app renderer', () => {
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
       await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
       const first = app.requests.find((r) => r.type === 'localAiChat');
-      expect(first.messages[1].content).toContain('Use your tools for each step');
+      expect(first.messages[1].content).toBe('What day is it?');
       expect(first.messages[0].content).toContain('`run_command` runs one PowerShell command');
       app.localAnswers.shift()({ ok: true, text: 'Checking the date.', toolCalls: [{ id: 'c1', name: 'run_command', arguments: '{"command":"Get-Date"}' }] });
       // The call runs as an Agentic command of this chat (safety net, sandbox, Terminal panel).

@@ -578,9 +578,7 @@ as soon as it runs.
   label for this hint.
 - **Refresh memory.** In a long chat the AI can forget the instructions it got
   at the start. **Refresh memory** under the message box explains this, then
-  sends the instructions for the chat's mode again. In Agentic mode every
-  message you send also ends with a one-line reminder that the AI can run
-  shell commands (hidden in the app's view of the chat).
+  sends the instructions for the chat's mode again.
 - **Close a chat's tab.** Hover a chat in the sidebar and click its **×** to
   close its browser tab; the conversation stays in the AI site's history.
 - **Settings** (`Ctrl+,`): a card for this repository (stars, forks, open

@@ -80,12 +80,24 @@ function boot(options = {}) {
   if (options.appBrowser) {
     Object.assign(win.llm2shell, {
       appBrowserStart: () => { requests.push({ type: 'appBrowserStart' }); return Promise.resolve({ ok: true }); },
-      appBrowserOpen: (site) => { requests.push({ type: 'appBrowserOpen', site }); return Promise.resolve({ ok: true, tabId: 21 }); },
+      appBrowserOpen: (site, url) => { requests.push({ type: 'appBrowserOpen', site, ...(url ? { url } : {}) }); return Promise.resolve({ ok: true, tabId: 21 }); },
       appBrowserShow: (tabId, bounds) => { requests.push({ type: 'appBrowserShow', tabId, bounds }); return Promise.resolve({ ok: true }); },
       appBrowserNav: (tabId, action) => { requests.push({ type: 'appBrowserNav', tabId, action }); return Promise.resolve({ ok: true }); },
       appBrowserClose: (tabId) => { requests.push({ type: 'appBrowserClose', tabId }); return Promise.resolve({ ok: true }); },
       appBrowserList: () => Promise.resolve(options.appViews || []),
       onAppBrowser: (fn) => listeners.appBrowser.push(fn)
+    });
+  }
+  // DeepSeek chats kept on this PC.
+  if (options.saved) {
+    const find = (id) => options.saved.find((c) => c.id === id) || null;
+    Object.assign(win.llm2shell, {
+      savedChats: () => Promise.resolve(options.saved.map(({ messages, ...c }) => c)),
+      savedChat: (id) => Promise.resolve(find(id)),
+      savedChatAt: (site, url) => Promise.resolve((options.saved.find((c) => c.url === url) || {}).id || null),
+      savedChatPast: (site, chatId) => { requests.push({ type: 'savedChatPast', chatId }); return Promise.resolve(options.past || null); },
+      savedChatCarry: (id, tabId, reads) => { requests.push({ type: 'savedChatCarry', id, tabId, reads }); return Promise.resolve('\n\n[Earlier chat]\nWhat was saved.\n[End of earlier chat]'); },
+      savedChatRemove: (id) => { requests.push({ type: 'savedChatRemove', id }); options.saved = options.saved.filter((c) => c.id !== id); return Promise.resolve(true); }
     });
   }
   win.eval(markdownSrc);
@@ -1832,6 +1844,101 @@ describe('desktop app renderer', () => {
     // A reply with no reasoning has no block.
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm3', role: 'model', markdown: 'Hi', files: [], done: true }] });
     expect(app.$$('.msg-model .think')).toHaveLength(3);
+  });
+
+  describe('saved DeepSeek chats', () => {
+    const CHAT = 'https://chat.deepseek.com/a/chat/s/abc';
+    const list = (n = 1) => Array.from({ length: n }, (_, i) => ({ id: 'saved-' + i, site: 'deepseek', url: i ? CHAT + i : CHAT, title: 'Kanban', task: 'Build a board ' + i, cwd: 'C:\\work\\kanban', agentic: false, at: Date.now() - i * 3600000, count: 2,
+      messages: [{ n: 0, role: 'user', text: 'Build a board' }, { n: 1, role: 'model', text: 'Built **it**.' }, { n: 2, role: 'user', kind: 'result', text: 'ok' }] }));
+    const page = (over) => ({ key: '9:21', tabId: 21, title: 'New chat', site: 'deepseek', browser: 'WebLLM', chatId: 'new', url: 'https://chat.deepseek.com/', connected: true, ready: true, briefs: true, busy: false, agentic: false, allowAnyCommand: true, sessions: [], ...over });
+    const start = async (options) => {
+      const app = boot({ appBrowser: true, ...options });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      return app;
+    };
+
+    it('lists them on the New chat screen, and deletes a copy only when you say so', async () => {
+      const app = await start({ saved: list(7) });
+      const rows = () => app.$$('.saved-title').map((n) => n.textContent);
+      expect(app.$('#saved').hidden).toBe(false);
+      expect(rows()).toHaveLength(5);
+      expect(app.$('.saved-open').textContent).toContain('kanban');
+      app.$('.saved-all').click();
+      expect(rows()).toHaveLength(7);
+      app.$$('.saved-remove')[1].click();
+      expect(app.requests.some((r) => r.type === 'savedChatRemove')).toBe(false);
+      app.$$('#modal button').find((b) => b.textContent === 'Delete').click();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'savedChatRemove')).toMatchObject({ id: 'saved-1' });
+      expect(rows()).not.toContain('Build a board 1');
+    });
+
+    it('opens one at its address, and shows it from DeepSeek when the account has it', async () => {
+      const app = await start({ saved: list() });
+      app.$('.saved-open').click();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'appBrowserOpen')).toMatchObject({ site: 'deepseek', url: CHAT });
+      expect(app.$('#saved').hidden).toBe(true);
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'abc', url: CHAT, title: 'Kanban' })] });
+      app.event({ type: 'chat.update', key: '9:21', chatId: 'abc', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Build a board', files: [], done: true }] });
+      await app.flush();
+      expect(app.$('.past')).toBeNull();
+      expect(app.$('.chat-view:not([hidden]) .bubble').textContent).toContain('Build a board');
+    });
+
+    it('goes on in a new chat when the account does not have it, with what was saved', async () => {
+      const app = await start({ saved: list() });
+      app.$('.saved-open').click();
+      await app.flush();
+      app.page({ tabId: 21, site: 'deepseek', url: 'https://chat.deepseek.com/', lost: CHAT });
+      app.event({ type: 'tabs', tabs: [page()] });
+      await app.flush();
+      await app.flush();
+      const past = () => app.$('.chat-view:not([hidden]) .past');
+      expect(past().querySelector('.bubble').textContent.trim()).toBe('Build a board');
+      expect(past().querySelector('.msg-model strong').textContent).toBe('it');
+      expect(past().querySelector('.past-line').textContent).toBe('This DeepSeek account does not have the chat above. It goes on in a new one.');
+      expect(app.$('#main').classList.contains('empty')).toBe(false);
+      await new Promise((r) => setTimeout(r, 400));
+      app.$('#input').value = 'Add a search box';
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(app.requests.find((r) => r.type === 'savedChatCarry')).toMatchObject({ id: 'saved-0', tabId: 21, reads: false });
+      expect(app.actions('send')[0].payload.text).toBe('Add a search box\n\n[Earlier chat]\nWhat was saved.\n[End of earlier chat]');
+      // The new chat: your message without what went along, under the saved part.
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'xyz', url: 'https://chat.deepseek.com/a/chat/s/xyz' })] });
+      app.event({ type: 'chat.update', key: '9:21', chatId: 'xyz', reset: true, busy: true, messages: [{ id: 'u0', role: 'user', markdown: 'Add a search box [Earlier chat] What was saved. [End of earlier chat]', files: [], done: true }] });
+      const bubbles = app.$$('.chat-view:not([hidden]) .bubble').map((b) => b.textContent.trim());
+      expect(bubbles).toEqual(['Build a board', 'Add a search box']);
+      // Only the first message takes it along.
+      app.$('#input').value = 'And a filter';
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'xyz', url: 'https://chat.deepseek.com/a/chat/s/xyz' })] });
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(app.actions('send')[1].payload.text).toBe('And a filter');
+    });
+
+    it('starts a new page when DeepSeek keeps showing the empty address', async () => {
+      const app = await start({ saved: list() });
+      app.$('.saved-open').click();
+      await app.flush();
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'abc', url: CHAT, missing: true })] });
+      await app.flush();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'appBrowserNav')).toMatchObject({ tabId: 21, action: 'new' });
+      expect(app.$('.past-line')).not.toBeNull();
+    });
+
+    it('shows the earlier part above a chat that went on in a new one', async () => {
+      const app = await start({ saved: [], past: { id: 'saved-0', messages: list()[0].messages } });
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'xyz', url: 'https://chat.deepseek.com/a/chat/s/xyz' })] });
+      app.event({ type: 'chat.update', key: '9:21', chatId: 'xyz', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Add a search box', files: [], done: true }] });
+      await app.flush();
+      expect(app.$('.chat-view').firstElementChild.classList.contains('past')).toBe(true);
+      expect(app.$('.past-line').textContent).toBe('The chat went on in a new one here.');
+    });
   });
 
   it('uses DeepSeek’s own token count for the context, with its 1M window', () => {

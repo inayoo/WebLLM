@@ -517,6 +517,25 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     });
   });
 
+  it('says when this account does not have the chat, but not when it is only signed out', async () => {
+    const check = async (answer) => {
+      const page = setup();
+      page.doc.querySelectorAll('[data-virtual-list-item-key]').forEach((n) => n.remove());
+      page.win.localStorage.setItem('userToken', JSON.stringify({ value: 'test-session' }));
+      let asked = 0;
+      page.win.fetch = () => { asked++; return Promise.resolve({ json: () => Promise.resolve(answer) }); };
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      for (let i = 0; i < 6; i++) { now += 9000; page.tick(); await new Promise((r) => setTimeout(r, 5)); }
+      page.tick();
+      clock.mockRestore();
+      expect(asked).toBeGreaterThan(1);
+      return page.state().missing;
+    };
+    expect(await check({ code: 0, data: { biz_code: 1, biz_msg: 'chat session not found', biz_data: null } })).toBe(true);
+    expect(await check({ code: 40003, msg: 'Authorization Failed', data: null })).toBe(false);
+  });
+
   it('reads a background chat from DeepSeek’s own data: mirror, title and Agentic', async () => {
     const page = setup();
     Object.defineProperty(page.doc, 'visibilityState', { value: 'hidden', configurable: true });

@@ -22,6 +22,7 @@ const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notificati
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
+const { createSavedChats } = require('./savedChats');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
@@ -83,9 +84,17 @@ const appBrowser = createAppBrowser({
     write: (list) => fs.writeFileSync(path.join(app.getPath('userData'), 'app-chats.json'), JSON.stringify(list))
   }
 });
+// DeepSeek chats are kept in ~/.WebLLM/chats as they happen (savedChats.js).
+const savedChats = createSavedChats({ dir: path.join(webllmHome.homeDir(), 'chats') });
+ipcMain.handle('savedChats:list', () => savedChats.list());
+ipcMain.handle('savedChats:get', (_event, id) => savedChats.get(String(id || '')));
+ipcMain.handle('savedChats:byUrl', (_event, site, url) => savedChats.byUrl(String(site || ''), url));
+ipcMain.handle('savedChats:past', (_event, site, chatId) => savedChats.past(String(site || ''), String(chatId || '')));
+ipcMain.handle('savedChats:carry', (_event, id, tabId, reads) => savedChats.carry(String(id || ''), tabIdOf(tabId), reads === true));
+ipcMain.handle('savedChats:remove', (_event, id) => savedChats.remove(String(id || '')));
 const tabIdOf = (value) => (Number.isInteger(value) && value > 0 ? value : null);
 ipcMain.handle('appBrowser:start', () => appBrowser.start());
-ipcMain.handle('appBrowser:open', (_event, site) => appBrowser.open(String(site || '')));
+ipcMain.handle('appBrowser:open', (_event, site, url) => appBrowser.open(String(site || ''), url ? String(url) : undefined));
 ipcMain.handle('appBrowser:show', (_event, tabId, bounds) => appBrowser.show(tabIdOf(tabId), bounds));
 ipcMain.handle('appBrowser:nav', (_event, tabId, action) => appBrowser.navigate(tabIdOf(tabId), String(action || '')));
 ipcMain.handle('appBrowser:close', (_event, tabId) => appBrowser.close(tabIdOf(tabId)));
@@ -313,12 +322,14 @@ function startBridge() {
     }
   });
   bridge.on('status', (status) => {
-    if (status.state === 'online' && bridge.hello) mediaDir = bridge.hello.mediaDir || mediaDir;
+    if (status.state === 'online' && bridge.hello) { mediaDir = bridge.hello.mediaDir || mediaDir; savedChats.tabs(bridge.hello.tabs); }
     toRenderer('bridge:status', { ...status, hello: bridge.hello });
   });
   bridge.on('message', (msg) => {
     // Keep the connected browsers current, for a window that reloads.
     if (msg.type === 'extensions' && bridge.hello && Array.isArray(msg.extensions)) bridge.hello.extensions = msg.extensions;
+    if (msg.type === 'tabs') savedChats.tabs(msg.tabs);
+    else if (msg.type === 'chat.update') savedChats.update(msg);
     toRenderer('bridge:event', msg);
   });
   bridge.start();
@@ -848,6 +859,7 @@ ipcMain.handle('update:install', () => {
 app.on('will-quit', () => {
   cli.stop();
   if (bridge) bridge.stop();
+  savedChats.close();
   if (bridgeChild) endBridge(bridgeChild);
 });
 

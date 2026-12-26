@@ -3522,6 +3522,8 @@
       // This version can send the instructions with the first message.
       briefs: true,
       hidden: Boolean(document.hidden),
+      // This account does not have the chat at this address.
+      missing: stored.missing > 1 && stored.chatId === chatIdFromUrl() && !stored.turns && !document.querySelector(state.config.mirror.turn),
       // The site's own count of this chat's tokens, where it gives one.
       usage: state.config.contextMax && stored.chatId === chatIdFromUrl() && typeof stored.tokens === 'number'
         ? { tokens: stored.tokens, max: state.config.contextMax } : null
@@ -3659,6 +3661,7 @@
     if (stored.chatId !== id) stored = { chatId: id, turns: null, title: '', at: 0, loading: false, failed: false, els: new Map() };
     var last = stored.turns && stored.turns[stored.turns.length - 1];
     var every = geminiBusy() || (last && !last.done) ? 1500 : 8000;
+    if (stored.missing === 1) every = 1500; // asked twice: a new chat can take a moment
     if (state.replyDoneAt > stored.at) every = 600; // a reply just ended: its final text and count
     if (stored.loading || Date.now() - stored.at < every) return;
     stored.loading = true;
@@ -3669,8 +3672,11 @@
       mine.title = res.title || '';
       mine.tokens = typeof res.tokens === 'number' ? res.tokens : null;
       mine.failed = false;
-    }, function () {
-      if (stored === mine) mine.failed = true;
+      mine.missing = 0;
+    }, function (error) {
+      if (stored !== mine) return;
+      mine.failed = true;
+      mine.missing = error && error.missing ? (mine.missing || 0) + 1 : 0;
     }).then(function () {
       mine.loading = false;
       mine.at = Date.now();
@@ -3829,7 +3835,7 @@
     });
     mirror.count = turns.length;
     mirror.busy = busy;
-    quietRuntime({ type: 'awt:chat.update', chatId: chatId, reset: reset, busy: busy, messages: reset ? turns : changed });
+    quietRuntime({ type: 'awt:chat.update', chatId: chatId, reset: reset, busy: busy, whole: source !== 'page', messages: reset ? turns : changed });
     reportTabState();
   }
 

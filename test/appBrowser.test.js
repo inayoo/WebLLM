@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
@@ -131,6 +131,32 @@ describe('the browser inside the app', () => {
     await wait(1300);
     expect(b.url).toBe('https://chat.deepseek.com/sign_in');
     expect(a.url).toBe(chats[0].url);
+  });
+
+  it('says which chat an account does not have: the site sends you from it to its start page', async () => {
+    const chat = 'https://chat.deepseek.com/a/chat/s/a';
+    const t = setup();
+    await t.browser.open('deepseek', chat);
+    const wc = t.host().contentView.children[0].webContents;
+    const go = (url) => { wc.url = url; wc.fire('did-navigate-in-page'); };
+    expect(t.browser.list()[0].lost).toBe('');
+    go('https://chat.deepseek.com/');
+    expect(t.events.at(-1)).toMatchObject({ lost: chat });
+    expect(t.browser.list()[0].lost).toBe(chat);
+    // Another chat there: nothing is missing any more.
+    go('https://chat.deepseek.com/a/chat/s/b');
+    expect(t.events.at(-1)).toMatchObject({ lost: '' });
+    // Later you leave a chat yourself, or the app starts a new one there.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60000);
+    go('https://chat.deepseek.com/');
+    expect(t.events.at(-1)).toMatchObject({ lost: '' });
+    clock.mockRestore();
+    await t.browser.open('deepseek', chat);
+    const other = t.host().contentView.children[1].webContents;
+    t.browser.navigate(other.id, 'new');
+    expect(other.url).toBe('https://chat.deepseek.com/');
+    other.fire('did-navigate');
+    expect(t.events.at(-1)).toMatchObject({ lost: '' });
   });
 
   it('loads the extension once into its own session, starts its worker, and refuses other permissions', async () => {

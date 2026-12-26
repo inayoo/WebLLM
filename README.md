@@ -267,6 +267,28 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
 
 All features are described in [Desktop app](#desktop-app) below.
 
+### 7. In a terminal
+
+The installer adds the command `webllm` (any case) for DeepSeek. Open a new
+terminal, go to a folder and type it:
+
+```powershell
+webllm                          # start a chat in this folder
+webllm "fix the failing tests"  # start with a task
+webllm -c                       # go on with the last chat here
+webllm -p "what does this do?"  # print the answer and exit
+```
+
+DeepSeek runs commands by itself in the folder you are in; the first time in a
+folder, `webllm` asks if that is all right. It writes only inside that folder,
+unless the sandbox is off in WebLLM. `--chat` runs no commands at all.
+
+If DeepSeek wants you to sign in or to confirm you are human, a small window
+opens. WebLLM itself does not have to be open.
+
+Type `/help` for the keys, `@` to add a file and `!` to run a command yourself.
+`webllm --help` lists the options. From the source, run `cli\bin\webllm.cmd`.
+
 ### Updating
 
 **Installed app: automatic.** WebLLM checks GitHub Releases when it starts,
@@ -787,7 +809,12 @@ desktop/                 Windows desktop app (Electron)
   main.js                window, bridge connection, file and notification access
   bridgeClient.js        desktop client for the bridge (token, reconnect, requests)
   preload.js             the API the sandboxed page gets
-  renderer/              index.html, styles.css, app.js, markdown.js
+  cliService.js          DeepSeek chats for the webllm command
+  renderer/              index.html, styles.css, app.js, markdown.js; need.html (sign-in window)
+cli/                     the webllm terminal command
+  webllm.js              options, print mode
+  tui.js                 the chat in the terminal
+  path.ps1, installer.nsh  put webllm on the PATH, and take it off
 src/
   bridge/tools/                llm2shell tools: screenshot, attach, show, mcp
   bridge/mediaStore.js         media folder for tool files

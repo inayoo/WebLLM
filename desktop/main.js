@@ -24,6 +24,7 @@ const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
+const { createCliService } = require('./cliService');
 
 // Chats inside the app wait in a window off the screen; Windows would report
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
@@ -46,12 +47,17 @@ let win = null;
 let bridge = null;
 let mediaDir = '';
 let bridgeChild = null; // a bridge this app started; stopped when the app quits
+// Started by the `webllm` command (cli/) with no window: the app only does the
+// command's work, and quits once it has not been used for a while. Opening
+// WebLLM meanwhile shows its window.
+const BACKGROUND = process.argv.includes('--background');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!win) return;
+  app.on('second-instance', (_event, argv) => {
+    if (argv.includes('--background')) return;
+    if (!win) { if (app.isReady() && bridge) openWindow(); return; }
     if (win.isMinimized()) win.restore();
     win.focus();
   });
@@ -69,6 +75,7 @@ const appBrowser = createAppBrowser({
   electron: { session, WebContentsView, BrowserWindow, screen, shell },
   extensionDir: path.join(__dirname, '..', 'browser'),
   getWindow: () => win,
+  icon: ICON,
   emit: (state) => toRenderer('appBrowser:state', state),
   // Chats inside the app come back after a restart.
   store: {
@@ -317,6 +324,22 @@ function startBridge() {
   bridge.start();
 }
 
+// The `webllm` command in a terminal (cli/webllm.js) reaches the app here.
+const sandboxFile = () => path.join(app.getPath('userData'), 'sandbox.json');
+const cli = createCliService({
+  appBrowser,
+  getBridge: () => bridge,
+  startBridge: () => startBridgeChild(true),
+  restartBridge: () => restartBridgeChild(true),
+  hasWindow: () => Boolean(win),
+  // The sandbox as the window last set it, for a bridge started without one.
+  sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
+  chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
+  version: app.getVersion(),
+  packaged: PACKAGED,
+  onIdle: () => { if (!win) app.quit(); }
+});
+
 // Paths the renderer may open: files in the media folder only.
 function insideMedia(file) {
   if (!mediaDir || typeof file !== 'string') return false;
@@ -325,7 +348,13 @@ function insideMedia(file) {
 }
 
 ipcMain.handle('bridge:status', () => ({ ...(bridge ? bridge.status : { state: 'connecting' }), hello: bridge && bridge.hello }));
-ipcMain.handle('bridge:send', (_event, msg) => Boolean(bridge && msg && typeof msg.type === 'string' && bridge.send(msg)));
+ipcMain.handle('bridge:send', (_event, msg) => {
+  if (!bridge || !msg || typeof msg.type !== 'string') return false;
+  if (msg.type === 'sandbox.set') {
+    try { fs.writeFileSync(sandboxFile(), JSON.stringify({ enabled: msg.enabled !== false, defaultRoot: String(msg.defaultRoot || '') })); } catch (_) { /* on, as it starts */ }
+  }
+  return Boolean(bridge.send(msg));
+});
 ipcMain.handle('bridge:request', (_event, msg, timeoutMs) => {
   if (!bridge || !msg || !/^(tab|browser)\.request$/.test(msg.type)) return { ok: false, message: 'Not a request.' };
   return bridge.request(msg, Math.min(Number(timeoutMs) || 30000, 180000));
@@ -482,7 +511,8 @@ ipcMain.handle('app:copyToken', () => {
 });
 
 // Restart a bridge this app started, for example to allow Agentic mode.
-ipcMain.handle('app:restartBridge', async (_event, { agentic } = {}) => {
+ipcMain.handle('app:restartBridge', (_event, { agentic } = {}) => restartBridgeChild(agentic === true));
+async function restartBridgeChild(agentic) {
   if (!bridgeChild) return { ok: false, message: 'This app did not start the bridge, so it cannot restart it.' };
   const child = bridgeChild;
   child.stoppedByApp = true;
@@ -494,7 +524,7 @@ ipcMain.handle('app:restartBridge', async (_event, { agentic } = {}) => {
   // Give the port a moment to close before the new bridge binds it.
   await new Promise((resolve) => setTimeout(resolve, 300));
   return startBridgeChild(agentic === true, true);
-});
+}
 
 // Port 8765 can be taken by another program (AnkiConnect uses it) or reserved
 // by Windows (Hyper-V, WSL and Docker reserve port ranges), so the bridge
@@ -816,6 +846,8 @@ ipcMain.handle('update:install', () => {
 });
 
 app.on('will-quit', () => {
+  cli.stop();
+  if (bridge) bridge.stop();
   if (bridgeChild) endBridge(bridgeChild);
 });
 
@@ -888,8 +920,14 @@ function startupUpdate() {
 function launch(splash) {
   // ~/.WebLLM: where chats start, with the skills, examples and preferences.
   try { webllmHome.setupHome({ source: path.join(__dirname, '..', 'webllm-home') }); } catch (_) { /* set up next start */ }
+  if (BACKGROUND) {
+    startBridge();
+    cli.start();
+    return;
+  }
   createWindow();
   startBridge();
+  cli.start();
   appBrowser.restore().catch(() => { /* opened again by hand */ });
   setupUpdates();
   // The main window first, then the check window goes: with no window at all
@@ -897,14 +935,23 @@ function launch(splash) {
   if (splash && !splash.isDestroyed()) win.once('ready-to-show', () => { if (!splash.isDestroyed()) splash.destroy(); });
 }
 
+// The window, in an app the `webllm` command had started without one.
+function openWindow() {
+  createWindow();
+  appBrowser.restore().catch(() => { /* opened again by hand */ });
+  if (!checkForUpdates) setupUpdates();
+}
+
 app.whenReady().then(() => {
   // An update brings a new extension too: refresh its folder on every start.
   if (PACKAGED) { try { syncExtension(); } catch (_) { /* set up later */ } }
-  startupUpdate().then(launch, () => launch(null));
+  if (BACKGROUND) launch(null);
+  else startupUpdate().then(launch, () => launch(null));
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 
 app.on('window-all-closed', () => {
+  if (cli.busy()) return; // a `webllm` in a terminal still works; it quits after that
   if (bridge) bridge.stop();
   app.quit();
 });

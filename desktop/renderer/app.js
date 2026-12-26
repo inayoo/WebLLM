@@ -4233,7 +4233,7 @@
   // The app sees where the page is; the extension sees a check on the page.
   function pageNeed(tabId) {
     var page = state.appViews.get(tabId);
-    if (!page) return '';
+    if (!page || page.popup) return ''; // it has a window of its own
     if (page.needs) return page.needs;
     var ext = appExtension();
     var tab = ext && state.tabs.get(ext.clientId + ':' + tabId);

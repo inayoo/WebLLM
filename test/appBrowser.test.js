@@ -26,6 +26,7 @@ function fakeElectron() {
     getURL() { return this.url; }
     getTitle() { return this.title; }
     isLoading() { return false; }
+    focus() {}
     isDestroyed() { return this.destroyed; }
     reload() { this.reloaded = true; }
     close() { this.destroyed = true; this.fire('destroyed'); }
@@ -35,12 +36,16 @@ function fakeElectron() {
     setBounds(b) { this.bounds = b; }
   }
   class BrowserWindow {
-    constructor(opts) { this.opts = opts; this.contentView = new View(); this.destroyed = false; this.handlers = {}; log.windows.push(this); }
+    constructor(opts) { this.opts = opts; this.contentView = new View(); this.destroyed = false; this.handlers = {}; this.webContents = new WebContents(); log.windows.push(this); }
     setPosition(x, y) { this.position = [x, y]; }
     showInactive() { this.shown = true; }
     on(name, fn) { this.handlers[name] = fn; }
     isDestroyed() { return this.destroyed; }
     destroy() { this.destroyed = true; }
+    show() { this.shown = true; }
+    close() { (this.handlers.close || (() => {}))(); this.destroyed = true; }
+    focus() {}
+    loadFile(file, opts) { this.file = file; this.query = opts && opts.query; return Promise.resolve(); }
   }
   const ses = {
     setPermissionRequestHandler: (fn) => { log.permission = fn; },
@@ -230,6 +235,66 @@ describe('the browser inside the app', () => {
     ]);
     // Nothing saved: nothing opens.
     expect(await setup().browser.restore()).toEqual([]);
+  });
+
+  it('opens a page that needs you in a small window, and takes it back', async () => {
+    const t = setup();
+    const a = await t.browser.open('deepseek', undefined, { own: true });
+    const view = t.host().contentView.children[0];
+    let closed = 0;
+    expect(t.browser.popup(a.tabId, 'Sign in to DeepSeek', () => { closed++; })).toEqual({ ok: true });
+    const small = t.log.windows.at(-1);
+    expect(small.query).toEqual({ title: 'Sign in to DeepSeek', host: 'chat.deepseek.com' });
+    expect(small.opts).toMatchObject({ center: true, alwaysOnTop: true, frame: false, show: false });
+    expect(small.contentView.children).toEqual([view]);
+    expect(t.host().contentView.children).toEqual([]);
+    expect(t.browser.list()[0]).toMatchObject({ popup: true, own: true });
+    // The app's window does not take the page out of it.
+    expect(t.browser.show(a.tabId, { x: 0, y: 0, width: 300, height: 300 })).toEqual({ ok: false });
+    expect(small.contentView.children).toEqual([view]);
+    // Done: the page goes back out of sight, and nobody closed the window.
+    t.browser.closePopup(a.tabId);
+    expect(small.destroyed).toBe(true);
+    expect(t.host().contentView.children).toEqual([view]);
+    expect(closed).toBe(0);
+    // You close it: the page is saved from going with it.
+    t.browser.popup(a.tabId, 'Confirm you are human', () => { closed++; });
+    t.log.windows.at(-1).webContents.fire('did-navigate-in-page'); // its close button
+    expect(t.log.windows.at(-1).destroyed).toBe(true);
+    expect(closed).toBe(1);
+    expect(t.host().contentView.children).toEqual([view]);
+    expect(t.browser.list()[0].popup).toBe(false);
+    // Closing the chat closes its window.
+    t.browser.popup(a.tabId, 'Sign in to DeepSeek');
+    t.browser.close(a.tabId);
+    expect(t.log.windows.at(-1).destroyed).toBe(true);
+  });
+
+  it('keeps the chats of the webllm command apart from the app’s own', async () => {
+    const saved = [{ site: 'claude', url: 'https://claude.ai/chat/1' }];
+    const t = setup(saved);
+    // Started without a window: the app's saved chats stay as they are.
+    const own = await t.browser.open('deepseek', undefined, { own: true });
+    expect(t.store.list).toEqual(saved);
+    await t.browser.restore();
+    expect(t.store.list).toEqual(saved);
+    // The window closes: the command's chat goes on, out of sight.
+    t.browser.closeAll();
+    expect(t.browser.list().map((p) => p.tabId)).toEqual([own.tabId]);
+    expect(t.host().destroyed).toBe(false);
+    expect(t.store.list).toEqual(saved);
+    // Opened again in the same app.
+    await t.browser.restore();
+    expect(t.browser.list()).toHaveLength(2);
+    expect(t.store.list).toEqual(saved);
+  });
+
+  it('lets go of its hidden window with the main one, though pages take a moment to close', async () => {
+    const t = setup();
+    await t.browser.open('deepseek');
+    t.host().contentView.children[0].webContents.close = () => { /* later */ };
+    t.browser.closeAll();
+    expect(t.host().destroyed).toBe(true); // or the app would never quit
   });
 
   it('closes a chat, says so, and closes everything with the main window', async () => {

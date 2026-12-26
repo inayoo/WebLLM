@@ -1,0 +1,116 @@
+'use strict';
+
+/**
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The command's side of the pipe to the app: connects, and starts the app
+ * without a window when it is not running.
+ */
+
+const cp = require('child_process');
+const { EventEmitter } = require('events');
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const { pipePath, readMessages, writeMessage } = require('./pipe');
+
+const START_MS = 60000; // an app that is just updating or starting takes a while
+
+// This file runs in the app's own program (ELECTRON_RUN_AS_NODE), or in Node
+// from the source folder.
+function program() {
+  const exe = process.execPath;
+  const root = path.join(__dirname, '..');
+  if (/^webllm(\.exe)?$/i.test(path.basename(exe))) return { exe, args: [], packaged: true };
+  const packaged = process.env.WEBLLM_PACKAGED === '1';
+  const electron = process.versions.electron ? exe : require('electron');
+  return { exe: electron, args: [path.join(root, 'desktop', 'main.js')], packaged };
+}
+
+function startApp({ exe, args }) {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = cp.spawn(exe, [...args, '--background'], { detached: true, stdio: 'ignore', env, cwd: os.homedir(), windowsHide: true });
+  child.on('error', () => { /* the wait below says so */ });
+  child.unref();
+}
+
+function tryConnect(at) {
+  return new Promise((resolve) => {
+    const socket = net.connect(at);
+    socket.once('connect', () => { socket.removeAllListeners('error'); resolve(socket); });
+    socket.once('error', () => { socket.destroy(); resolve(null); });
+  });
+}
+
+/** Emits 'message' for what the app says, and 'close'. */
+class Connection extends EventEmitter {
+  constructor(socket) {
+    super();
+    this.socket = socket;
+    readMessages(socket, (msg) => this.emit('message', msg));
+    socket.on('error', () => { /* close follows */ });
+    socket.on('close', () => { this.closed = true; this.emit('close'); });
+  }
+  send(msg) { writeMessage(this.socket, msg); }
+  // The first message of one of these types.
+  next(...types) {
+    return new Promise((resolve, reject) => {
+      const done = (fn, value) => { this.off('message', onMessage); this.off('close', onClose); fn(value); };
+      const onMessage = (msg) => { if (types.includes(msg.type)) done(resolve, msg); };
+      const onClose = () => done(reject, new Error('WebLLM closed.'));
+      this.on('message', onMessage);
+      this.on('close', onClose);
+    });
+  }
+  end() { this.socket.end(); }
+}
+
+async function connect({ onStart } = {}) {
+  const app = program();
+  const at = process.env.WEBLLM_PIPE || pipePath({ packaged: app.packaged });
+  let socket = await tryConnect(at);
+  if (!socket) {
+    if (onStart) onStart();
+    startApp(app);
+    const until = Date.now() + START_MS;
+    while (!socket && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      socket = await tryConnect(at);
+    }
+    if (!socket) throw new Error('WebLLM did not start. Open it once, then try again.');
+  }
+  const connection = new Connection(socket);
+  const answer = connection.next('hello');
+  connection.send({ type: 'hello' });
+  connection.hello = await answer;
+  return connection;
+}
+
+// ------------------------------------------------- what this command keeps
+// ~/.WebLLM/cli.json: the folders you let DeepSeek work in. cli-history.json:
+// what you typed, for the up key.
+const home = () => path.join(process.env.WEBLLM_HOME || path.join(os.homedir(), '.WebLLM'));
+function readJson(name, fallback) {
+  try { return JSON.parse(fs.readFileSync(path.join(home(), name), 'utf8')) || fallback; } catch (_) { return fallback; }
+}
+function writeJson(name, value) {
+  try {
+    fs.mkdirSync(home(), { recursive: true });
+    fs.writeFileSync(path.join(home(), name), JSON.stringify(value, null, 1));
+  } catch (_) { /* asked again next time */ }
+}
+const inside = (dir, root) => {
+  const rel = path.relative(root.toLowerCase(), dir.toLowerCase());
+  return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+const trusted = (dir) => (readJson('cli.json', {}).trusted || []).some((root) => inside(dir, root));
+function trust(dir) {
+  const saved = readJson('cli.json', {});
+  if (!trusted(dir)) writeJson('cli.json', { ...saved, trusted: [...(saved.trusted || []), dir] });
+}
+const history = () => readJson('cli-history.json', []).filter((t) => typeof t === 'string');
+function remember(list) { writeJson('cli-history.json', list.slice(-300)); }
+
+module.exports = { connect, program, trusted, trust, history, remember, inside };

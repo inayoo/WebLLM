@@ -14,6 +14,8 @@
  *   keeps drawing once Windows' occlusion check is off (see OCCLUSION_SWITCH).
  */
 
+const path = require('path');
+
 const PARTITION = 'persist:webllm-app';
 // Where a new chat starts on each site that can run in the app.
 const SITE_URLS = {
@@ -32,6 +34,9 @@ const PARK_SIZE = { width: 1200, height: 860 };
 // The app sets this before it starts: without it Windows reports the helper
 // window as covered and Chromium stops drawing it.
 const OCCLUSION_SWITCH = ['disable-features', 'CalculateNativeWinOcclusion'];
+// The small window a page opens in by itself when it needs you (the `webllm`
+// command: a sign-in, a human check). The page fills it under its title.
+const POPUP = { width: 460, height: 660, head: 56, edge: 8 };
 
 function parkPosition(displays) {
   const left = Math.min(0, ...displays.map((d) => d.bounds.x));
@@ -84,16 +89,20 @@ function validBounds(b) {
  * @param {(state: object) => void} deps.emit  page changes, for the panel
  * @param {object} [deps.store]  { read(): Array, write(list) } for chats kept across restarts
  */
-function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
+function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon }) {
   const { session, WebContentsView, BrowserWindow, screen, shell } = electron;
-  const views = new Map(); // tabId (webContents id) -> { view, site }
+  // tabId (webContents id) -> { view, site, own, popup }. own: a chat of the
+  // `webllm` command, not one of the app's: it is not reopened at the next
+  // start, and outlives the main window.
+  const views = new Map();
   let quitting = false; // the app is closing: the saved chats stay as they are
+  let kept = false; // the app's own chats were opened: only then is the list theirs to write
 
   // The open chats, by site and address, for the next start.
   function persist() {
-    if (!store || quitting) return;
+    if (!store || quitting || !kept) return;
     const list = [];
-    for (const { site, home } of views.values()) list.push({ site, url: home });
+    for (const { site, home, own } of views.values()) if (!own) list.push({ site, url: home });
     try { store.write(list); } catch (_) { /* kept next time */ }
   }
   // Follows one page: where its chat is (a sign-in page is not it), and when
@@ -129,6 +138,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   }
   // Reopens the chats that were open when the app last closed.
   async function restore() {
+    quitting = false;
     let list = [];
     try { list = (store && store.read()) || []; } catch (_) { list = []; }
     const opened = [];
@@ -205,13 +215,13 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     persist();
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
-      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()),
+      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()), own: entry.own, popup: Boolean(entry.popup),
       canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
     });
   }
 
   // A new chat on the site, or (url) a chat it had open before.
-  async function open(site, at) {
+  async function open(site, at, { own = false } = {}) {
     if (!SITE_URLS[site]) return { ok: false, message: 'That AI cannot run inside the app yet.' };
     const url = at && sameSite(site, at) ? at : SITE_URLS[site];
     const started = await start();
@@ -222,7 +232,8 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (view.setBorderRadius) view.setBorderRadius(12); // as the panel and window around it
     const wc = view.webContents;
     const tabId = wc.id;
-    views.set(tabId, { view, site, home: url, signin: false, settled: null });
+    if (!own) kept = true;
+    views.set(tabId, { view, site, home: url, signin: false, settled: null, own, popup: null });
     // Links that open a new window go to the user's browser.
     wc.setWindowOpenHandler(({ url: target }) => {
       if (/^https?:\/\//i.test(target)) shell.openExternal(target);
@@ -234,6 +245,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
       const gone = views.get(tabId);
       if (gone) clearTimeout(gone.settled);
       views.delete(tabId);
+      if (gone) shutPopup(gone);
       if (shown === tabId) shown = null;
       persist();
       emit({ tabId, closed: true });
@@ -247,7 +259,8 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   // Show one chat over the panel (bounds in the main window), or none.
   function show(tabId, bounds) {
     const main = getWindow();
-    const want = tabId != null && views.has(tabId) ? tabId : null;
+    // A page in its own small window stays there.
+    const want = tabId != null && views.has(tabId) && !views.get(tabId).popup ? tabId : null;
     const rect = validBounds(bounds);
     if (shown != null && (shown !== want || !rect)) { park(shown); shown = null; }
     if (want == null || !rect || !main || main.isDestroyed()) return { ok: want != null };
@@ -259,6 +272,60 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     }
     entry.view.setBounds(rect);
     return { ok: true };
+  }
+
+  function shutPopup(entry) {
+    const own = entry.popup;
+    entry.popup = null;
+    if (own && !own.isDestroyed()) own.destroy();
+  }
+  // Opens a page in a small window of its own, in the middle of the screen and
+  // over other programs. onClosed: you closed it without finishing.
+  function popup(tabId, title, onClosed) {
+    const entry = views.get(tabId);
+    if (!entry) return { ok: false, message: 'That page is no longer open.' };
+    if (entry.popup) return { ok: true };
+    if (shown === tabId) shown = null;
+    const own = new BrowserWindow({
+      width: POPUP.width, height: POPUP.height, useContentSize: true, center: true, show: false,
+      resizable: false, minimizable: false, maximizable: false, fullscreenable: false, alwaysOnTop: true,
+      frame: false, title, icon, backgroundColor: '#282a2c',
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+    });
+    entry.popup = own;
+    for (const w of [getWindow(), host]) {
+      if (w && !w.isDestroyed()) { try { w.contentView.removeChildView(entry.view); } catch (_) {} }
+    }
+    own.contentView.addChildView(entry.view);
+    entry.view.setBounds({ x: POPUP.edge, y: POPUP.head, width: POPUP.width - 2 * POPUP.edge, height: POPUP.height - POPUP.head - POPUP.edge });
+    // The page moves back out of the window before it goes, or it would go too.
+    const putAway = () => {
+      if (entry.popup !== own) return;
+      entry.popup = null;
+      if (!entry.view.webContents.isDestroyed()) { park(tabId); report(tabId); }
+      if (onClosed) onClosed();
+    };
+    own.on('close', putAway);
+    own.on('closed', putAway);
+    // Its close button (need.js). A page that closes itself would skip 'close'.
+    own.webContents.on('did-navigate-in-page', () => { if (!own.isDestroyed()) own.close(); });
+    own.loadFile(path.join(__dirname, 'renderer', 'need.html'), { query: { title, host: new URL(SITE_URLS[entry.site]).hostname } })
+      .catch(() => { /* the page itself is what matters */ });
+    own.show();
+    own.focus();
+    entry.view.webContents.focus();
+    report(tabId);
+    return { ok: true };
+  }
+  // Puts the page back out of sight: it has what it needed.
+  function closePopup(tabId) {
+    const entry = views.get(tabId);
+    if (!entry || !entry.popup) return;
+    const own = entry.popup;
+    entry.popup = null;
+    park(tabId);
+    if (!own.isDestroyed()) own.destroy();
+    report(tabId);
   }
 
   function navigate(tabId, action) {
@@ -280,7 +347,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const entry = views.get(tabId);
     if (!entry) return { ok: false, message: 'That page is no longer open.' };
     if (shown === tabId) shown = null;
-    for (const w of [getWindow(), host]) {
+    for (const w of [getWindow(), host, entry.popup]) {
       if (w && !w.isDestroyed()) { try { w.contentView.removeChildView(entry.view); } catch (_) {} }
     }
     entry.view.webContents.close();
@@ -290,23 +357,25 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   function list() {
     return [...views.keys()].map((tabId) => {
       const wc = views.get(tabId).view.webContents;
-      const site = views.get(tabId).site;
+      const { site, own, popup: small } = views.get(tabId);
       const url = wc.isDestroyed() ? '' : wc.getURL();
       const title = wc.isDestroyed() ? '' : wc.getTitle();
-      return { tabId, site, url, title, needs: pageNeeds(site, url, title) };
+      return { tabId, site, url, title, needs: pageNeeds(site, url, title), own, popup: Boolean(small) };
     });
   }
 
   // When the main window goes, the chats in the app go with it; they come
-  // back at the next start.
+  // back at the next start. Those of the `webllm` command go on.
   function closeAll() {
     quitting = true;
-    for (const tabId of [...views.keys()]) close(tabId);
+    for (const [tabId, entry] of [...views]) if (!entry.own) close(tabId);
+    // Closed pages take a moment to go; only the command's are still wanted.
+    if ([...views.values()].some((entry) => entry.own)) return;
     if (host && !host.isDestroyed()) host.destroy();
     host = null;
   }
 
-  return { start, open, restore, show, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
+  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
 }
 
 module.exports = { createAppBrowser, sameSite, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

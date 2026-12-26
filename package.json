@@ -4,6 +4,9 @@
   "version": "0.3.0",
   "description": "Run the shell commands ChatGPT, Gemini and Claude write, on your computer, from the chats in your browser. A browser extension, a local bridge and a desktop app.",
   "main": "desktop/main.js",
+  "bin": {
+    "webllm": "cli/webllm.js"
+  },
   "author": "WebLLM contributors",
   "license": "GPL-3.0-or-later",
   "private": true,
@@ -64,6 +67,7 @@
       "bridge/server.js",
       "bridge/mcp.example.json",
       "browser/**/*",
+      "cli/**/*",
       "webllm-home/**/*",
       "src/**/*"
     ],
@@ -89,6 +93,7 @@
       "icon": "desktop/assets/icon.png"
     },
     "nsis": {
+      "include": "cli/installer.nsh",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

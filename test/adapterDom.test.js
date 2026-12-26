@@ -1026,7 +1026,7 @@ describe('Gemini command automation', () => {
         allowAny();
         pressed(anyToggle);
         const query = doc.createElement('user-query');
-        query.innerHTML = '<div class="query-text">### LLM2Shell result</div>\n<span>Validation failed</span>';
+        query.innerHTML = '<div class="query-text">### LLM2Shell result\n\n**Status:** failed</div>\n<span>Validation failed</span>';
         let clicks = 0;
         const retry = doc.createElement('button');
         retry.className = 'retry';
@@ -1046,6 +1046,23 @@ describe('Gemini command automation', () => {
         for (let i = 0; i < 4; i++) { clock += 6000; advanceAutoRun(); }
         expect(clicks).toBe(3);
         expect(notes().at(-1)).toBe('Gemini still did not take your message (Validation failed). Send it again in a moment.');
+        // A rate limit gets longer pauses, and more of them.
+        query.querySelector('span').textContent = 'Messages too frequent. Try again later.';
+        query.querySelector('.query-text').textContent = 'Another message';
+        clicks = 0;
+        advanceAutoRun();
+        clock += 6000;
+        advanceAutoRun();
+        expect(clicks).toBe(0);
+        clock += 5000;
+        advanceAutoRun();
+        expect(clicks).toBe(1);
+        clock += 15000;
+        advanceAutoRun();
+        expect(clicks).toBe(1);
+        clock += 6000;
+        advanceAutoRun();
+        expect(clicks).toBe(2);
       });
     });
 

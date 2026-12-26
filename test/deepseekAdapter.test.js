@@ -11,7 +11,7 @@ const sources = { prompt: read('prompt'), markdown: read('markdown'), adapter: r
 const PAGE = fs.readFileSync(path.join(__dirname, 'fixtures', 'deepseek-page.html'), 'utf8');
 const STOP_PATH = 'M2 4.88C2 3.68009 2 3.08013 2.';
 
-function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8', page = PAGE } = {}) {
+function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8', page = PAGE, store = null, drop = () => false } = {}) {
   const win = new JSDOM(page, { url }).window;
   const doc = win.document;
   const composer = doc.querySelector('._77cefa5');
@@ -44,13 +44,13 @@ function setup({ url = 'https://chat.deepseek.com/a/chat/s/34e28c72-70f8', page 
       onMessage: { addListener: (fn) => listeners.push(fn) },
       sendMessage: (msg, cb) => {
         calls.push(msg);
-        if (typeof cb !== 'function') return;
+        if (typeof cb !== 'function' || drop(msg)) return;
         if (msg.type === 'awt:status') cb({ connected: true, allowAnyCommand: true, desktops: 1 });
         else cb({ ok: true, reqId: 'r' + calls.length });
       },
       lastError: undefined
     },
-    storage: { local: { get: (d, cb) => cb(d), set() {} } }
+    storage: { local: store ? { get: (d, cb) => cb(JSON.parse(JSON.stringify(store))), set: (v) => { Object.assign(store, JSON.parse(JSON.stringify(v))); } } : { get: (d, cb) => cb(d), set() {} } }
   };
   new Function('window', sources.prompt)(win);
   new Function('window', sources.autoCommands)(win);
@@ -231,9 +231,280 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
     expect(page.composer.querySelectorAll('.ds-animated-size-item').length).toBe(0); // no .md file
     // An app started with llm2shell start stopped: the AI gets its output.
     page.deliver({ type: 'awt:background.done', payload: { app: { id: 2, command: 'npm run dev' }, exitCode: 1, stdout: 'listening on 5173\n', stderr: '', seconds: 70, stoppedByUser: true } });
-    await page.until(() => page.sent.length === 2);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000);
+    await page.until(() => { page.tick(); return page.sent.length === 2; });
+    later.mockRestore();
     expect(page.sent[1]).toContain('Background app 2 was stopped by the user after 1 min 10 s.');
     expect(page.sent[1]).toContain('listening on 5173');
+  });
+
+  describe('results that cannot go out yet', () => {
+    let clock;
+    let now;
+    const pass = (ms) => { now += ms; };
+    beforeEach(() => { now = Date.now(); clock = vi.spyOn(Date, 'now').mockImplementation(() => now); });
+    afterEach(() => clock.mockRestore());
+
+    async function agentic(options) {
+      const page = setup(options);
+      await page.request('prefs', { resultsAsText: true });
+      await page.request('agentic', { on: true });
+      const step = (command) => {
+        page.addTurn('Next', block('powershell', command));
+        for (let i = 0; i < 4; i++) page.tick();
+        const run = page.calls.findLast((c) => c.type === 'awt:run.any');
+        expect(run.command).toBe(command);
+        return 'r' + (page.calls.indexOf(run) + 1);
+      };
+      const result = (reqId, stdout) => page.deliver({ type: 'awt:result', payload: { reqId, command: 'x', exitCode: 0, stdout, stderr: '' } });
+      const settle = () => { for (let i = 0; i < 6; i++) { pass(2000); page.tick(); } };
+      // DeepSeek keeps Send off while it takes the message before.
+      let locked = false;
+      page.input.addEventListener('input', () => { if (locked) page.send.classList.add('ds-button--disabled'); });
+      const lock = (on) => { locked = on; page.send.classList.toggle('ds-button--disabled', on || !page.input.value.trim()); };
+      return { page, step, result, settle, lock };
+    }
+
+    it('keeps a result typed while Send was off, sends it once, and then the ones after it', async () => {
+      const { page, step, result, settle, lock } = await agentic();
+      const first = step('Get-Date');
+      lock(true);
+      result(first, 'one\n');
+      expect(page.sent).toEqual([]);
+      expect(page.input.value).toContain('one');
+      expect(page.state().working).toBe(true);
+      // An app that stopped in the meantime waits behind it.
+      page.deliver({ type: 'awt:background.done', payload: { app: { id: 3, command: 'node server.js' }, exitCode: 1, stdout: 'port in use\n', stderr: '', seconds: 0 } });
+      settle();
+      expect(page.sent).toEqual([]);
+      lock(false);
+      settle();
+      expect(page.sent).toHaveLength(2);
+      expect(page.sent[0]).toContain('one');
+      expect(page.sent[1]).toContain('port in use');
+      settle();
+      expect(page.sent).toHaveLength(2);
+      page.tick();
+      expect(page.state().working).toBe(false);
+    });
+
+    it('waits for your own draft, never touching it, and tells the app', async () => {
+      const { page, step, result, settle } = await agentic();
+      const id = step('Get-Date');
+      page.input.value = 'my own words';
+      result(id, 'two\n');
+      settle();
+      settle();
+      expect(page.input.value).toBe('my own words');
+      expect(page.sent).toEqual([]);
+      expect(page.calls.filter((c) => c.type === 'awt:notice')).toEqual([expect.objectContaining({ level: 'warn', text: expect.stringContaining('has a draft') })]);
+      page.input.value = '';
+      settle();
+      expect(page.sent).toHaveLength(1);
+      expect(page.sent[0]).toContain('two');
+    });
+
+    it('does not send again a result you sent yourself, and Stop drops what waits', async () => {
+      const { page, step, result, settle, lock } = await agentic();
+      const id = step('Get-Date');
+      lock(true);
+      result(id, 'three\n');
+      page.input.value = '';
+      page.addTurn('three', 'Thanks.');
+      lock(false);
+      settle();
+      expect(page.sent).toEqual([]);
+      const next = step('Get-Location');
+      page.input.value = 'draft';
+      result(next, 'four\n');
+      await expect(page.request('stop')).resolves.toMatchObject({ ok: true });
+      page.input.value = '';
+      settle();
+      expect(page.sent).toEqual([]);
+    });
+
+    it('sends a stopped app’s output along with the result of the command in the newest reply', async () => {
+      const { page, step, result, settle } = await agentic();
+      const id = step('Get-Date');
+      page.deliver({ type: 'awt:background.done', payload: { app: { id: 1, command: 'node server.js' }, exitCode: 1, stdout: 'crashed\n', stderr: '', seconds: 1 } });
+      settle();
+      expect(page.sent).toEqual([]);
+      result(id, 'five\n');
+      expect(page.sent).toHaveLength(1);
+      expect(page.sent[0]).toMatch(/five[\s\S]*Background app 1 exited[\s\S]*crashed/);
+    });
+
+    // The page loads again, and Agentic comes back by itself.
+    async function restart(store) {
+      const page = setup({ store });
+      await page.request('prefs', { resultsAsText: true });
+      for (let i = 0; i < 3; i++) { pass(3000); await new Promise((r) => setTimeout(r, 720)); }
+      for (let i = 0; i < 4; i++) { pass(2000); page.tick(); }
+      expect(page.state().agentic).toBe(true);
+      return page;
+    }
+
+    it('sends a result that was still waiting when the page restarted, once', async () => {
+      const store = {};
+      const { page, step, result, settle } = await agentic({ store });
+      const id = step('Get-Date');
+      page.input.value = 'my draft';
+      result(id, 'before the restart\n');
+      settle();
+      expect(page.sent).toEqual([]);
+      const again = await restart(store);
+      expect(again.sent).toHaveLength(1);
+      expect(again.sent[0]).toContain('before the restart');
+      expect(store.openSteps).toEqual({});
+    }, 15000);
+
+    it('says a step was cut off when the page restarted while it ran, unless it is long ago', async () => {
+      const store = {};
+      const { step } = await agentic({ store });
+      step('npm test');
+      const old = JSON.parse(JSON.stringify(store));
+      const again = await restart(store);
+      expect(again.sent).toHaveLength(1);
+      expect(again.sent[0]).toMatch(/npm test[\s\S]*WebLLM restarted while this step was running/);
+      pass(11 * 60 * 1000);
+      const late = await restart(old);
+      expect(late.sent).toEqual([]);
+    }, 20000);
+
+    it('asks again when the extension never answers, and never sends a handed-over command twice', async () => {
+      let lose = '';
+      const page = setup({ drop: (msg) => { if (msg.type !== lose || (lose === 'awt:status' && !msg.waitForBridge)) return false; lose = ''; return true; } });
+      await page.request('prefs', { resultsAsText: true });
+      await page.request('agentic', { on: true });
+      const runs = () => page.calls.filter((c) => c.type === 'awt:run.any').map((c) => c.command);
+      const wait = () => { for (let i = 0; i < 16; i++) { pass(2000); page.tick(); } };
+      lose = 'awt:status';
+      page.addTurn('Next', block('powershell', 'Get-Date'));
+      for (let i = 0; i < 4; i++) page.tick();
+      expect(runs()).toEqual([]);
+      wait();
+      expect(runs()).toEqual(['Get-Date']);
+      const run = page.calls.findLast((c) => c.type === 'awt:run.any');
+      page.deliver({ type: 'awt:result', payload: { reqId: 'r' + (page.calls.indexOf(run) + 1), command: 'Get-Date', exitCode: 0, stdout: 'ok\n', stderr: '' } });
+      expect(page.sent).toHaveLength(1);
+      lose = 'awt:run.any';
+      page.addTurn('Next', block('powershell', 'New-Item a.txt'));
+      wait();
+      expect(runs()).toEqual(['Get-Date', 'New-Item a.txt']);
+      expect(page.sent).toHaveLength(2);
+      expect(page.sent[1]).toContain('WebLLM lost track of this step');
+    });
+
+    it('never runs an old command that the page draws after Agentic came back, but runs the answer to a new message', async () => {
+      const page = setup();
+      page.doc.querySelectorAll('[data-virtual-list-item-key]').forEach((n) => n.remove());
+      await page.request('agentic', { on: true });
+      const ticks = () => { for (let i = 0; i < 6; i++) { pass(1000); page.tick(); } };
+      ticks();
+      page.addTurn('Old', block('powershell', 'Remove-Item old.txt'));
+      ticks();
+      expect(page.calls.filter((c) => c.type === 'awt:run.any')).toEqual([]);
+      page.addTurn('New', block('powershell', 'Get-Date'));
+      ticks();
+      expect(page.calls.filter((c) => c.type === 'awt:run.any').map((c) => c.command)).toEqual(['Get-Date']);
+
+      const other = setup();
+      other.doc.querySelectorAll('[data-virtual-list-item-key]').forEach((n) => n.remove());
+      await other.request('agentic', { on: true });
+      pass(1000);
+      await expect(other.request('send', { text: 'Go on' })).resolves.toMatchObject({ ok: true });
+      other.addTurn('Old', block('powershell', 'Remove-Item old.txt'));
+      other.addTurn('Go on', block('powershell', 'Get-Location'));
+      for (let i = 0; i < 6; i++) { pass(1000); other.tick(); }
+      expect(other.calls.filter((c) => c.type === 'awt:run.any').map((c) => c.command)).toEqual(['Get-Location']);
+    });
+
+    it('asks you to answer a human check, and sends nothing until it is gone', async () => {
+      const { page, step, result, settle } = await agentic();
+      const id = step('Get-Date');
+      page.input.value = 'draft';
+      result(id, 'six\n');
+      const frame = page.doc.createElement('iframe');
+      frame.setAttribute('src', 'https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html');
+      Object.defineProperty(frame, 'offsetWidth', { value: 400 });
+      Object.defineProperty(frame, 'offsetHeight', { value: 600 });
+      page.doc.body.appendChild(frame);
+      page.input.value = '';
+      settle();
+      expect(page.sent).toEqual([]);
+      expect(page.state().problem).toBe('DeepSeek asks you to confirm that you are human. Do that on its page, and the chat goes on.');
+      frame.style.visibility = 'hidden';
+      settle();
+      expect(page.sent).toHaveLength(1);
+      page.tick();
+      expect(page.state().problem).toBe('');
+    });
+
+    it('tells the app when DeepSeek refuses a message for good', async () => {
+      const page = setup();
+      await page.request('send', { text: 'Carry on, the last step failed' });
+      const reply = page.addTurn('Carry on, the last step failed', '');
+      const mine = reply.previousElementSibling;
+      reply.remove();
+      const line = page.doc.createElement('div');
+      line.innerHTML = '<span>Due to insufficient computing resources, long conversations inactive for over 7 days can no longer continue. Start a new chat.</span>';
+      mine.appendChild(line);
+      for (let i = 0; i < 4; i++) { pass(1000); page.tick(); }
+      const notes = page.calls.filter((c) => c.type === 'awt:notice').map((c) => c.text);
+      expect(notes).toEqual([expect.stringMatching(/^DeepSeek did not take your message: Due to insufficient/)]);
+    });
+
+    // DeepSeek's own copy of the chat, next to what its page has drawn so far.
+    async function half({ drawsLater }) {
+      const page = setup();
+      page.win.localStorage.setItem('userToken', JSON.stringify({ value: 'test-session' }));
+      const command = 'Set-Content a.txt "one"\nRemove-Item old.txt -Confirm';
+      const message = (id, role, content) => ({ message_id: id, parent_id: id - 1 || null, role, status: 'FINISHED', fragments: [{ type: role === 'USER' ? 'REQUEST' : 'RESPONSE', content }] });
+      const messages = [message(5, 'USER', 'Hi'), message(6, 'ASSISTANT', 'Step:\n```powershell\n' + command + '\n```')];
+      messages[0].parent_id = null;
+      page.win.fetch = () => Promise.resolve({ json: () => Promise.resolve({ code: 0, data: { biz_data: { chat_session: { title: 'T', current_message_id: 6 }, chat_messages: messages } } }) });
+      const go = async (n) => { for (let i = 0; i < n; i++) { pass(1000); page.tick(); await new Promise((r) => setTimeout(r, 0)); } };
+      await go(3);
+      await page.request('agentic', { on: true });
+      const reply = page.addTurn('Hi', block('powershell', command.slice(0, 40)));
+      const runs = () => page.calls.filter((c) => c.type === 'awt:run.any').map((c) => c.command);
+      await go(6);
+      expect(runs()).toEqual([]);
+      if (drawsLater) reply.querySelector('pre').textContent = command;
+      await go(drawsLater ? 3 : 12);
+      expect(runs()).toEqual([command]);
+    }
+    it('waits for the page to draw a command to its end before running it', () => half({ drawsLater: true }));
+    it('reads the command from DeepSeek’s own data when the page never finishes drawing it', () => half({ drawsLater: false }));
+
+    it('does not repeat a long command back in full', async () => {
+      const { page, step } = await agentic();
+      const reqId = step('Get-Date');
+      const command = 'START ' + 'x'.repeat(20000) + ' END';
+      page.deliver({ type: 'awt:result', payload: { reqId, command, exitCode: 0, stdout: 'ok\n', stderr: '' } });
+      expect(page.sent[0].length).toBeLessThan(1500);
+      expect(page.sent[0]).toMatch(/START x+\n\.\.\. \(19010 characters of your command left out here; all of it ran\)\nx+ END/);
+    });
+
+    it('tells DeepSeek about a step the bridge could not run', async () => {
+      const { page, step } = await agentic();
+      const reqId = step('Get-Date');
+      page.deliver({ type: 'awt:error', payload: { reqId, message: 'the session is gone' } });
+      expect(page.sent).toHaveLength(1);
+      expect(page.sent[0]).toContain('WebLLM could not run this step: the session is gone');
+    });
+
+    it('waits for an answer that is just ending before a new chat’s first message', async () => {
+      const page = setup();
+      page.win.setTimeout = (fn) => setTimeout(fn, 1);
+      page.answering(true);
+      const reply = page.request('send', { text: 'Build it', wait: true });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(page.sent).toEqual([]);
+      page.answering(false);
+      await expect(reply).resolves.toMatchObject({ ok: true });
+      expect(page.sent).toEqual(['Build it']);
+    });
   });
 
   it('reads a background chat from DeepSeek’s own data: mirror, title and Agentic', async () => {

@@ -42,6 +42,11 @@
   var state = {
     config: {},
     lastSentAt: 0, // when a message last went to the site
+    // Results that have not reached the AI yet (see flushHeld), and one of
+    // ours that is typed in the message box but not sent.
+    held: [],
+    draft: null,
+    heldSince: 0,
     replyDoneAt: 0, // when the AI last finished a reply, for the gap before an automatic message
     wasBusy: false,
     connected: false,
@@ -133,7 +138,7 @@
     runDueWaits();
     try {
       if (state.autoRun) checkForAutomaticCommand();
-      if (state.config.mirror) { updateMirror(); reportTabState(); scanMedia(); flushQueueIfIdle(); }
+      if (state.config.mirror) { updateMirror(); reportTabState(); scanMedia(); flushHeld(); flushQueueIfIdle(); }
     } catch (e) { /* a page update mid-read; the next tick retries */ }
     updateTicks();
   }
@@ -895,7 +900,8 @@
   }
 
   function setAutoSend(enabled) {
-    state.autoSend = enabled ? { url: window.location.href, pending: null } : null;
+    state.autoSend = enabled ? { url: window.location.href, pending: null, wanted: {} } : null;
+    if (!enabled) dropHeld();
     var button = state.panel.querySelector('[data-awt="autosend"]');
     button.setAttribute('aria-pressed', String(enabled));
     reportTabState();
@@ -998,7 +1004,7 @@
     if (rec.sandbox) lines.push(sandboxNote(rec), '');
     if (rec.background) lines.push('Background app ' + rec.background.id + ' ' + rec.background.how + ' after ' + duration(rec.background.seconds) + '.', '');
     lines.push('**Status:** ' + status + (rec.exitCode != null && !rec.invalid ? ' · **Exit code:** ' + rec.exitCode : ''));
-    if (rec.command) lines.push('', '**Command**', mdFence(redact(rec.command)));
+    if (rec.command) lines.push('', '**Command**', mdFence(shortCommand(redact(rec.command))));
 
     var stdout = truncate(redact(rec.stdout || ''), limits.stdout);
     var stderr = truncate(redact(rec.stderr || ''), limits.stderr);
@@ -1020,6 +1026,13 @@
     return lines.join('\n');
   }
 
+  // The AI wrote the command, so a long one (a whole file) only needs enough
+  // to recognize it. Repeating it in full would fill the AI's context.
+  function shortCommand(command) {
+    if (command.length <= 1500) return command;
+    return command.slice(0, 700) + '\n... (' + (command.length - 1000) + ' characters of your command left out here; all of it ran)\n' + command.slice(-300);
+  }
+
   function comparableInput(text) {
     return text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
   }
@@ -1028,8 +1041,15 @@
     resetModesForNavigation();
     var autoSend = state.autoSend;
     var pending = autoSend && autoSend.pending;
-    if (!pending || !pending.reqId || pending.reqId !== rec.reqId) return;
+    if (!pending || !pending.reqId || pending.reqId !== rec.reqId) {
+      // It finished while another message was on its way: it goes next.
+      if (autoSend && rec.reqId && autoSend.wanted[rec.reqId]) { delete autoSend.wanted[rec.reqId]; state.held.push(rec); }
+      return;
+    }
     pending.reqId = null;
+    // Results still waiting go along, in one message.
+    var recs = [rec].concat(state.held);
+    state.held = [];
 
     var config = state.config.autoSend;
     var input = findInput();
@@ -1038,37 +1058,61 @@
     // Your queued message rides along with this result.
     var queued = takeQueue();
 
+    // The text we typed in the message box, and the files with it.
+    var typed = null;
     function finish(message) {
       autoSend.pending = null;
-      if (queued && !/^Sent /.test(message)) restoreQueue(queued);
-      reportTabState(true);
       appendOut('[LLM2Shell] ' + message + '\n', 'stdout');
-      // Tell the desktop app when a result did not go back to Gemini.
-      if (!/^Sent /.test(message)) quietRuntime({ type: 'awt:notice', level: 'warn', text: message });
+      if (/^Sent /.test(message)) {
+        if (!state.held.length) state.heldSince = 0;
+      } else {
+        // Not delivered: keep it, and send it once the AI can take it. When
+        // our own text is still in the box, that is what gets sent.
+        var box = findInput();
+        if (typed && box && comparableInput(readInput(box)) === typed.expected &&
+            composer.querySelectorAll(config.attachment).length === typed.attachments) {
+          state.draft = { text: typed.expected, attachments: typed.attachments, recs: recs, done: typed.done, turn: lastTurnKey(), tries: 0, at: Date.now() + HOLD_MS };
+        } else {
+          if (queued) restoreQueue(queued);
+          state.held = recs.concat(state.held);
+        }
+        if (!state.heldSince) { state.heldSince = Date.now(); state.heldTold = false; }
+        state.heldWhy = message;
+        // After several real tries the app hears about it at once.
+        if (/did not take|could not take/.test(message) && !state.heldTold) {
+          state.heldTold = true;
+          quietRuntime({ type: 'awt:notice', level: 'warn', text: message });
+        }
+      }
+      saveHeld();
+      reportTabState(true);
     }
 
     if (!composer || composer.querySelector(config.busy)) {
-      finish('Auto-send skipped because the ' + ai() + ' composer is unavailable. The result is in this panel.');
+      finish('Auto-send is waiting: the ' + ai() + ' message box is not ready.');
       return;
     }
     if (readInput(input).trim() || composer.querySelector(config.attachment)) {
-      finish('Auto-send skipped because ' + ai() + ' has a draft. The result is in this panel.');
+      finish('Auto-send is waiting: ' + ai() + ' has a draft in its message box.');
       return;
     }
 
-    var extras = rec.attachments || [];
+    var extras = recs.reduce(function (all, r) { return all.concat(r.attachments || []); }, []);
+    // Every result in full, for a message that is all text.
+    function asText() { return recs.map(function (r) { return autoOutputFor(r); }).join('\n\n'); }
+    function asFiles() { return recs.reduce(function (all, r) { return all.concat(resultFiles(r)); }, []); }
 
     // Preferred: attach the report as a .md file with a one-line note, the
     // way a person would drop a file into Gemini, followed by any files an
     // LLM2Shell tool returned (screenshots, attached files, MCP images). If
     // Gemini does not take the report, fall back to pasting it as text.
     if (config.attachResults && !state.resultsAsText && window.DataTransfer && window.File) {
-      var files = resultFiles(rec).concat(queuedFileObjects(queued));
+      var files = asFiles().concat(queuedFileObjects(queued));
       var resultName = files[0].name;
       attachFiles(files, composer, input, config, function (attached, failed, aborted) {
         if (state.autoSend !== autoSend || autoSend.pending !== pending) return;
         if (aborted) {
-          finish('Auto-send stopped because the ' + ai() + ' composer changed while attaching. The result is in this panel.');
+          finish('Auto-send stopped because the ' + ai() + ' message box changed while attaching a file.');
           return;
         }
         if (attached.length) {
@@ -1086,11 +1130,11 @@
           return;
         }
         if (late || readInput(input).trim()) {
-          finish('Auto-send stopped because the ' + ai() + ' composer changed while attaching. The result is in this panel.');
+          finish('Auto-send stopped because the ' + ai() + ' message box changed while attaching a file.');
           return;
         }
         appendOut('[LLM2Shell] ' + ai() + ' did not accept the result file, so it is sent as text.\n', 'stderr');
-        typeAndSubmit(autoOutputFor(rec) + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', 12);
+        typeAndSubmit(asText() + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', TEXT_ATTEMPTS);
       });
       return;
     }
@@ -1098,17 +1142,17 @@
     // file uploads): the report is typed in. Pictures a tool returned, such
     // as a screenshot, still go as files where the site takes them.
     var pictures = state.resultsAsText && config.attachResults && window.DataTransfer && window.File
-      ? resultFiles(rec).slice(1).concat(queuedFileObjects(queued)) : [];
+      ? recs.reduce(function (all, r) { return all.concat(resultFiles(r).slice(1)); }, []).concat(queuedFileObjects(queued)) : [];
     if (pictures.length) {
       attachFiles(pictures, composer, input, config, function (attached, failed, aborted) {
         if (state.autoSend !== autoSend || autoSend.pending !== pending) return;
-        if (aborted) { finish('Auto-send stopped because the ' + ai() + ' composer changed while attaching. The result is in this panel.'); return; }
-        typeAndSubmit(autoOutputFor(rec) + notAttachedNote(failed.map(function (name) { return { name: name }; })), attached.length,
-          'Sent command output to ' + ai() + '.', attached.length ? 480 : 12);
+        if (aborted) { finish('Auto-send stopped because the ' + ai() + ' message box changed while attaching a file.'); return; }
+        typeAndSubmit(asText() + notAttachedNote(failed.map(function (name) { return { name: name }; })), attached.length,
+          'Sent command output to ' + ai() + '.', attached.length ? 480 : TEXT_ATTEMPTS);
       });
       return;
     }
-    typeAndSubmit(autoOutputFor(rec) + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', 12);
+    typeAndSubmit(asText() + notAttachedNote(extras), 0, 'Sent command output to ' + ai() + '.', TEXT_ATTEMPTS);
 
     // Put text in the composer and click Send once Gemini enables it. With a
     // file attached, Send stays disabled while the upload finishes.
@@ -1117,6 +1161,7 @@
       if (queued && queued.text.trim()) text = queued.text.trim() + '\n\n' + text;
       text = withHiddenNote(text);
       var expected = comparableInput(text);
+      typed = { expected: expected, attachments: attachments, done: done };
       input.focus();
       applyInputValue(input, text);
       var attempts = 0;
@@ -1133,13 +1178,13 @@
         if (!input.isConnected || comparableInput(readInput(input)) !== expected ||
             composer.querySelectorAll(config.attachment).length !== attachments ||
             composer.querySelector(config.busy)) {
-          finish('Auto-send skipped because the ' + ai() + ' composer changed. The result is in this panel.');
+          finish('Auto-send is waiting: ' + ai() + ' was not ready for the message.');
           return;
         }
         var broken = attachments && failedUpload(composer, config);
         if (broken) {
           if (retryUpload(broken, retries)) { later(submitWhenReady, 3000); return; }
-          finish(ai() + ' could not take the file (' + broken.reason + ') after ' + retries.tries + ' tries. The result is in this panel; retry the file in the ' + ai() + ' tab.');
+          finish(ai() + ' could not take the file (' + broken.reason + ') after ' + retries.tries + ' tries. Retry the file in the ' + ai() + ' tab.');
           return;
         }
         var button = composer.querySelector(config.sendButton);
@@ -1151,16 +1196,131 @@
           var gap = state.replyDoneAt + AUTO_GAP_MS - Date.now();
           if (gap > 0 && gapWaits < 3) { gapWaits++; later(submitWhenReady, gap); return; }
           pressSend(composer, input, config, function (ok) {
-            finish(ok ? done : ai() + ' did not take the message after several tries. The draft is in the ' + ai() + ' tab; press Send there.');
+            finish(ok ? done : ai() + ' did not take the message after several tries. WebLLM will try again.');
           });
         } else if (++attempts < maxAttempts) {
-          later(submitWhenReady, attachments ? 250 : 50);
+          later(submitWhenReady, attachments || attempts > 12 ? 250 : 50);
         } else {
-          finish(ai() + '’s Send button is unavailable. Review and send the draft manually.');
+          finish(ai() + '’s Send button is unavailable. WebLLM will send the result when it is back.');
         }
       }
       submitWhenReady();
     }
+  }
+
+  // ------------------------------------------------- results not yet sent
+  // A result that could not go to the AI (its page was busy, Send was off,
+  // the message box held a draft) waits here and goes as soon as the page can
+  // take it, so a long task never stops for good. A draft of yours is left
+  // alone: the result waits until you send or clear it.
+  var HOLD_MS = 1500;
+  var TELL_MS = 20000; // tell the app when a result waited this long
+  var TEXT_ATTEMPTS = 240; // about a minute for Send to come on
+  function dropHeld() { state.held = []; state.draft = null; state.heldSince = 0; saveStep(null); }
+  function tellHeld() {
+    if (state.heldTold || !state.heldSince || Date.now() - state.heldSince < TELL_MS) return;
+    state.heldTold = true;
+    quietRuntime({ type: 'awt:notice', level: 'warn', text: 'A result has not reached ' + ai() + ' yet. ' + (state.heldWhy || '') + ' WebLLM sends it as soon as it can.' });
+  }
+  function flushHeld() {
+    var autoSend = state.autoSend;
+    var config = state.config.autoSend;
+    if (!autoSend || (!state.held.length && !state.draft) || autoSend.pending || (state.autoRun && state.autoRun.pending)) return;
+    tellHeld();
+    // Just sent, or answering: the page is still taking the last message.
+    if (geminiBusy() || humanCheck() || Date.now() - state.lastSentAt < HOLD_MS) return;
+    var input = findInput();
+    var composer = input && input.closest(config.composer);
+    if (!composer) return;
+    var text = comparableInput(readInput(input));
+    var files = composer.querySelectorAll(config.attachment).length;
+    var draft = state.draft;
+    if (draft) {
+      if (Date.now() < draft.at) return;
+      if (text === draft.text && files === draft.attachments) {
+        var button = composer.querySelector(config.sendButton);
+        if (!button || button.offsetParent === null || button.matches(':disabled, [aria-disabled="true"]') || (files && uploadingNow(composer, config))) return;
+        var pending = autoSend.pending = { reqId: null };
+        pressSend(composer, input, config, function (ok) {
+          if (autoSend.pending === pending) autoSend.pending = null;
+          if (state.draft !== draft) return;
+          if (ok) {
+            state.draft = null;
+            if (!state.held.length) state.heldSince = 0;
+            appendOut('[LLM2Shell] ' + draft.done + '\n', 'stdout');
+            saveHeld();
+          } else {
+            draft.at = Date.now() + Math.min(30000, 5000 * ++draft.tries);
+          }
+          reportTabState(true);
+        });
+        return;
+      }
+      if (text || files) return; // edited, or a draft of yours
+      // The box is empty. A new message in the chat means it was sent.
+      state.draft = null;
+      if (lastTurnKey() === draft.turn) state.held = draft.recs.concat(state.held);
+      else if (!state.held.length) state.heldSince = 0;
+      saveHeld();
+      return;
+    }
+    if (text || files) return;
+    // A command in the newest reply runs first; this goes along with its result.
+    if (!automationIdle()) return;
+    var next = state.held.shift();
+    autoSend.pending = { reqId: next.reqId };
+    sendResultAutomatically(next);
+  }
+  // The Agentic step a chat is on, saved until its result has reached the AI.
+  // If the page or the app restarts in between, the result (or, for a command
+  // that was still running, a note that it was cut off) goes out when Agentic
+  // comes back. After OPEN_STEP_MS it is too old to carry on by itself.
+  var OPEN_STEP_KEY = 'openSteps';
+  var OPEN_STEP_MS = 10 * 60 * 1000;
+  function openSteps(done) {
+    try { chrome.storage.local.get([OPEN_STEP_KEY], function (r) { done((r && r[OPEN_STEP_KEY]) || {}); }); } catch (e) { done({}); }
+  }
+  function saveStep(step) {
+    var key = chatKey();
+    if (!key || (!step && !state.stepSaved)) return;
+    state.stepSaved = Boolean(step);
+    openSteps(function (all) {
+      Object.keys(all).forEach(function (k) { if (Date.now() - all[k].at > OPEN_STEP_MS) delete all[k]; });
+      if (step) all[key] = Object.assign({ at: Date.now() }, step);
+      else delete all[key];
+      var next = {};
+      next[OPEN_STEP_KEY] = all;
+      try { chrome.storage.local.set(next); } catch (e) { /* not an extension */ }
+    });
+  }
+  // What has not reached the AI yet, without the bytes of its files.
+  function saveHeld() {
+    if (!(state.autoRun && state.autoRun.unrestricted)) return;
+    var recs = (state.draft ? state.draft.recs : []).concat(state.held);
+    saveStep(recs.length ? { recs: recs.map(function (r) { return Object.assign({}, r, { attachments: undefined }); }) } : null);
+  }
+  function resumeStep() {
+    var key = chatKey();
+    if (!key) return;
+    openSteps(function (all) {
+      var step = all[key];
+      if (!step || !state.autoSend || chatKey() !== key) return;
+      state.stepSaved = true;
+      if (Date.now() - step.at > OPEN_STEP_MS) { saveStep(null); return; }
+      state.held = (step.recs || [{ reqId: 'cut_' + step.at, command: step.command, exitCode: null, stdout: '',
+        stderr: 'WebLLM restarted while this step was running, so its result is not known. Check what it did, then carry on.' }]).concat(state.held);
+      state.heldSince = Date.now();
+      state.heldTold = false;
+      appendOut('[WebLLM] The last step’s result had not reached ' + ai() + ' before the restart. Sending it now.\n', 'stdout');
+    });
+  }
+  // Send this result, or keep it for the next free moment.
+  function deliver(rec) {
+    var autoSend = state.autoSend;
+    if (!autoSend) return;
+    if (autoSend.pending) { state.held.push(rec); return; }
+    autoSend.pending = { reqId: rec.reqId };
+    sendResultAutomatically(rec);
   }
 
   // ------------------------------------------------------- queued message
@@ -1487,6 +1647,10 @@
         folderScope: folderScope || null,
         unrestricted: !folderScope && unrestricted === true,
         seen: new WeakSet(document.querySelectorAll(state.config.autoRun.response)),
+        // An existing chat whose replies the page has not drawn yet: they are
+        // old, and must not run when they show up (see markOldReplies).
+        undrawn: Boolean(chatKey()) && !latestGeminiResponse() && !(historyMode() && stored.turns),
+        since: Date.now(),
         candidate: null,
         pending: null,
         limit: limit,
@@ -1576,11 +1740,86 @@
     });
   }
 
+  // The replies of an existing chat appeared after Agentic came on. Only one
+  // that follows a message sent since then is new.
+  function markOldReplies(autoRun) {
+    autoRun.undrawn = false;
+    var mirror = state.config.mirror;
+    var users = mirror ? document.querySelectorAll(mirror.user) : [];
+    var asked = state.lastSentAt > autoRun.since ? users[users.length - 1] : null;
+    var replies = Array.from(document.querySelectorAll(state.config.autoRun.response));
+    if (historyMode()) replies.push(latestGeminiResponse());
+    replies.forEach(function (reply) {
+      if (asked && asked.isConnected && (asked.compareDocumentPosition(reply) & 4)) return; // it follows the message
+      autoRun.seen.add(reply);
+      var key = responseKey(reply);
+      if (key) (autoRun.seenKeys || (autoRun.seenKeys = new Set())).add(key);
+    });
+  }
+
+  // The browser can drop the extension's answer to this page, and a step would
+  // wait for it forever. Asking whether the bridge is ready changes nothing, so
+  // that is simply done again. A command that was already handed over may have
+  // run: it is never sent twice, and the AI is told to check.
+  var ASK_MS = 10000;
+  var HANDOVER_MS = 20000;
+  function readAgain(autoRun, response) {
+    autoRun.pending = null;
+    autoRun.seen.delete(response);
+    var key = responseKey(response);
+    if (key && autoRun.seenKeys) autoRun.seenKeys.delete(key);
+  }
+  function checkLostStep() {
+    var autoRun = state.autoRun;
+    var step = autoRun && autoRun.pending;
+    if (!step || step.reqId) return;
+    if (step.askedAt && Date.now() - step.askedAt > ASK_MS) {
+      readAgain(autoRun, step.response);
+      appendOut('[LLM2Shell] The extension did not answer, so ' + automationLabel(autoRun) + ' tries this step again.\n', 'stdout');
+    } else if (step.sentAt && Date.now() - step.sentAt > HANDOVER_MS) {
+      autoRun.pending = null;
+      var autoSend = state.autoSend;
+      if (autoSend && autoSend.pending && autoSend.pending === step.send) autoSend.pending = null;
+      deliver({ reqId: 'lost_' + step.sentAt, command: step.command, exitCode: null, stdout: '',
+        stderr: 'WebLLM lost track of this step, so its result is not known. It may have run: check what it did, then carry on.' });
+    }
+  }
+
+  // DeepSeek's page can still be drawing a reply after the answer has ended,
+  // so a long command would be read cut off in the middle. Its own data has
+  // the whole reply: nothing runs until the page shows as much. If the page
+  // stays behind, the reply is read from that data instead.
+  var DRAW_MS = 10000;
+  function stillDrawing(autoRun, response, replyKey) {
+    if (!state.config.history || !stored.turns || stored.failed || historyMode() || response.dataset.awtKey) return false;
+    var wait = autoRun.drawing;
+    if (!wait || wait.key !== replyKey) wait = autoRun.drawing = { key: replyKey, at: Date.now() };
+    var late = Date.now() - wait.at > DRAW_MS;
+    var last = stored.turns[stored.turns.length - 1];
+    var known = last && !last.user && last.done && chatIdFromUrl() + ':' + last.key === replyKey;
+    if (!known) { // its data does not have this reply yet
+      if (Date.now() - stored.at > 1000) stored.at = 0;
+      return !late;
+    }
+    var squash = function (t) { return String(t).replace(/\s+/g, ''); };
+    var pres = Array.from(response.querySelectorAll('pre'));
+    var whole = squash(last.markdown);
+    var cut = (last.markdown.match(/```[^\n`]*\n[\s\S]*?```/g) || []).length > pres.length || pres.some(function (pre) {
+      var code = squash(blockText(pre));
+      var at = code ? whole.lastIndexOf(code) : -1;
+      var after = whole.slice(at + code.length);
+      return at !== -1 && after && !/^(```|~~~)/.test(after);
+    });
+    if (cut && late) { state.readStored = replyKey; return true; }
+    return cut;
+  }
+
   function checkForAutomaticCommand() {
     resetModesForNavigation();
     noteReplyEnd();
     checkLoop();
     checkFailedSend();
+    checkLostStep();
     var autoRun = state.autoRun;
     if (!autoRun || autoRun.pending) return;
 
@@ -1590,9 +1829,12 @@
       return;
     }
     var response = latestGeminiResponse();
+    if (response && autoRun.undrawn) markOldReplies(autoRun);
     if (!response || autoRun.seen.has(response) || loopHeld(response)) return;
     var replyKey = responseKey(response);
     if (replyKey && autoRun.seenKeys && autoRun.seenKeys.has(replyKey)) { autoRun.seen.add(response); return; }
+
+    if (autoRun.unrestricted && stillDrawing(autoRun, response, replyKey)) { autoRun.candidate = null; return; }
 
     // Agentic runs one shell block per reply. A reply with more runs none of
     // them, and the AI is told why, once the reply has settled.
@@ -1661,7 +1903,10 @@
   function latestGeminiResponse() {
     if (historyMode()) return storedReply();
     var responses = document.querySelectorAll(state.config.autoRun.response);
-    return responses[responses.length - 1];
+    var drawn = responses[responses.length - 1];
+    // The page never finished drawing this one: read the site's own copy.
+    if (state.readStored && drawn && responseKey(drawn) === state.readStored) return storedReply() || drawn;
+    return drawn;
   }
 
   function firstAutomationBlock(response, autoRun) {
@@ -1696,24 +1941,17 @@
 
   // An app the AI started with `llm2shell start` stopped. Its output goes
   // back as a result once nothing else is on its way and the AI is idle.
-  function deliverBackgroundDone(p, tries) {
+  function deliverBackgroundDone(p) {
     var app = p.app || {};
     var how = p.stoppedByUser ? 'was stopped by the user' : 'exited';
-    var text = '[LLM2Shell] Background app ' + app.id + ' (' + app.command + ') ' + how + ' after ' + duration(p.seconds) + ', exit code ' + p.exitCode + '.\n';
-    if (!tries) appendOut(text, 'stdout');
-    var autoSend = state.autoSend;
-    if (!autoSend) return;
-    if (autoSend.pending || geminiBusy() || (state.autoRun && state.autoRun.pending)) {
-      if (tries < 300) later(function () { deliverBackgroundDone(p, tries + 1); }, 2000);
-      return;
-    }
-    var rec = {
+    appendOut('[LLM2Shell] Background app ' + app.id + ' (' + app.command + ') ' + how + ' after ' + duration(p.seconds) + ', exit code ' + p.exitCode + '.\n', 'stdout');
+    if (!state.autoSend) return;
+    state.held.push({
       reqId: 'bg_' + app.id + '_' + Date.now(), command: app.command, exitCode: p.exitCode,
       stdout: p.stdout || '', stderr: p.stderr || '', timedOut: false,
       background: { id: app.id, how: how, seconds: p.seconds }
-    };
-    autoSend.pending = { reqId: rec.reqId };
-    sendResultAutomatically(rec);
+    });
+    flushHeld();
   }
   function duration(seconds) {
     var s = Math.max(0, Number(seconds) || 0);
@@ -1805,18 +2043,26 @@
   var SEND_TRIES = 3;
   function checkFailedSend() {
     var cfg = state.config;
-    if (!cfg.retrySend || !cfg.mirror || geminiBusy()) return;
+    if (!cfg.retrySend || !cfg.mirror || geminiBusy() || humanCheck()) return;
     var turns = document.querySelectorAll(cfg.mirror.turn);
     var last = turns[turns.length - 1];
     var retry = last && last.matches(cfg.mirror.user) ? last.querySelector(cfg.retrySend) : null;
-    if (!retry) return; // tries stay with the message, which may fail again
     var now = Date.now();
-    var key = (cfg.mirror.key && last.getAttribute(cfg.mirror.key)) || ((last.querySelector(cfg.mirror.userText) || last).textContent || '').slice(0, 200);
+    if (last && !last.matches(cfg.mirror.user)) state.failedSend = null; // it was answered
+    if (!retry) { // tries stay with the message, which may fail again
+      if (last && last.matches(cfg.mirror.user)) checkRefusedSend(last, now);
+      return;
+    }
+    // By its text: the page gives a message a new number each time it is sent.
+    var body = (last.querySelector(cfg.mirror.userText) || last).textContent || '';
+    var key = body.length + ':' + body.slice(0, 200);
     var f = state.failedSend;
     if (!f || f.key !== key) f = state.failedSend = { key: key, tries: 0, at: now };
-    if (now - f.at < (f.tries ? 5000 : 2000)) return; // let the page settle first
-    var why = ((last.innerText || last.textContent || '').match(/[^\n]*(failed|error)[^\n]*/i) || [''])[0].trim();
-    if (f.tries >= SEND_TRIES) {
+    var why = (siteWords(last).match(/[^\n]*(failed|error|frequent)[^\n]*/i) || [''])[0].trim().slice(0, 120);
+    // Sending again at once would only keep a rate limit going.
+    var limited = /frequent/i.test(why);
+    if (now - f.at < (limited ? 10000 * (f.tries + 1) : f.tries ? 5000 : 2000)) return; // let the page settle first
+    if (f.tries >= (limited ? 6 : SEND_TRIES)) {
       if (!f.told) {
         f.told = true;
         loopNotice(ai() + ' still did not take your message' + (why ? ' (' + why + ')' : '') + '. Send it again in a moment.');
@@ -1827,6 +2073,25 @@
     f.at = now;
     retry.click();
     loopNotice(ai() + ' did not take your message' + (why ? ' (' + why + ')' : '') + ', so WebLLM sent it again.');
+  }
+
+  // The site's own words on a message of yours, without the message itself
+  // (a result can say "failed").
+  function siteWords(turn) {
+    var about = turn.cloneNode(true);
+    about.querySelectorAll(state.config.mirror.userText).forEach(function (n) { n.remove(); });
+    return (about.textContent || '').trim();
+  }
+  // DeepSeek can refuse a message for good, such as in a long chat left alone
+  // for a week. It only says so on its page, so the app passes it on, once.
+  function checkRefusedSend(turn, now) {
+    if (!state.config.refusedSend) return;
+    var words = siteWords(turn);
+    if (!state.config.refusedSend.test(words)) { state.refusedSend = null; return; }
+    if (state.refusedSend === words) return;
+    state.refusedSend = words;
+    // Old news when the chat is only being opened.
+    if (now - state.lastSentAt < 60000) loopNotice(ai() + ' did not take your message: ' + words.slice(0, 240));
   }
 
   // Some models (DeepSeek) sometimes write their own built-in tool-call
@@ -1854,11 +2119,7 @@
     var text = 'Agentic mode did not run this reply: it used a built-in tool call instead of a shell block. ' + ai() + ' was told.';
     appendOut('[LLM2Shell] ' + text + '\n', 'stderr');
     quietRuntime({ type: 'awt:notice', level: 'info', text: text });
-    var autoSend = state.autoSend;
-    if (!autoSend || autoSend.pending) return;
-    var rec = { reqId: 'toolformat_' + Date.now(), toolFormat: name, exitCode: null, stdout: '', stderr: '' };
-    autoSend.pending = { reqId: rec.reqId };
-    sendResultAutomatically(rec);
+    deliver({ reqId: 'toolformat_' + Date.now(), toolFormat: name, exitCode: null, stdout: '', stderr: '' });
   }
   function toolFormatNote(rec) {
     var tool = /^llm2shell[_-]/i.test(rec.toolFormat) ? '`llm2shell ' + rec.toolFormat.replace(/^llm2shell[_-]/i, '').replace(/_/g, '-') + ' ...`' : 'the command';
@@ -1870,19 +2131,16 @@
     var text = 'Agentic mode did not run this reply: it has ' + count + ' shell blocks and only one is accepted. ' + ai() + ' was told.';
     appendOut('[LLM2Shell] ' + text + '\n', 'stderr');
     quietRuntime({ type: 'awt:notice', level: 'info', text: text });
-    var autoSend = state.autoSend;
-    if (!autoSend || autoSend.pending) return;
-    var rec = { reqId: 'multiple_' + Date.now(), multiple: count, exitCode: null, stdout: '', stderr: '' };
-    autoSend.pending = { reqId: rec.reqId };
-    sendResultAutomatically(rec);
+    deliver({ reqId: 'multiple_' + Date.now(), multiple: count, exitCode: null, stdout: '', stderr: '' });
   }
 
   function prepareAutomaticCommand(autoRun, response, pre, command, lang, fileRequest) {
-    var pending = { reqId: null };
+    var pending = { reqId: null, askedAt: Date.now(), response: response };
     autoRun.pending = pending;
     sendRuntime({ type: 'awt:status', waitForBridge: true }, function (reply) {
       resetModesForNavigation();
       if (state.autoRun !== autoRun || autoRun.pending !== pending) return;
+      pending.askedAt = 0;
       if (!reply || !reply.connected) {
         setConnected(false);
         setAutoRun(false);
@@ -1895,8 +2153,8 @@
       if (!composer || composer.querySelector(state.config.autoSend.busy) ||
           latestGeminiResponse() !== response || !currentBlock ||
           currentBlock.pre !== pre || currentBlock.lang !== lang || blockText(pre) !== command) {
-        autoRun.pending = null;
-        appendOut('[LLM2Shell] ' + automationLabel(autoRun) + ' skipped because the ' + ai() + ' reply changed while connecting.\n', 'stdout');
+        readAgain(autoRun, response); // it may have finished only now
+        appendOut('[LLM2Shell] The ' + ai() + ' reply changed while connecting, so ' + automationLabel(autoRun) + ' reads it again.\n', 'stdout');
         return;
       }
       autoRun.remaining--;
@@ -2207,12 +2465,13 @@
     resetModesForNavigation();
     var autoSend = fromCodeBlock ? state.autoSend : null;
     var pending = null;
-    if (autoSend && !autoSend.pending) {
+    var follows = Boolean(autoSend && autoSend.pending); // its result goes after the one on its way
+    if (autoSend && !follows) {
       pending = { reqId: null };
       autoSend.pending = pending;
-    } else if (autoSend) {
-      appendOut('[LLM2Shell] Auto-send is handling another command. This result will stay in the panel.\n', 'stdout');
     }
+    var step = autoRun && autoRun.pending;
+    if (step) { step.sentAt = Date.now(); step.command = command; step.send = pending; }
     sendRuntime(
       {
         type: autoRun ? (autoRun.unrestricted ? 'awt:run.any' : 'awt:run.auto') : 'awt:run',
@@ -2221,10 +2480,14 @@
         sessionId: state.sessionId
       },
       function (resp) {
-        if (autoRun && state.autoRun === autoRun && autoRun.pending) {
-          if (resp && resp.ok && resp.reqId) autoRun.pending.reqId = resp.reqId;
+        if (step && state.autoRun === autoRun && autoRun.pending === step) {
+          if (resp && resp.ok && resp.reqId) {
+            autoRun.pending.reqId = resp.reqId;
+            if (autoRun.unrestricted) saveStep({ command: command });
+          }
           else setAutoRun(false);
         }
+        if (follows && resp && (resp.ok || resp.queued) && resp.reqId) autoSend.wanted[resp.reqId] = true;
         if (pending && autoSend.pending === pending) {
           if (resp && (resp.ok || resp.queued) && resp.reqId) pending.reqId = resp.reqId;
           else autoSend.pending = null;
@@ -2365,6 +2628,7 @@
         finishAutomaticCommand(p.reqId);
         break;
       case 'awt:error':
+        var agentic = Boolean(p.reqId && state.autoRun && state.autoRun.unrestricted && state.autoRun.pending && state.autoRun.pending.reqId === p.reqId);
         finishAutomaticCommand(p.reqId);
         if (p.reqId && state.autoSend && state.autoSend.pending && state.autoSend.pending.reqId === p.reqId) {
           state.autoSend.pending = null;
@@ -2379,6 +2643,8 @@
           break;
         }
         appendOut('\n[error] ' + (p.message || 'unknown') + '\n', 'stderr');
+        // The AI waits for this step: tell it that it did not run.
+        if (agentic) deliver({ reqId: 'error_' + p.reqId, exitCode: null, stdout: '', stderr: 'WebLLM could not run this step: ' + (p.message || 'unknown error') });
         break;
       case 'awt:sessions':
         setSessions(p.sessions);
@@ -2394,7 +2660,7 @@
         sendRuntime({ type: 'awt:sessions' });
         break;
       case 'awt:background.done':
-        deliverBackgroundDone(p, 0);
+        deliverBackgroundDone(p);
         break;
       case 'awt:session.killed':
         if (state.sessionId === p.sessionId) state.sessionId = null;
@@ -3223,7 +3489,7 @@
   function tabState() {
     return {
       // Gemini answering, or a command running or on its way back to it.
-      working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending)),
+      working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending) || state.held.length || state.draft),
       queued: hasQueue() ? { text: state.queued.text, files: state.queued.files.map(function (f) { return f.name; }) } : null,
       model: currentModel(),
       resultsAsText: Boolean(state.resultsAsText),
@@ -3257,7 +3523,16 @@
   // replies is never read here (the AI may be talking about an error).
   var PROBLEM_TEXT = /something went wrong|an error occurred|error (occurred|generating)|network error|connection (was )?(lost|interrupted)|unable to (load|connect|reach)|failed to (load|send|generate|fetch)|try again later|too many (requests|messages)|rate limit|usage limit|you(’|')ve (hit|reached)|reached (your|the) (\w+ )?limit|at capacity|temporarily unavailable|session (has )?expired|(log|sign) ?in again|verify you are (a )?human|are you a robot|you('|’)re offline|no internet/i;
   var PROBLEM_PLACES = '[role="alert"], [role="alertdialog"], [aria-live="assertive"], [data-testid*="error"], [class*="error-message"], [class*="errorMessage"], [class*="snackbar"], [class*="toast"]';
+  // The site asks whether you are human. Only you can answer that: WebLLM
+  // points you to the page, and sends nothing until it is done.
+  function humanCheck() {
+    var frames = document.querySelectorAll('iframe[src*="hcaptcha.com"], iframe[src*="recaptcha"], iframe[src*="challenges.cloudflare.com"]');
+    return Array.from(frames).some(function (frame) {
+      return frame.offsetWidth >= 250 && frame.offsetHeight >= 250 && window.getComputedStyle(frame).visibility !== 'hidden';
+    });
+  }
   function pageProblem() {
+    if (humanCheck()) return ai() + ' asks you to confirm that you are human. Do that on its page, and the chat goes on.';
     if (!findInput()) {
       if (!mirror.noInputSince) mirror.noInputSince = Date.now();
       if (Date.now() - mirror.noInputSince > 8000) {
@@ -3578,7 +3853,7 @@
     return out;
   }
 
-  function sendFromDesktop(text, files, respond, tries) {
+  function sendFromDesktop(text, files, respond, tries, wait) {
     if (!tries) text = withHiddenNote(text);
     var config = state.config.autoSend;
     var input = findInput();
@@ -3586,10 +3861,13 @@
     if (!composer) {
       // A page that just opened may still be building its message box; in a
       // background tab that can take much longer.
-      if ((tries || 0) < (tabHidden() ? 150 : 25)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1); }, 200); return; }
+      if ((tries || 0) < (tabHidden() ? 150 : 25)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1, wait); }, 200); return; }
       respond({ ok: false, message: 'The ' + ai() + ' message box was not found.' });
       return;
     }
+    // A new chat's first message can arrive while the answer to the briefing
+    // is still closing on the page: wait for it.
+    if (wait > 0 && composer.querySelector(config.busy)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1, wait - 1); }, 250); return; }
     if (composer.querySelector(config.busy)) { respond({ ok: false, message: ai() + ' is still answering. Wait for it, or press Stop.' }); return; }
     if (composer.querySelector(config.attachment)) {
       respond({ ok: false, message: ai() + ' already has a file in its message box. Send or remove it in the browser first.' });
@@ -3598,6 +3876,9 @@
     text = String(text || '');
     files = files || [];
     if (!text.trim() && !files.length) { respond({ ok: false, message: 'The message is empty.' }); return; }
+
+    // A result of ours still in the box makes way, and goes with the next message.
+    if (state.draft) { state.held = state.draft.recs.concat(state.held); state.draft = null; }
 
     function typeAndSend(attachments, note) {
       input.focus();
@@ -3683,6 +3964,7 @@
       }
       setAutoRun(true, null, true);
       if (state.config.autoSend && !state.autoSend) setAutoSend(true);
+      if (why === 'restore') resumeStep();
       appendOut(why === 'restore'
         ? '[WebLLM] Agentic mode is back on for this chat, as you left it.\n'
         : '[LLM2Shell] Agentic mode and Auto-send output were turned on from the desktop app.\n', 'stderr');
@@ -3710,6 +3992,8 @@
       state.autoSend.pending = null;
       if (stopped.indexOf('step') === -1) stopped.push('step');
     }
+    saveStep(null);
+    if (state.held.length || state.draft) { dropHeld(); if (stopped.indexOf('step') === -1) stopped.push('step'); }
     if (!stopped.length) return { ok: false, message: ai() + ' is not working on anything right now.' };
     appendOut('[LLM2Shell] Stopped from the desktop app' + (stopped.indexOf('step') !== -1 ? '; the current step’s result will not be sent' : '') + '.\n', 'stdout');
     reportTabState(true);
@@ -3730,7 +4014,7 @@
         done({ ok: true });
         return;
       case 'send':
-        sendFromDesktop(payload.text, payload.files, done);
+        sendFromDesktop(payload.text, payload.files, done, 0, payload.wait === true ? 80 : 0);
         return;
       case 'stop':
         done(stopWork());
@@ -3929,6 +4213,8 @@
           updateMirror();
           reportTabState();
           scanMedia();
+          if (!state.autoRun) checkFailedSend();
+          flushHeld();
           flushQueueIfIdle();
         } catch (e) { /* a page update mid-read; try again next tick */ }
       }, 600);

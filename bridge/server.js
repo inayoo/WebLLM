@@ -528,6 +528,14 @@ function createBridgeServer(options = {}) {
           let command = String(msg.command || '');
           // `llm2shell start <command>`: an app that keeps running goes to the
           // background. The command inside gets the usual safety checks.
+          // "Set-Location <folder>; llm2shell ...": move there first, then the
+          // tool, which is only known as the first word.
+          const moveFirst = (msg.type === 'run' || (msg.type === 'run.any' && allowAnyCommand)) &&
+            /^\s*((?:cd|chdir|sl|set-location)\s[^;&|\r\n]+?)\s*(?:;|&&|\r?\n)\s*(llm2shell\s[\s\S]+)$/i.exec(command);
+          if (moveFirst) {
+            const s = msg.sessionId ? sessions.get(msg.sessionId) : sessions.list()[0];
+            if (s && s.type === 'local' && sessions.applyCd(s.id, moveFirst[1])) command = moveFirst[2];
+          }
           const startMatch = msg.type !== 'run.auto' && command.match(/^\s*llm2shell\s+start\s+([\s\S]+)$/i);
           const background = Boolean(startMatch);
           if (background) command = startMatch[1].trim();

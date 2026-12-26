@@ -85,6 +85,7 @@
     // A message DeepSeek did not take ("Validation failed") gets a yellow
     // round retry button; clicking it sends the message again.
     retrySend: '.ds-button--warning.ds-button--circle',
+    refusedSend: /can no longer continue|start a new chat/i,
     // Regenerate under a reply: of its icon buttons only this one has
     // aria-disabled (under your own message, that one is Edit). Used when a
     // reply gets stuck repeating itself.

@@ -23,6 +23,9 @@ let connected = false;
 let allowAnyCommand = false;
 let desktops = 0; // desktop apps connected to the bridge
 let tokenRejected = false; // the bridge refused the saved token
+// Ports whose bridge refused it. Another copy of WebLLM can hold one of the
+// ports: the token still goes to the others, where this app's own bridge is.
+const rejectedPorts = new Set();
 let reconnectTimer = null;
 let outbox = [];
 const pendingTabs = new Map(); // reqId -> tabId
@@ -123,7 +126,7 @@ function connect(cfg) {
   socket.onopen = () => {
     opened = true;
     try {
-      if (cfg.token && !tokenRejected) {
+      if (cfg.token && !rejectedPorts.has(socket.bridgePort)) {
         socket.send(JSON.stringify({ type: 'hello', token: cfg.token, client: 'extension', browser: browserName() }));
       } else {
         socket.send(JSON.stringify({ type: 'pair', client: 'extension', browser: browserName() }));
@@ -228,6 +231,7 @@ function handleBridgeMessage(msg) {
   if (msg.type === 'pair.ok' && typeof msg.token === 'string' && msg.token) {
     // Paired: keep the token and sign in on this same socket.
     tokenRejected = false;
+    rejectedPorts.clear();
     chrome.storage.local.set({ bridgeToken: msg.token }, () => {
       send({ type: 'hello', token: msg.token, client: 'extension', browser: browserName() }, false);
     });
@@ -237,6 +241,7 @@ function handleBridgeMessage(msg) {
   if (msg.type === 'hello.ok') {
     connected = true;
     tokenRejected = false;
+    if (ws) rejectedPorts.delete(ws.bridgePort);
     // Remember the port that answered, so the next connection starts there.
     if (ws && ws.bridgePort) {
       portIndex = 0;
@@ -263,6 +268,7 @@ function handleBridgeMessage(msg) {
   if (msg.type === 'auth.error') {
     connected = false;
     tokenRejected = true;
+    if (ws) rejectedPorts.add(ws.bridgePort);
     allowAnyCommand = false;
     settleConnectionWaiters();
     broadcastStatus('auth');
@@ -584,6 +590,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       connected = false;
       allowAnyCommand = false;
       tokenRejected = false;
+      rejectedPorts.clear();
       ensureConnection();
       sendResponse({ ok: true });
     });

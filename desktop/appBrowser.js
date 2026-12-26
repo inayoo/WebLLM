@@ -25,6 +25,8 @@ const SITE_URLS = {
 // What a page may ask for. Everything else (camera, location, notifications…)
 // is refused without asking.
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+// How long a page stays off its sign-in address before you count as signed in.
+const SIGNED_IN_MS = 1200;
 // The size chats lay out at while they wait off the screen.
 const PARK_SIZE = { width: 1200, height: 860 };
 // The app sets this before it starts: without it Windows reports the helper
@@ -91,12 +93,39 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   function persist() {
     if (!store || quitting) return;
     const list = [];
-    for (const { view, site } of views.values()) {
-      const wc = view.webContents;
-      const url = wc.isDestroyed() ? '' : wc.getURL();
-      list.push({ site, url: sameSite(site, url) ? url : SITE_URLS[site] });
-    }
+    for (const { site, home } of views.values()) list.push({ site, url: home });
     try { store.write(list); } catch (_) { /* kept next time */ }
+  }
+  // Follows one page: where its chat is (a sign-in page is not it), and when
+  // you have signed in. Then it goes back to its chat, and the other pages of
+  // that site, signed out like it was, do too.
+  function follow(entry, wc) {
+    const url = wc.getURL();
+    if (pageNeeds(entry.site, url, '') === 'signin') {
+      entry.signin = true;
+      clearTimeout(entry.settled);
+      entry.settled = null;
+      return;
+    }
+    if (!sameSite(entry.site, url)) return;
+    if (!entry.signin) { entry.home = url; return; }
+    // A page can pass through the site on its way to signing in: wait a moment.
+    if (entry.settled) return;
+    entry.settled = setTimeout(() => {
+      entry.settled = null;
+      if (wc.isDestroyed()) return;
+      entry.signin = false;
+      const go = (e, page) => page.loadURL(e.home).catch(() => { /* reported through the page state */ });
+      if (entry.home !== wc.getURL()) go(entry, wc);
+      for (const other of views.values()) {
+        const page = other.view.webContents;
+        if (other === entry || other.site !== entry.site || !other.signin || page.isDestroyed()) continue;
+        clearTimeout(other.settled);
+        other.settled = null;
+        other.signin = false; // still signed out: its own address says so again
+        go(other, page);
+      }
+    }, SIGNED_IN_MS);
   }
   // Reopens the chats that were open when the app last closed.
   async function restore() {
@@ -172,6 +201,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const wc = entry.view.webContents;
     if (wc.isDestroyed()) return;
     const nav = wc.navigationHistory || wc;
+    follow(entry, wc);
     persist();
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
@@ -192,7 +222,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (view.setBorderRadius) view.setBorderRadius(12); // as the panel and window around it
     const wc = view.webContents;
     const tabId = wc.id;
-    views.set(tabId, { view, site });
+    views.set(tabId, { view, site, home: url, signin: false, settled: null });
     // Links that open a new window go to the user's browser.
     wc.setWindowOpenHandler(({ url: target }) => {
       if (/^https?:\/\//i.test(target)) shell.openExternal(target);
@@ -201,6 +231,8 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const update = () => report(tabId);
     ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'].forEach((name) => wc.on(name, update));
     wc.on('destroyed', () => {
+      const gone = views.get(tabId);
+      if (gone) clearTimeout(gone.settled);
       views.delete(tabId);
       if (shown === tabId) shown = null;
       persist();

@@ -742,6 +742,16 @@ describe('desktop app renderer', () => {
         expect(shown(app)).toMatchObject({ tabId: null });
       });
 
+      it('tells you once to sign in, not once per chat', async () => {
+        const ids = [21, 22, 23];
+        const app = await start({ appViews: ids.map((tabId) => ({ ...PAGE, tabId })) }, [TABS[0], ...ids.map((tabId) => ({ ...APP_TAB, key: '9:' + tabId, tabId }))]);
+        app.$$('.tab-item').find((i) => i.textContent.includes('Fix login')).click();
+        const before = app.notices.length;
+        ids.forEach((tabId) => app.page({ ...PAGE, tabId, needs: 'signin' }));
+        await app.until(() => app.notices.length > before);
+        expect(app.notices.slice(before).map((n) => n.body)).toEqual(['Sign in to DeepSeek.']);
+      });
+
       it('can be put away, and the bar opens it again', async () => {
         const app = await start({ appViews: [PAGE] });
         app.page({ ...PAGE, url: 'https://chat.deepseek.com/sign_in', needs: 'signin' });

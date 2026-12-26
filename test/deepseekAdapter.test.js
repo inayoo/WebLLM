@@ -433,6 +433,7 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
       settle();
       expect(page.sent).toEqual([]);
       expect(page.state().problem).toBe('DeepSeek asks you to confirm that you are human. Do that on its page, and the chat goes on.');
+      expect(page.state()).toMatchObject({ needs: 'human', ready: true });
       frame.style.visibility = 'hidden';
       settle();
       expect(page.sent).toHaveLength(1);

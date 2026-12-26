@@ -18,6 +18,7 @@
   var MAX_SEND_BYTES = 30 * 1024 * 1024;
   var CARD_LIMIT = 200;
   var NEW_TAB_TIMEOUT = 30000;
+  var PAGE_READY_TIMEOUT = 10000; // for the page to draw its message box
   var BRIEFING_TIMEOUT = 90000;
 
   var AGENT_PROMPT = /^LLM2Shell (Agentic mode|Auto-run any|manual command mode|read-only Auto-run|Folder writes mode) is active/;
@@ -75,6 +76,8 @@
     needModel: false,      // Send was pressed before choosing one
     sidebar: store.get('llm2shell.sidebar') !== 'closed',
     pendingNew: null,      // a new chat being set up
+    needAway: null,        // tabId of a page put away with the window's x
+    lostView: null,        // { key, tabId } of the open chat whose page went off to sign in
     pinned: true,
     composerFiles: [],
     sending: false,
@@ -440,6 +443,7 @@
   function selectSession(key) {
     if (key && !state.tabs.has(key)) return;
     state.active = key || null;
+    state.lostView = null;
     state.picked = true;
     state.sessions.forEach(function (s, k) {
       var on = k === state.active;
@@ -481,6 +485,7 @@
 
   function setTabs(list) {
     var seen = new Set();
+    var open = inAppKey(state.active) ? state.tabs.get(state.active) : null;
     state.bridgeTabs = (list || []).filter(function (tab) { return !isLocalKey(tab.key); });
     state.bridgeTabs.concat(localTabs()).forEach(function (tab) {
       seen.add(tab.key);
@@ -496,7 +501,12 @@
       if (s) { s.chatEl.remove(); s.termEl.remove(); s.mediaEl.remove(); state.sessions.delete(key); }
       return false;
     });
-    if (state.active && !state.tabs.has(state.active)) state.active = null;
+    if (state.active && !state.tabs.has(state.active)) {
+      // A page inside the app that left to sign in comes back as the same chat.
+      if (open && state.appViews.has(open.tabId)) state.lostView = { key: state.active, tabId: open.tabId };
+      state.active = null;
+    }
+    if (state.lostView && state.tabs.has(state.lostView.key)) { selectSession(state.lostView.key); return; }
     if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(sidebarOrder()[0]); return; }
     advanceNewChat();
     checkTabs();
@@ -513,6 +523,7 @@
     renderWelcome();
     renderComposer();
     renderDrawer();
+    renderNeed();
   }
 
   // Rows are kept and updated, not rebuilt, so a chat's spinner keeps
@@ -635,7 +646,7 @@
       row.agentic.hidden = !tab.agentic;
       var trouble = s && s.problem;
       row.warn.hidden = !trouble;
-      if (trouble && row.warn.title !== trouble) row.warn.title = trouble + ' Check the browser tab.';
+      if (trouble && row.warn.title !== trouble) row.warn.title = trouble + (inAppKey(key) ? '' : ' Check the browser tab.');
       var closeTip = 'Close this chat’s tab in ' + (tab.browser || 'the browser') + ' (the chat stays in your ' + ai(tab) + ' history)';
       if (row.close.title !== closeTip) { row.close.title = closeTip; row.close.setAttribute('aria-label', 'Close ' + title); }
     });
@@ -1165,6 +1176,8 @@
     var s = state.sessions.get(key);
     if (!tab || !s || !online()) return '';
     if (isLocalKey(key)) return tab.problem || ''; // no browser tab to check on
+    var need = inAppKey(key) ? pageNeed(tab.tabId) : '';
+    if (need) return needText(need, siteOf(tab)) + '.';
     var now = Date.now();
     var name = ai(tab);
     if (tab.problem) return tab.problem;
@@ -1197,7 +1210,7 @@
       changed = true;
       if (fresh && (key !== state.active || document.hidden)) {
         var tab = state.tabs.get(key);
-        api.notify((tab && tab.title) || ai(tab), text + ' Check the browser tab.');
+        api.notify((tab && tab.title) || ai(tab), text + (inAppKey(key) ? '' : ' Check the browser tab.'));
       }
     });
     if (changed) renderSidebar();
@@ -1220,7 +1233,7 @@
     var key = state.active;
     var s = key && state.sessions.get(key);
     var text = s ? s.problem || '' : '';
-    if (!text || s.checkDismissed === text) { box.hidden = true; box.dataset.text = ''; return; }
+    if (!text || s.checkDismissed === text || needShown) { box.hidden = true; box.dataset.text = ''; return; }
     if (box.dataset.text === text && !box.hidden) return;
     box.dataset.text = text;
     box.innerHTML = '';
@@ -1228,7 +1241,7 @@
     icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/></svg>';
     box.appendChild(icon);
     var words = el('div', 'tab-check-text');
-    words.appendChild(el('div', 'tab-check-title', 'Check the browser tab'));
+    words.appendChild(el('div', 'tab-check-title', inAppKey(state.active) ? 'The chat is waiting' : 'Check the browser tab'));
     words.appendChild(el('div', 'tab-check-detail', text));
     box.appendChild(words);
     var open = button(inAppKey(state.active) ? 'Show the page' : 'Open the tab', 'btn small');
@@ -2864,11 +2877,13 @@
     });
   }
 
-  function waitFor(test, timeoutMs) {
+  // paused (optional): while it says yes, the time does not count.
+  function waitFor(test, timeoutMs, paused) {
     var start = Date.now();
     return new Promise(function (resolve) {
       (function check() {
         if (test()) { resolve(true); return; }
+        if (paused && paused()) start = Date.now();
         if (Date.now() - start > timeoutMs) { resolve(false); return; }
         setTimeout(check, 150);
       })();
@@ -3133,11 +3148,14 @@
       pending.tabId = reply.tabId;
       pending.clientId = reply.clientId || null;
       advanceNewChat();
-      return waitFor(function () { return pending.key || state.pendingNew !== pending; }, NEW_TAB_TIMEOUT);
+      return waitFor(function () { return pending.key || state.pendingNew !== pending; }, NEW_TAB_TIMEOUT, function () { return newChatNeeds(pending); });
     }).then(function (found) {
       if (state.pendingNew !== pending) return;
       if (!found) throw new Error('The new ' + ai() + ' tab did not connect. Check that the extension is loaded.');
-      return setUpNewChat(pending);
+      // Signed out, or a human check first: the message waits for you.
+      return waitFor(function () { return state.pendingNew !== pending || newChatReady(pending); }, PAGE_READY_TIMEOUT, function () { return newChatNeeds(pending); }).then(function () {
+        if (state.pendingNew === pending) return setUpNewChat(pending);
+      });
     }).catch(function (error) {
       if (state.pendingNew === pending) state.pendingNew = null;
       toast(error.message, true);
@@ -4125,18 +4143,101 @@
     return state.looseView != null && state.appViews.has(state.looseView) ? state.looseView : null;
   }
   function focusChat() {
-    if (inAppKey(state.active)) { state.looseView = null; setDrawer(true, 'browser'); return; }
+    if (inAppKey(state.active)) {
+      var tab = activeTab();
+      if (tab && pageNeed(tab.tabId)) { state.needAway = null; renderNeed(); return; }
+      state.looseView = null;
+      setDrawer(true, 'browser');
+      return;
+    }
     tabRequest('focus');
   }
   function splitUrl(url) {
     var m = /^https?:\/\/([^/?#]+)(.*)$/i.exec(url || '');
     return m ? { host: m[1], path: m[2] === '/' ? '' : m[2] } : { host: url || '', path: '' };
   }
+  // What a chat's page inside the app needs from you: 'signin', 'human' or ''.
+  // The app sees where the page is; the extension sees a check on the page.
+  function pageNeed(tabId) {
+    var page = state.appViews.get(tabId);
+    if (!page) return '';
+    if (page.needs) return page.needs;
+    var ext = appExtension();
+    var tab = ext && state.tabs.get(ext.clientId + ':' + tabId);
+    return (tab && tab.needs) || '';
+  }
+  function needText(need, site) {
+    return need === 'signin' ? 'Sign in to ' + SITES[site].name : 'Confirm you are human';
+  }
+  function newChatInApp(p) {
+    var ext = appExtension();
+    return Boolean(p.tabId != null && ext && p.clientId === ext.clientId);
+  }
+  function newChatNeeds(p) { return newChatInApp(p) && Boolean(pageNeed(p.tabId)); }
+  // Its message box is there (an extension from before this says nothing).
+  function newChatReady(p) {
+    if (newChatNeeds(p)) return false;
+    var tab = state.tabs.get(p.key);
+    return Boolean(tab && tab.connected !== false && tab.ready !== false);
+  }
+  // The page inside the app that belongs to the chat in view.
+  function chatPageId() {
+    if (state.active) return inAppKey(state.active) ? activeTab().tabId : null;
+    var p = state.pendingNew;
+    if (p) return newChatInApp(p) ? p.tabId : null;
+    return state.lostView ? state.lostView.tabId : null;
+  }
+  // When that page needs you, it opens by itself in a small window over the
+  // chat, which waits blurred behind it, and closes when you are done. A
+  // moment's delay: sites pass through their sign-in address on the way in.
+  var NEED_DELAY = 800;
+  var needShown = null; // tabId of the page in the window
+  var needSeen = { id: null, at: 0 };
+  function renderNeed() {
+    if (!api.appBrowserShow) return;
+    var id = chatPageId();
+    var need = id != null ? pageNeed(id) : '';
+    if (!need) {
+      if (state.needAway === id || !state.appViews.has(state.needAway)) state.needAway = null;
+      needSeen = { id: null, at: 0 };
+    } else if (needSeen.id !== id) {
+      needSeen = { id: id, at: Date.now() };
+      setTimeout(renderNeed, NEED_DELAY + 20);
+    }
+    var show = need && state.needAway !== id && Date.now() - needSeen.at >= NEED_DELAY ? id : null;
+    if (show != null) {
+      var page = state.appViews.get(id);
+      $('need-title').textContent = needText(need, page.site);
+      $('need-host').textContent = splitUrl(page.url).host;
+    }
+    if (show === needShown) return;
+    needShown = show;
+    $('need').hidden = show == null;
+    // Nothing behind the window takes clicks or keys.
+    ['chat-scroll', 'welcome', 'composer'].forEach(function (part) { $(part).toggleAttribute('inert', show != null); });
+    renderTabCheck();
+    renderBrowserPanel();
+    if (show == null) $('input').focus();
+  }
+  // Not now: the bar above the message box opens the window again. A new chat
+  // that has not started is called off, with its message back in the box.
+  function putNeedAway() {
+    var p = state.pendingNew;
+    state.needAway = needShown;
+    if (p && !p.settingUp && newChatInApp(p)) {
+      state.pendingNew = null;
+      if (!p.key) api.appBrowserClose(p.tabId);
+      restoreDraft(p.text, p.files);
+    }
+    renderNeed();
+    renderAll();
+  }
   function renderBrowserPanel() {
     var on = state.drawer && state.panel === 'browser';
     $('browser-view').hidden = !on;
     if (on) {
       var id = panelTabId();
+      if (id != null && id === needShown) id = null; // it is over the chat now
       var page = id != null ? state.appViews.get(id) : null;
       $('browser-bar').hidden = !page;
       $('browser-page').hidden = !page;
@@ -4159,10 +4260,14 @@
     var tab = activeTab();
     var elsewhere = tab && !inAppKey(state.active);
     var site = tab ? siteOf(tab) : state.newSite;
-    var sig = [elsewhere ? tab.key : '', tab && tab.browser, online(), site].join('|');
+    var sig = [elsewhere ? tab.key : '', tab && tab.browser, online(), site, needShown != null].join('|');
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     box.innerHTML = GLOBE_ICON;
+    if (needShown != null) {
+      box.appendChild(el('div', 'browser-empty-title', 'The page is open over the chat'));
+      return;
+    }
     box.appendChild(el('div', 'browser-empty-title', elsewhere ? 'This chat is open in ' + (tab.browser || 'your browser') : 'Nothing is open here yet'));
     box.appendChild(el('div', 'browser-empty-note', 'Chats that run inside WebLLM show their page here. Sign in to each AI here once; Settings, under Browsers, chooses which AIs open here.'));
     var actions = el('div', 'browser-empty-actions');
@@ -4184,9 +4289,10 @@
     var id = null;
     var rect = null;
     var covered = !$('settings').hidden || !$('modal').hidden || !$('onboarding').hidden;
-    if (state.drawer && state.panel === 'browser' && !covered) {
-      id = panelTabId();
-      var r = id != null ? $('browser-page').getBoundingClientRect() : null;
+    var inWindow = needShown != null;
+    if ((inWindow || (state.drawer && state.panel === 'browser')) && !covered) {
+      id = inWindow ? needShown : panelTabId();
+      var r = id != null ? $(inWindow ? 'need-page' : 'browser-page').getBoundingClientRect() : null;
       if (r && r.width > 50 && r.height > 50) rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
     }
     var sig = rect ? id + ':' + [rect.x, rect.y, rect.width, rect.height].join(',') : '';
@@ -4199,9 +4305,11 @@
     if (page.closed) {
       state.appViews.delete(page.tabId);
       if (state.looseView === page.tabId) state.looseView = null;
+      if (state.lostView && state.lostView.tabId === page.tabId) state.lostView = null;
     } else {
       state.appViews.set(page.tabId, page);
     }
+    renderNeed();
     renderBrowserPanel();
   }
   function bindAppBrowser() {
@@ -4219,7 +4327,11 @@
     $('browser-forward').onclick = nav('forward');
     $('browser-reload').onclick = nav('reload');
     $('browser-external').onclick = nav('external');
-    if (window.ResizeObserver) new ResizeObserver(syncAppView).observe($('browser-page'));
+    $('need-close').onclick = putNeedAway;
+    if (window.ResizeObserver) {
+      var sizes = new ResizeObserver(syncAppView);
+      ['browser-page', 'need-page', 'need'].forEach(function (id) { sizes.observe($(id)); });
+    }
     window.addEventListener('resize', syncAppView);
     var cover = new MutationObserver(syncAppView);
     ['settings', 'modal', 'onboarding'].forEach(function (id) { cover.observe($(id), { attributes: true, attributeFilter: ['hidden'] }); });
@@ -4242,8 +4354,13 @@
   // Retry while the new tab's page is still loading its composer.
   function reqRetry(key, action, payload, timeoutMs) {
     var tries = 0;
+    var needy = function () { var tab = inAppKey(key) && state.tabs.get(key); return Boolean(tab && pageNeed(tab.tabId)); };
     function attempt() {
       return req(key, action, payload, timeoutMs).then(function (reply) {
+        // The page is asking you something: try again once you have answered.
+        if (!reply.ok && needy()) {
+          return waitFor(function () { return !needy(); }, 1000, needy).then(function () { tries = 0; return wait(700); }).then(attempt);
+        }
         if (reply.ok || ++tries >= 15 || !/not found|no model picker|did not answer/i.test(reply.message || '')) return reply;
         return wait(700).then(attempt);
       });
@@ -4258,6 +4375,7 @@
 
   function setUpNewChat(p) {
     var key = p.key;
+    p.settingUp = true;
     var chain = Promise.resolve({ ok: true });
     // The folder comes first so the Agentic briefing names it.
     if (p.workspace) {
@@ -4299,7 +4417,7 @@
         if (!r.ok) throw new Error(r.message || 'Could not send the agent briefing.');
         // A model on this PC may first have to load (tens of GB from disk).
         stage(p, p.site === 'local' && state.localAi.server !== 'running' ? 'Loading ' + ai() + ' on this PC…' : 'Waiting for ' + ai() + '…');
-        return waitFor(function () { return briefed(key); }, p.site === 'local' ? 10 * 60 * 1000 : BRIEFING_TIMEOUT);
+        return waitFor(function () { return briefed(key); }, p.site === 'local' ? 10 * 60 * 1000 : BRIEFING_TIMEOUT, function () { return newChatNeeds(p); });
       }).then(function (done) {
         if (!done) throw new Error(ai() + ' did not answer the briefing in time. Your message is back in the box.');
       });

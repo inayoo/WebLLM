@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
-const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION, SITE_URLS } = require('../desktop/appBrowser.js');
+const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION, SITE_URLS, pageNeeds } = require('../desktop/appBrowser.js');
 
 // A small stand-in for the parts of Electron the module uses.
 function fakeElectron() {
@@ -73,6 +73,25 @@ describe('the browser inside the app', () => {
     expect(validBounds({ x: 0, y: 0, width: 10, height: 600 })).toBeNull();
     expect(validBounds({ x: 'a', y: 0, width: 100, height: 100 })).toBeNull();
     expect(validBounds(null)).toBeNull();
+  });
+
+  it('knows when a page needs you: a sign-in, or Cloudflare’s check', async () => {
+    expect(pageNeeds('deepseek', 'https://chat.deepseek.com/sign_in', 'DeepSeek')).toBe('signin');
+    expect(pageNeeds('claude', 'https://claude.ai/login?returnTo=%2Fnew', 'Claude')).toBe('signin');
+    expect(pageNeeds('chatgpt', 'https://auth.openai.com/log-in', 'Log in')).toBe('signin');
+    expect(pageNeeds('gemini', 'https://accounts.google.com/v3/signin', 'Google')).toBe('signin');
+    expect(pageNeeds('chatgpt', 'https://chatgpt.com/', 'Just a moment...')).toBe('human');
+    expect(pageNeeds('chatgpt', 'https://chatgpt.com/', 'ChatGPT')).toBe('');
+    expect(pageNeeds('deepseek', 'https://chat.deepseek.com/a/chat/s/abc', 'Sign in help')).toBe('');
+    expect(pageNeeds('claude', '', '')).toBe('');
+    expect(pageNeeds('claude', 'chrome-error://chromewebdata/', '')).toBe('');
+    const t = setup();
+    const { tabId } = await t.browser.open('deepseek');
+    const wc = t.host().contentView.children[0].webContents;
+    wc.url = 'https://chat.deepseek.com/sign_in';
+    wc.fire('did-navigate-in-page');
+    expect(t.events.at(-1)).toMatchObject({ tabId, needs: 'signin' });
+    expect(t.browser.list()[0]).toMatchObject({ tabId, needs: 'signin' });
   });
 
   it('loads the extension once into its own session, starts its worker, and refuses other permissions', async () => {

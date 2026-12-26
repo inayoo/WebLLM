@@ -1033,8 +1033,10 @@
     return command.slice(0, 700) + '\n... (' + (command.length - 1000) + ' characters of your command left out here; all of it ran)\n' + command.slice(-300);
   }
 
+  // Line breaks count as one, however many: an editor that keeps each line in a
+  // paragraph (Gemini) reads back two for every one that was typed.
   function comparableInput(text) {
-    return text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
+    return text.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[ \t]*\n\s*/g, '\n').trim();
   }
 
   function sendResultAutomatically(rec) {

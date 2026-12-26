@@ -362,7 +362,7 @@ describe('desktop app renderer', () => {
     expect(app.$('#status').textContent).toContain('Bridge connected');
     expect(app.$('#status').textContent).toContain('Agentic allowed');
     expect(app.$('#input').disabled).toBe(false);
-    expect(app.$('.mode.on').dataset.mode).toBe('agentic');
+    expect(app.$('#btn-agentic').getAttribute('aria-checked')).toBe('true');
   });
 
   it('lists Gemini tabs as chats, opens the first, and asks for its history', () => {
@@ -378,7 +378,7 @@ describe('desktop app renderer', () => {
     expect(items[1].querySelector('.tab-dot.agentic:not([hidden])')).not.toBeNull();
     expect(app.$('#top-title').textContent).toContain('Fix login');
     expect(app.$('#model-name').textContent).toBe('Hydrogen');
-    expect(app.$('.mode.on').dataset.mode).toBe('chat');
+    expect(app.$('#btn-agentic').getAttribute('aria-checked')).toBe('false');
     expect(app.requests.find((r) => r.action === 'history')).toMatchObject({ type: 'tab.request', key: '1:10', action: 'history' });
   });
 
@@ -786,7 +786,7 @@ describe('desktop app renderer', () => {
       it('keeps a new chat’s message until you have signed in', async () => {
         const app = await start({ consent: true, appChats: true }, []);
         pickSite(app, 'deepseek');
-        app.$('.mode[data-mode=chat]').click();
+        app.$('#btn-agentic').click();
         app.$('#input').value = 'Hi';
         app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
         await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
@@ -1055,7 +1055,6 @@ describe('desktop app renderer', () => {
       await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
       await app.flush();
       pickSite(app, 'qwen4 35b');
-      app.$('.mode[data-mode=agentic]').click();
       app.$('#input').value = 'What day is it?';
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
       // Agentic: the briefing is the system prompt, written for a model on this PC.
@@ -1115,7 +1114,6 @@ describe('desktop app renderer', () => {
       await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
       await app.flush();
       pickSite(app, 'qwen4 35b');
-      app.$('.mode[data-mode=agentic]').click();
       app.$('#input').value = 'Hello';
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
       await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
@@ -1142,7 +1140,6 @@ describe('desktop app renderer', () => {
       await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
       await app.flush();
       pickSite(app, 'qwen4 35b');
-      app.$('.mode[data-mode=agentic]').click();
       app.$('#input').value = 'What day is it?';
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
       await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
@@ -1180,7 +1177,6 @@ describe('desktop app renderer', () => {
       await app.until(() => app.requests.some((r) => r.type === 'localAiCheck'));
       await app.flush();
       pickSite(app, 'qwen4 35b');
-      app.$('.mode[data-mode=agentic]').click();
       app.$('#input').value = 'Make a folder';
       app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
       await app.until(() => app.requests.some((r) => r.type === 'localAiChat'));
@@ -1253,10 +1249,10 @@ describe('desktop app renderer', () => {
     expect(app.$('.toast.bad').textContent).toBe('Gemini is still answering.');
   });
 
-  it('turns Agentic on from the mode chip, warning each time until told not to, and briefs Gemini', async () => {
+  it('turns Agentic on from its switch, warning each time until told not to, and briefs Gemini', async () => {
     const app = boot();
     online(app);
-    app.$('.mode[data-mode="agentic"]').click();
+    app.$('#btn-agentic').click();
     await app.flush();
     expect(app.$('#modal h2').textContent).toBe('Turn on Agentic mode?');
     // What it does, what the AI can do, and the safety net.
@@ -1271,12 +1267,12 @@ describe('desktop app renderer', () => {
 
     // Back to Chat turns it off; switching on again warns again.
     app.event({ type: 'tabs', tabs: [{ ...TABS[0], agentic: true }, TABS[1]] });
-    const chatChip = app.$('.mode[data-mode="chat"]');
-    expect({ disabled: chatChip.disabled, on: chatChip.classList.contains('on') }).toEqual({ disabled: false, on: false });
-    chatChip.click();
+    const agentic = app.$('#btn-agentic');
+    expect({ disabled: agentic.disabled, on: agentic.classList.contains('on') }).toEqual({ disabled: false, on: true });
+    agentic.click();
     expect(app.actions('agentic')[1]).toMatchObject({ payload: { on: false } });
     app.event({ type: 'tabs', tabs: [TABS[0], TABS[1]] });
-    app.$('.mode[data-mode="agentic"]').click();
+    app.$('#btn-agentic').click();
     await app.flush();
     expect(app.$('#modal h2').textContent).toBe('Turn on Agentic mode?');
     // "Don't show this again", then it no longer asks.
@@ -1285,7 +1281,7 @@ describe('desktop app renderer', () => {
     await app.until(() => app.actions('agentic').length === 3);
     expect(app.win.localStorage.getItem('llm2shell.agenticWarning')).toBe('hidden');
     app.event({ type: 'tabs', tabs: [TABS[0], TABS[1]] });
-    app.$('.mode[data-mode="agentic"]').click();
+    app.$('#btn-agentic').click();
     await app.until(() => app.actions('agentic').length === 4);
     expect(app.$('#modal').hidden).toBe(true);
   });
@@ -1443,7 +1439,7 @@ describe('desktop app renderer', () => {
   it('restarts its own bridge to allow Agentic mode, and explains when it cannot', async () => {
     const owned = boot({ consent: true, owned: true });
     online(owned, TABS, false);
-    owned.$('.mode[data-mode="agentic"]').click();
+    owned.$('#btn-agentic').click();
     await owned.until(() => owned.$('#modal h2'));
     expect(owned.$('#modal h2').textContent).toBe('Restart the bridge with Agentic allowed?');
     owned.dialogButton('Restart').click();
@@ -1458,7 +1454,7 @@ describe('desktop app renderer', () => {
 
     const external = boot({ consent: true, owned: false });
     online(external, TABS, false);
-    external.$('.mode[data-mode="agentic"]').click();
+    external.$('#btn-agentic').click();
     await external.until(() => external.$('.toast.bad'));
     expect(external.$('.toast.bad').textContent).toContain('npm.cmd run start:agentic');
     expect(external.actions('agentic')).toHaveLength(0);
@@ -1520,7 +1516,7 @@ describe('desktop app renderer', () => {
     const app = boot({ consent: true });
     const empty = { ...TABS[0], chatId: 'new', briefs: true };
     online(app, [empty]);
-    app.$('.mode[data-mode="agentic"]').click();
+    app.$('#btn-agentic').click();
     await app.until(() => app.actions('agentic').length === 1);
     await app.flush();
     expect(app.actions('prompt')).toHaveLength(0);
@@ -1534,14 +1530,14 @@ describe('desktop app renderer', () => {
   it('starts every new chat in Agentic mode, also after one in Chat mode', () => {
     const app = boot();
     online(app, []);
-    app.$('.mode[data-mode="chat"]').click();
-    expect(app.$('.mode.on').dataset.mode).toBe('chat');
+    app.$('#btn-agentic').click();
+    expect(app.$('#btn-agentic').getAttribute('aria-checked')).toBe('false');
     app.$('#btn-new').click();
-    expect(app.$('.mode.on').dataset.mode).toBe('agentic');
+    expect(app.$('#btn-agentic').getAttribute('aria-checked')).toBe('true');
     app.win.localStorage.setItem('llm2shell.newMode', 'chat'); // from an earlier version
     const later = boot();
     online(later, []);
-    expect(later.$('.mode.on').dataset.mode).toBe('agentic');
+    expect(later.$('#btn-agentic').getAttribute('aria-checked')).toBe('true');
   });
 
   it('starts a new chat with an extension from before that: briefs Gemini, then sends the message', async () => {
@@ -2269,7 +2265,7 @@ describe('desktop app renderer', () => {
     expect(app.$('#model-menu .menu-note').textContent).toContain('DeepThink and Search');
     app.$('#btn-model').click();
     app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 80 } : { ok: true }));
-    app.$('.mode[data-mode="chat"]').click();
+    app.$('#btn-agentic').click();
     app.$('#input').value = 'Hello';
     app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
     await app.until(() => app.requests.some((r) => r.type === 'browser.request'));

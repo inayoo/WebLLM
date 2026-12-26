@@ -990,7 +990,7 @@
   }
 
   function renderModes() {
-    // Mode chips
+    // The Agentic switch; off is a normal chat.
     var mode = currentMode();
     // The sandbox and Refresh memory belong to Agentic mode: Chat shows
     // only the switch and the folder.
@@ -998,19 +998,14 @@
     $('btn-sandbox').hidden = !agenticMode;
     $('btn-refresh').hidden = !activeTab() || !agenticMode || isLocalKey(state.active);
     var allow = state.hello && state.hello.allowAnyCommand;
-    document.querySelectorAll('.mode').forEach(function (chip) {
-      var on = chip.dataset.mode === mode;
-      chip.classList.toggle('on', on);
-      chip.setAttribute('aria-checked', String(on));
-      chip.disabled = !online() || Boolean(state.pendingNew);
-      if (chip.dataset.mode === 'agentic') {
-        chip.classList.toggle('na', online() && !allow);
-        chip.title = allow ? ai() + '’s shell commands run on this computer without asking' :
-          'The bridge was started without Agentic mode';
-      } else {
-        chip.title = 'Normal chat: commands run only when you press Run';
-      }
-    });
+    var sw = $('btn-agentic');
+    sw.classList.toggle('on', agenticMode);
+    sw.classList.toggle('na', online() && !allow);
+    sw.setAttribute('aria-checked', String(agenticMode));
+    sw.disabled = !online() || Boolean(state.pendingNew);
+    sw.title = !allow ? 'The bridge was started without Agentic mode'
+      : agenticMode ? 'Agentic is on: ' + ai() + '’s shell commands run on this computer without asking. Click for a normal chat.'
+        : 'Agentic is off: commands run only when you press Run. Click to turn it on.';
   }
 
   // ------------------------------------------------------------- timeline
@@ -5268,7 +5263,7 @@
       var menu = $('model-menu');
       if (!menu.hidden && !e.target.closest('#model')) menu.hidden = true;
     });
-    document.querySelectorAll('.mode').forEach(function (chip) { chip.onclick = function () { setMode(chip.dataset.mode); }; });
+    $('btn-agentic').onclick = function () { setMode(currentMode() === 'agentic' ? 'chat' : 'agentic'); };
 
     $('btn-new').onclick = function () { state.newMode = 'agentic'; selectSession(null); };
     $('btn-workspace').onclick = pickWorkspace;

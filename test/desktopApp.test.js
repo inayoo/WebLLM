@@ -1480,7 +1480,71 @@ describe('desktop app renderer', () => {
     expect(app.$('#model-name').textContent).toBe('Neon');
   });
 
-  it('starts a new chat: opens a tab, turns on Agentic, briefs Gemini, then sends the message', async () => {
+  it('sends a new chat’s first message with the instructions in it, and shows only your part', async () => {
+    const app = boot({ consent: true });
+    online(app, []);
+    app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 50 } : { ok: true }));
+    pickSite(app, 'gemini');
+    app.$('#input').value = 'Build a todo app';
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.requests.some((r) => r.type === 'browser.request'));
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], key: '1:50', tabId: 50, title: 'New chat', chatId: 'new', briefs: true }] });
+    await app.until(() => app.actions('send').length === 1);
+    // No briefing of its own, so no "Ready." for the site to name the chat after.
+    expect(app.actions('prompt')).toHaveLength(0);
+    expect(app.actions('agentic')[0]).toMatchObject({ key: '1:50', payload: { on: true } });
+    expect(app.actions('send')[0].payload).toMatchObject({ text: 'Build a todo app', brief: true, wait: true });
+
+    const sent = app.win.LLM2ShellFirstMessage('Build a todo app', ['mock.png'], app.win.LLM2ShellAutoRunAnyPrompt({ os: 'Windows', shell: 'powershell', task: true }));
+    expect(sent).toMatch(/^Task: Build a todo app\n\nThis message has two parts\. Part 1 is my task, with the files attached to this message \(mock\.png\)\. Part 2 is your system prompt\. Read Part 2 first, then do Part 1\./);
+    expect(sent.indexOf('[Part 1: my task]')).toBeLessThan(sent.indexOf('[Part 2: system prompt]'));
+    expect(sent).not.toContain('Ready.');
+    expect(sent.trim().endsWith('Now start on Part 1, my task.')).toBe(true);
+    app.event({ type: 'chat.update', key: '1:50', chatId: 'c50', reset: true, busy: true, messages: [{ id: 'u0', role: 'user', markdown: sent, files: ['image'], done: true }] });
+    const view = app.visible('.chat-view');
+    expect(view.querySelector('.msg-user .bubble').textContent.trim()).toBe('Build a todo app');
+    expect(view.querySelector('.msg-user .chip').textContent).toBe('Image');
+    expect(view.querySelector('.sys').textContent).toContain('Agent briefing sent');
+    expect(view.textContent).not.toContain('two parts');
+    view.querySelector('.sys button').click();
+    expect(view.querySelector('.sys-detail').textContent).toMatch(/^LLM2Shell Agentic mode is active/);
+    // The chat has its instructions: the next message goes as it is.
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], key: '1:50', tabId: 50, title: 'Todo app', chatId: 'c50', briefs: true, agentic: true }] });
+    app.$('#input').value = 'Add a filter';
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.actions('send').length === 2);
+    expect(app.actions('send')[1].payload.brief).toBeUndefined();
+  });
+
+  it('turns Agentic on in an empty chat without a message, and briefs with your first one', async () => {
+    const app = boot({ consent: true });
+    const empty = { ...TABS[0], chatId: 'new', briefs: true };
+    online(app, [empty]);
+    app.$('.mode[data-mode="agentic"]').click();
+    await app.until(() => app.actions('agentic').length === 1);
+    await app.flush();
+    expect(app.actions('prompt')).toHaveLength(0);
+    app.event({ type: 'tabs', tabs: [{ ...empty, agentic: true }] });
+    app.$('#input').value = 'Hi';
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.actions('send').length === 1);
+    expect(app.actions('send')[0].payload).toMatchObject({ text: 'Hi', brief: true });
+  });
+
+  it('starts every new chat in Agentic mode, also after one in Chat mode', () => {
+    const app = boot();
+    online(app, []);
+    app.$('.mode[data-mode="chat"]').click();
+    expect(app.$('.mode.on').dataset.mode).toBe('chat');
+    app.$('#btn-new').click();
+    expect(app.$('.mode.on').dataset.mode).toBe('agentic');
+    app.win.localStorage.setItem('llm2shell.newMode', 'chat'); // from an earlier version
+    const later = boot();
+    online(later, []);
+    expect(later.$('.mode.on').dataset.mode).toBe('agentic');
+  });
+
+  it('starts a new chat with an extension from before that: briefs Gemini, then sends the message', async () => {
     const app = boot({ consent: true });
     online(app, []);
     app.setAnswer((msg) => (msg.type === 'browser.request' ? { ok: true, tabId: 50 } : { ok: true }));

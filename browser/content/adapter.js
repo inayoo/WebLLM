@@ -2239,19 +2239,20 @@
     return state.workspace && state.workspaceSession === state.sessionId ? state.workspace : '';
   }
 
-  function autoRunAnyPrompt() {
+  // withTask: the instructions go out together with the first task.
+  function autoRunAnyPrompt(withTask) {
     var build = window.LLM2ShellAutoRunAnyPrompt;
     if (typeof build !== 'function') return build;
     var session = null;
     for (var i = 0; i < state.sessions.length; i++) {
       if (state.sessions[i].id === state.sessionId) session = state.sessions[i];
     }
-    if (session && session.type === 'ssh') return build({ remote: true });
+    if (session && session.type === 'ssh') return build({ remote: true, task: withTask });
     var workspace = currentWorkspace();
     var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
-    if (/win/i.test(platform)) return build({ os: 'Windows', shell: 'powershell', workspace: workspace });
-    if (/mac/i.test(platform)) return build({ os: 'macOS', shell: 'bash', workspace: workspace });
-    return build({ os: 'Linux', shell: 'bash', workspace: workspace });
+    if (/win/i.test(platform)) return build({ os: 'Windows', shell: 'powershell', workspace: workspace, task: withTask });
+    if (/mac/i.test(platform)) return build({ os: 'macOS', shell: 'bash', workspace: workspace, task: withTask });
+    return build({ os: 'Linux', shell: 'bash', workspace: workspace, task: withTask });
   }
 
   function sendPrompt() {
@@ -3516,6 +3517,8 @@
       // message box is there: the app shows the page, or waits for it.
       needs: humanCheck() ? 'human' : '',
       ready: Boolean(findInput()),
+      // This version can send the instructions with the first message.
+      briefs: true,
       hidden: Boolean(document.hidden),
       // The site's own count of this chat's tokens, where it gives one.
       usage: state.config.contextMax && stored.chatId === chatIdFromUrl() && typeof stored.tokens === 'number'
@@ -4017,9 +4020,16 @@
         updateMirror();
         done({ ok: true });
         return;
-      case 'send':
-        sendFromDesktop(payload.text, payload.files, done, 0, payload.wait === true ? 80 : 0);
+      case 'send': {
+        var first = payload.text;
+        // A new chat's first message carries the Agentic instructions.
+        if (payload.brief === true) {
+          if (!state.autoRun || !state.autoRun.unrestricted) { done({ ok: false, message: 'Agentic mode is not on in this chat.' }); return; }
+          first = window.LLM2ShellFirstMessage(withHiddenNote(first), (payload.files || []).map(function (f) { return f.name; }), autoRunAnyPrompt(true));
+        }
+        sendFromDesktop(first, payload.files, done, 0, payload.wait === true ? 80 : 0);
         return;
+      }
       case 'stop':
         done(stopWork());
         return;

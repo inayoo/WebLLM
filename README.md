@@ -132,9 +132,9 @@ result goes back to the AI as an attached file, so it keeps going until the
 task is done.
 
 - **In the desktop app:** pick **Agentic** under the message box (it asks once
-  to confirm), then type the task. For a new chat, choose the site (Gemini,
-  ChatGPT or Claude) above the greeting; WebLLM opens the tab, briefs the AI,
-  waits for "Ready." and sends your message.
+  to confirm), then type the task. For a new chat, choose the AI under
+  **Models**; WebLLM opens the tab and sends your message, with the agent
+  briefing as its second part.
 - **In the browser panel:** turn on **Agentic**, click **Prompt**, send it, then
   give the task.
 
@@ -530,9 +530,9 @@ as soon as it runs.
   Claude, then, for Gemini, its models. Choosing is required for every new
   chat: until you do, Send stays gray and pressing it opens the list. Your
   first message opens a tab on that site, switches it to the model you picked,
-  and, in **Agentic** mode, turns Agentic on, sends the agent briefing, waits
-  for the AI's "Ready.", and then sends your message. In **Chat** mode it just
-  sends the message. In Agentic mode the folder the chat will work in shows
+  and sends your message. New chats start in **Agentic** mode: the message
+  then has two parts, your task and the agent briefing, and the app shows only
+  yours. In **Chat** mode it just sends the message. In Agentic mode the folder the chat will work in shows
   next to the mode switch.
 - **Messages.** Press Enter to send; Gemini's reply streams in as it is
   written. Add files with **+**, by dropping them on the window, or by pasting

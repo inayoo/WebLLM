@@ -64,7 +64,7 @@
     branchMenu: false,
     settingsSection: 'general',
     resultsText: readResultsText(), // site -> true: results go back as text
-    newMode: store.get('llm2shell.newMode') || 'agentic',
+    newMode: 'agentic',    // every new chat starts in Agentic mode
     newModel: null,        // { id, label } chosen on the new chat screen
     newWorkspace: store.get('llm2shell.workspace') || '', // folder new chats open in
     modelCaches: {},       // site -> last model list read from a tab of that site
@@ -434,8 +434,22 @@
   function activeTab() { return state.active ? state.tabs.get(state.active) : null; }
   function hasBriefing(s) {
     var found = false;
-    s.messages.forEach(function (m) { if (m.role === 'user' && AGENT_PROMPT.test(m.markdown || '')) found = true; });
+    s.messages.forEach(function (m) { if (m.role === 'user' && (AGENT_PROMPT.test(m.markdown || '') || firstMessage(m.markdown))) found = true; });
     return found;
+  }
+  // The two parts of a new chat's first message (LLM2ShellFirstMessage in
+  // browser/content/prompt.js), or null for any other message.
+  var FIRST_MESSAGE = /^\s*Task: [\s\S]*?This message has two parts\.[\s\S]*?\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2: system prompt\\?\]\s*(LLM2Shell Agentic mode is active[\s\S]*)$/;
+  function firstMessage(text) {
+    var m = FIRST_MESSAGE.exec(String(text || ''));
+    return m ? { task: m[1] === 'See the attached files.' ? '' : m[1], prompt: m[2] } : null;
+  }
+  // A chat with no messages yet gets its instructions with your first one:
+  // sent alone, they would name the chat after the AI's answer, "Ready".
+  function briefsFirst(key) {
+    var tab = state.tabs.get(key);
+    var s = state.sessions.get(key);
+    return Boolean(tab && s && tab.briefs && !isLocalKey(key) && !s.messages.size && (!tab.chatId || tab.chatId === 'new'));
   }
 
   function selectSession(key) {
@@ -1064,7 +1078,12 @@
     var node;
     if (m.role === 'user') {
       var note = autoNote(m.markdown);
-      if (AGENT_PROMPT.test(m.markdown || '')) {
+      var first = firstMessage(m.markdown);
+      if (first) {
+        node = el('div', 'msg-group');
+        node.appendChild(userBubble(m, first.task, m.files));
+        node.appendChild(sysLine('Agent briefing sent', '', first.prompt));
+      } else if (AGENT_PROMPT.test(m.markdown || '')) {
         node = el('div', 'sys');
         node.appendChild(el('span', 'tag', 'Agent briefing sent'));
         var more = button('Show', '');
@@ -2154,6 +2173,8 @@
     counted.concat(live).forEach(function (m) {
       var text = m.markdown || '';
       if (m.role === 'user' && AGENT_PROMPT.test(text)) { parts.instructions += text.length; return; }
+      var first = m.role === 'user' ? firstMessage(text) : null;
+      if (first) { parts.instructions += text.length - first.task.length; text = first.task; }
       var reminders = text.match(/\(WebLLM: (you can run shell commands|background apps still running|this chat is near)[^)]*\)/g) || [];
       reminders.forEach(function (r) { parts.reminders += r.length; });
       var note = m.role === 'user' ? autoNote(text) : null;
@@ -2912,14 +2933,12 @@
           ensureAgenticBridge().then(function (ok) {
             if (!ok) return;
             state.newMode = 'agentic';
-            store.set('llm2shell.newMode', 'agentic');
             renderComposer();
           });
         });
         return;
       }
       state.newMode = mode;
-      store.set('llm2shell.newMode', mode);
       renderComposer();
       return;
     }
@@ -2947,7 +2966,7 @@
         var s = state.sessions.get(key);
         var t = state.tabs.get(key);
         // Brief Gemini unless this chat already has the instructions.
-        if (s && !hasBriefing(s) && t && !t.busy) {
+        if (s && !hasBriefing(s) && t && !t.busy && !briefsFirst(key)) {
           req(key, 'prompt', {}, 30000).then(function (r) {
             if (!r.ok) toast(r.message || 'Could not send the agent briefing.', true);
             else toast('Agentic mode is on. ' + ai() + ' has its instructions.');
@@ -3138,9 +3157,9 @@
   }
 
   // ------------------------------------------------------------- new chat
-  // The first message on the New chat screen opens a Gemini tab, picks the
-  // model, turns on Agentic mode with the briefing if that mode is chosen,
-  // waits for Gemini's "Ready.", then sends the message.
+  // The first message on the New chat screen opens a tab, picks the model,
+  // turns on Agentic mode if that mode is chosen, then sends the message with
+  // the instructions after it.
   function startNewChat(text, files) {
     var agentic = state.newMode === 'agentic';
     var pending = { text: text, files: files, agentic: agentic, model: state.newModel, workspace: state.newWorkspace, site: state.newSite, stage: 'opening', stageText: 'Opening ' + ai() + '…', tabId: null, key: null, started: Date.now(),
@@ -4444,9 +4463,13 @@
         return reqRetry(key, 'agentic', { on: true });
       }).then(function (r) {
         if (!r.ok) throw new Error(r.message || 'Could not turn on Agentic mode.');
+        // An extension from before this briefs the AI on its own first.
+        p.brief = briefsFirst(key);
+        if (p.brief) return null;
         stage(p, 'Briefing ' + ai() + '…');
         return reqRetry(key, 'prompt', {}, 30000);
       }).then(function (r) {
+        if (p.brief) return true;
         if (!r.ok) throw new Error(r.message || 'Could not send the agent briefing.');
         // A model on this PC may first have to load (tens of GB from disk).
         stage(p, p.site === 'local' && state.localAi.server !== 'running' ? 'Loading ' + ai() + ' on this PC…' : 'Waiting for ' + ai() + '…');
@@ -4459,7 +4482,7 @@
       state.pendingNew = null;
       renderAll();
       if (!p.text.trim() && !p.files.length) return;
-      return sendMessage(key, p.text, p.files, true);
+      return sendMessage(key, p.text, p.files, true, p.brief);
     }).catch(function (error) {
       state.pendingNew = null;
       toast(error.message, true);
@@ -4596,7 +4619,10 @@
   }
 
   // first: a new chat's first message, right after the AI answered the briefing.
-  function sendMessage(key, text, files, first) {
+  // brief: the instructions go with it.
+  function sendMessage(key, text, files, first, brief) {
+    var here = state.tabs.get(key);
+    if (here && here.agentic && briefsFirst(key)) brief = true;
     state.sending = true;
     session(key).sendingAt = Date.now();
     renderComposer();
@@ -4606,6 +4632,7 @@
     })).then(function (payloadFiles) {
       var payload = { text: out.text, files: payloadFiles };
       if (first) payload.wait = true;
+      if (brief) payload.brief = true;
       return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
     }).then(function (reply) {
       if (!reply.ok) {
@@ -5243,7 +5270,7 @@
     });
     document.querySelectorAll('.mode').forEach(function (chip) { chip.onclick = function () { setMode(chip.dataset.mode); }; });
 
-    $('btn-new').onclick = function () { selectSession(null); };
+    $('btn-new').onclick = function () { state.newMode = 'agentic'; selectSession(null); };
     $('btn-workspace').onclick = pickWorkspace;
     $('btn-workspace-clear').onclick = function () { setDefaultFolder(''); };
     $('btn-terminal').onclick = function () { setDrawer(!(state.drawer && state.panel === 'terminal'), 'terminal'); };

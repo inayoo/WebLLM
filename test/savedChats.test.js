@@ -107,6 +107,75 @@ describe('chats kept on this PC', () => {
     expect(store.carry(id, 9, false).match(/\[Earlier chat\]/g)).toHaveLength(1);
   });
 
+  it('takes what the site loads again for what it has, not for new messages', () => {
+    const chats = createSavedChats({ dir });
+    const url = 'https://chat.deepseek.com/a/chat/s/aaa';
+    const tab = { key: '1:1', tabId: 1, site: 'deepseek', url, title: 'Board' };
+    const all = [{ id: 'u0', role: 'user', markdown: 'one' }, { id: 'm1', role: 'model', markdown: 'two', done: true }, { id: 'u2', role: 'user', markdown: 'three' }, { id: 'm3', role: 'model', markdown: 'four', done: true }];
+    const load = (store, messages, whole = true) => { store.tabs([tab]); store.update({ key: '1:1', chatId: 'aaa', reset: true, whole, messages }); };
+    load(chats, all);
+    const [{ id }] = chats.list();
+    const file = path.join(dir, id, 'messages.jsonl');
+    const before = fs.readFileSync(file, 'utf8');
+    // Reloaded, opened in another window, only half there yet, or after a restart.
+    load(chats, all);
+    load(chats, all.slice(0, 2));
+    load(chats, all.slice(2), false);
+    load(createSavedChats({ dir }), all.map((m) => ({ ...m, markdown: m.markdown + ' ' })));
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(chats.list()).toHaveLength(1);
+    expect(chats.get(id).messages.map((m) => m.text)).toEqual(['one', 'two', 'three', 'four']);
+  });
+
+  it('keeps both ways a chat went on, when you go back to the first chat', () => {
+    const chats = createSavedChats({ dir });
+    const at = (c) => 'https://chat.deepseek.com/a/chat/s/' + c;
+    const say = (c, texts) => {
+      chats.tabs([{ key: '1:' + c, tabId: c === 'aaa' ? 1 : 2, site: 'deepseek', url: at(c), title: 'Board', workspace: 'C:\\work' }]);
+      chats.update({ key: '1:' + c, chatId: c, reset: true, whole: true, messages: texts.map((t, i) => ({ id: (i % 2 ? 'm' : 'u') + i, role: i % 2 ? 'model' : 'user', markdown: t, done: true })) });
+    };
+    const texts = (id) => chats.get(id).messages.map((m) => m.text);
+    say('aaa', ['one', 'two']);
+    const [{ id }] = chats.list();
+    chats.carry(id, 2);
+    say('bbb', ['three', 'four']);
+    expect(texts(id)).toEqual(['one', 'two', 'three', 'four']);
+    // Only looking at the first chat: the saved one still goes on in the second.
+    say('aaa', ['one', 'two']);
+    expect(chats.list()).toMatchObject([{ id, url: at('bbb'), count: 4 }]);
+    // Writing there: two chats from here on.
+    say('aaa', ['one', 'two', 'other three', 'other four']);
+    expect(texts(id)).toEqual(['one', 'two', 'three', 'four']);
+    expect(chats.get(id).url).toBe(at('bbb'));
+    const other = chats.byUrl('deepseek', at('aaa'));
+    expect(other).not.toBe(id);
+    expect(chats.byUrl('deepseek', at('bbb'))).toBe(id);
+    expect(chats.get(other)).toMatchObject({ url: at('aaa'), cwd: 'C:\\work', task: 'one' });
+    expect(texts(other)).toEqual(['one', 'two', 'other three', 'other four']);
+    // Both go on by themselves, also after a restart.
+    say('bbb', ['three', 'four', 'five']);
+    const again = createSavedChats({ dir });
+    expect(again.get(id).messages.map((m) => m.text)).toEqual(['one', 'two', 'three', 'four', 'five']);
+    expect(again.get(other).messages).toHaveLength(4);
+    expect(again.past('deepseek', 'bbb').messages.map((m) => m.text)).toEqual(['one', 'two']);
+    expect(again.past('deepseek', 'aaa')).toBeNull();
+  });
+
+  it('keeps the rest of a chat when you change an old message in its first part', () => {
+    const chats = createSavedChats({ dir });
+    const say = (c, list) => {
+      chats.tabs([{ key: '1:' + c, tabId: c === 'aaa' ? 1 : 2, site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/' + c, title: 'Board' }]);
+      chats.update({ key: '1:' + c, chatId: c, reset: true, whole: true, messages: list.map((t, i) => ({ id: (i % 2 ? 'm' : 'u') + i, role: i % 2 ? 'model' : 'user', markdown: t, done: true })) });
+    };
+    say('aaa', ['one', 'two']);
+    const [{ id }] = chats.list();
+    chats.carry(id, 2);
+    say('bbb', ['three', 'four']);
+    say('aaa', ['changed', 'new two']);
+    expect(chats.get(id).messages.map((m) => m.text)).toEqual(['one', 'two', 'three', 'four']);
+    expect(chats.get(chats.byUrl('deepseek', 'https://chat.deepseek.com/a/chat/s/aaa')).messages.map((m) => m.text)).toEqual(['changed', 'new two']);
+  });
+
   it('keeps DeepSeek’s own summary without the request for it', () => {
     const store = createSavedChats({ dir });
     store.tabs([tab('abc')]);

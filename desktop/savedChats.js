@@ -218,6 +218,20 @@ function createSavedChats({ dir, sites = ['deepseek'], now = Date.now }) {
     out.agentic = tab.agentic === true;
     return out;
   }
+  // This chat went on in another one, and now you went on in it here as well:
+  // a saved chat of its own from here on, so that neither way is lost.
+  function branch(meta, page, end) {
+    const { url, title, task, cwd, agentic, commands } = meta;
+    const own = create(meta.site, { title, task, cwd, agentic, ...(typeof commands === 'boolean' ? { commands } : {}), url: String(url).includes(page.chat) ? url : '', pages: [page] });
+    const map = new Map([...body(meta.id)].filter(([n]) => n < end));
+    own.count = map.size;
+    fs.mkdirSync(folder(own.id), { recursive: true });
+    write(path.join(folder(own.id), 'messages.jsonl'), [...map.values()].map((m) => JSON.stringify(m) + '\n').join(''));
+    bodies.set(own.id, map);
+    saveMeta(own);
+    saveMeta({ ...meta, pages: meta.pages.filter((p) => p !== page) });
+    return own;
+  }
   const differs = (meta, more) => Object.keys(more).some((k) => meta[k] !== more[k]);
 
   function flush(key) {
@@ -228,7 +242,20 @@ function createSavedChats({ dir, sites = ['deepseek'], now = Date.now }) {
     if (tab.site === 'deepseek' && !page.whole) return;
     const list = [...page.messages.values()].map((m) => ({ at: indexOf(m.id), m })).filter((x) => x.at !== -1).sort((a, b) => a.at - b.at);
     if (!list.length) return;
-    const { meta, page: here } = ensure(tab.site, page.chatId, tab);
+    let { meta, page: here } = ensure(tab.site, page.chatId, tab);
+    const next = meta.pages[meta.pages.indexOf(here) + 1];
+    if (next) {
+      const old = body(meta.id);
+      const wentOn = list.some(({ at, m }) => {
+        const read = m.role !== 'user' && m.done === false ? null : readMessage(m);
+        if (!read || !read.text) return false;
+        const have = old.get(here.base + at);
+        return here.base + at >= next.base || Boolean(have && read.role === 'user' && !(have.role === read.role && same(have.text, read.text)));
+      });
+      // Only looked at: the saved chat is where it went on.
+      if (!wentOn) { page.dirty = false; return; }
+      try { meta = branch(meta, here, next.base); } catch (_) { page.dirty = true; return; }
+    }
     const map = body(meta.id);
     const lines = [];
     const changes = [];

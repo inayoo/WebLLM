@@ -1767,6 +1767,33 @@ describe('desktop app renderer', () => {
     expect(app.$('.ctx-of').textContent).toBe('of 100K · 3%');
   });
 
+  it('never shows the instructions as a part of your first message, also while the page still draws it', async () => {
+    const app = boot();
+    online(app, [Object.assign({}, TABS[0], { agentic: true, briefs: true, chatId: 'new' }), TABS[1]]);
+    const task = 'Build a kanban board.\n\nThree columns.';
+    const whole = app.win.LLM2ShellFirstMessage(task, [], app.win.LLM2ShellAutoRunAnyPrompt('C:\\work', { task: true }));
+    app.$('#input').value = task;
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+    await app.until(() => app.actions('send').length === 1);
+    expect(app.actions('send')[0].payload).toMatchObject({ text: task, brief: true });
+    const words = () => app.$$('.chat-view:not([hidden]) .msg-user').map((n) => n.textContent.replace(/\s+/g, ''));
+    const steps = [];
+    for (let n = 7; n < whole.length; n += Math.max(9, Math.floor(whole.length / 90))) steps.push(whole.slice(0, n));
+    // From the start, only a later piece, on one line, and at last all of it.
+    for (const text of [...steps, whole.slice(140), whole.replace(/\s+/g, ' '), whole]) {
+      app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [{ id: 'u0', role: 'user', markdown: text, files: [], done: true }] });
+      expect(words()).toEqual(['Buildakanbanboard.Threecolumns.']);
+    }
+    expect(app.$('.sys .tag').textContent).toBe('Agent briefing sent');
+    // A chat opened later, cut off: not what this window sent, but still no instructions.
+    app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: whole.slice(0, whole.indexOf('[Part 2') + 12), files: [], done: true }] });
+    app.$$('.tab-item').find((t) => t.textContent.includes('Trip ideas')).click();
+    expect(words()).toEqual(['Buildakanbanboard.Threecolumns.']);
+    // Your own message that only looks a little like it stays yours.
+    app.event({ type: 'chat.update', key: '1:11', chatId: 'c12', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Task: buy milk', files: [], done: true }] });
+    expect(words()).toEqual(['Task:buymilk']);
+  });
+
   it('shows DeepThink’s reasoning above the reply, and folds it away', () => {
     const app = boot();
     online(app);

@@ -18,11 +18,12 @@ const fs = require('fs');
 const cp = require('child_process');
 const os = require('os');
 const net = require('net');
-const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen, safeStorage } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 const { createSavedChats } = require('./savedChats');
+const { createAccounts } = require('./accounts');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
@@ -70,9 +71,21 @@ function toRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+// Sign-ins you let the app keep. Their passwords never go to the window.
+const accounts = createAccounts({
+  file: path.join(app.getPath('userData'), 'accounts.json'),
+  crypt: safeStorage,
+  onChange: () => { appBrowser.accountsChanged(); toRenderer('accounts:changed', accountsNow()); }
+});
+const accountsNow = () => ({ available: accounts.available(), saving: accounts.saving(), list: accounts.list() });
+ipcMain.handle('accounts:get', () => accountsNow());
+ipcMain.handle('accounts:saving', (_event, on) => accounts.setSaving(on === true));
+ipcMain.handle('accounts:remove', (_event, id) => accounts.remove(String(id || '')));
+ipcMain.handle('accounts:fill', (_event, tabId, id) => appBrowser.fill(tabIdOf(tabId), String(id || '')));
 // The browser inside the app (the Browser panel). The extension loads from the
 // app's own files: the app is not packed into an archive.
 const appBrowser = createAppBrowser({
+  accounts,
   electron: { session, WebContentsView, BrowserWindow, screen, shell },
   extensionDir: path.join(__dirname, '..', 'browser'),
   getWindow: () => win,
@@ -349,6 +362,7 @@ const cli = createCliService({
   // The sandbox as the window last set it, for a bridge started without one.
   sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
   saved: savedChats,
+  accounts,
   chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
   version: app.getVersion(),
   packaged: PACKAGED,

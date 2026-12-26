@@ -2668,6 +2668,7 @@
     { id: 'general', label: 'General' },
     { id: 'replies', label: 'Replies' },
     { id: 'browsers', label: 'Browsers' },
+    { id: 'accounts', label: 'Accounts' },
     { id: 'local', label: 'Local AI' },
     { id: 'appearance', label: 'Appearance' },
     { id: 'about', label: 'About' }
@@ -2682,7 +2683,7 @@
     var panel = el('div', 'set-panel');
     var nav = el('nav', 'set-nav');
     nav.appendChild(el('h2', '', 'Settings'));
-    SETTINGS_SECTIONS.filter(function (sec) { return sec.id !== 'local' || Boolean(api.localAiCheck); }).forEach(function (sec) {
+    SETTINGS_SECTIONS.filter(function (sec) { return sec.id === 'local' ? Boolean(api.localAiCheck) : sec.id === 'accounts' ? Boolean(api.accounts) : true; }).forEach(function (sec) {
       var item = button(sec.label, 'set-nav-item' + (state.settingsSection === sec.id ? ' on' : ''));
       item.onclick = function () { state.settingsSection = sec.id; renderSettings(); layer.querySelector('.set-body').scrollTop = 0; };
       nav.appendChild(item);
@@ -2700,12 +2701,29 @@
     if (section === 'general') settingsGeneral(main);
     else if (section === 'replies') settingsReplies(main);
     else if (section === 'browsers') settingsBrowsers(main);
+    else if (section === 'accounts') settingsAccounts(main);
     else if (section === 'local') settingsLocal(main);
     else if (section === 'appearance') settingsAppearance(main);
     else main.appendChild(githubCard());
     panel.appendChild(main);
     layer.appendChild(panel);
     main.scrollTop = scrollTop;
+  }
+
+  function settingsAccounts(panel) {
+    var box = el('section', 'set-section');
+    box.appendChild(el('p', 'set-lead', accounts.available ? 'DeepSeek’s sign-in page in the app and in webllm offers these accounts, and fills in the one you pick.'
+      : 'This computer does not offer encryption, so WebLLM keeps no passwords.'));
+    if (accounts.available) {
+      box.appendChild(settingRow('Save email and password', 'When you sign in to DeepSeek. Encrypted by Windows for your user.',
+        settingSwitch(accounts.saving, 'Save email and password', function (on) { api.accountsSaving(on); })));
+      accounts.list.forEach(function (a) {
+        var remove = button('Remove', 'btn small', 'Forget this account');
+        remove.onclick = function () { api.accountRemove(a.id); };
+        box.appendChild(settingRow(a.email, SITES[a.site] ? SITES[a.site].name : '', remove));
+      });
+    }
+    panel.appendChild(box);
   }
 
   function settingsReplies(panel) {
@@ -4471,6 +4489,7 @@
       $('need-title').textContent = needText(need, page.site);
       $('need-host').textContent = splitUrl(page.url).host;
     }
+    renderNeedAccounts(show);
     if (show === needShown) return;
     needShown = show;
     $('need').hidden = show == null;
@@ -4479,6 +4498,45 @@
     renderTabCheck();
     renderBrowserPanel();
     if (show == null) $('input').focus();
+  }
+  // Sign-ins the app keeps for you (desktop/accounts.js). Only their emails
+  // come here: the app itself puts a password into the page.
+  var accounts = { available: false, saving: false, list: [] };
+  function setAccounts(now) {
+    accounts = now || accounts;
+    renderNeedAccounts(needShown);
+    if (settingsOpen() && state.settingsSection === 'accounts') renderSettings();
+  }
+  if (api.accounts) { api.accounts().then(setAccounts, function () { /* none to offer */ }); api.onAccounts(setAccounts); }
+  function renderNeedAccounts(id) {
+    var box = $('need-accounts');
+    var page = id != null ? state.appViews.get(id) : null;
+    var offer = Boolean(page && page.form && accounts.available);
+    var list = offer ? accounts.list.filter(function (a) { return a.site === page.site; }) : [];
+    var sig = offer ? JSON.stringify([id, accounts.saving, list.map(function (a) { return a.id; })]) : '';
+    if ((box.dataset.sig || '') === sig) return;
+    box.dataset.sig = sig;
+    box.hidden = !offer;
+    box.innerHTML = '';
+    if (offer) {
+      if (list.length) {
+        var row = el('div', 'need-list');
+        list.forEach(function (a) {
+          var pick = button(a.email, '', 'Fill in this account');
+          pick.onclick = function () { api.accountFill(id, a.id).then(function (r) { if (!r.ok) toast(r.message, true); }); };
+          row.appendChild(pick);
+        });
+        box.appendChild(row);
+      }
+      box.appendChild(savingRow('need-save'));
+    }
+    syncAppView();
+  }
+  function savingRow(cls) {
+    var row = el('div', cls);
+    row.appendChild(el('span', '', 'Save email and password'));
+    row.appendChild(settingSwitch(accounts.saving, 'Save email and password', function (on) { api.accountsSaving(on); }));
+    return row;
   }
   // Not now: the bar above the message box opens the window again. A new chat
   // that has not started is called off, with its message back in the box.

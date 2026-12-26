@@ -16,11 +16,15 @@ function fakeElectron() {
   class WebContents {
     constructor() {
       this.id = ++nextId; this.url = ''; this.title = ''; this.handlers = {}; this.destroyed = false;
+      this.heard = {};
+      this.ipc = { on: (name, fn) => { this.heard[name] = fn; } };
       this.history = { back: false, forward: false };
       this.navigationHistory = { canGoBack: () => this.history.back, canGoForward: () => this.history.forward, goBack: () => { this.went = 'back'; }, goForward: () => { this.went = 'forward'; } };
     }
     on(name, fn) { (this.handlers[name] = this.handlers[name] || []).push(fn); }
     fire(name) { (this.handlers[name] || []).forEach((fn) => fn()); }
+    send(channel, state) { this.told = state; }
+    executeJavaScriptInIsolatedWorld(world, [{ code }]) { return new Promise((resolve) => { (this.ran = this.ran || []).push({ world, code, resolve }); }); }
     setWindowOpenHandler(fn) { this.openHandler = fn; }
     loadURL(url) { this.url = url; return Promise.resolve(); }
     getURL() { return this.url; }
@@ -65,11 +69,11 @@ function fakeElectron() {
   return { electron, log, main };
 }
 
-function setup(saved) {
+function setup(saved, accounts) {
   const fake = fakeElectron();
   const events = [];
   const store = { list: saved || [], writes: 0, read() { return this.list; }, write(list) { this.list = list; this.writes++; } };
-  const browser = createAppBrowser({ electron: fake.electron, extensionDir: 'C:\\app\\browser', getWindow: () => fake.main, emit: (s) => events.push(s), store });
+  const browser = createAppBrowser({ electron: fake.electron, extensionDir: 'C:\\app\\browser', getWindow: () => fake.main, emit: (s) => events.push(s), store, accounts });
   return { ...fake, events, browser, store, host: () => fake.log.windows[1] };
 }
 
@@ -298,6 +302,58 @@ describe('the browser inside the app', () => {
     t.browser.popup(a.tabId, 'Sign in to DeepSeek');
     t.browser.close(a.tabId);
     expect(t.log.windows.at(-1).destroyed).toBe(true);
+  });
+
+  it('offers saved accounts over the sign-in form, and keeps one only once it has worked', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const kept = [];
+    let saving = false;
+    let t;
+    const accounts = {
+      available: () => true, saving: () => saving,
+      setSaving: (on) => { saving = on; t.browser.accountsChanged(); return true; },
+      list: () => [{ id: 'one', site: 'deepseek', email: 'a@example.com' }],
+      open: (id) => (id === 'one' ? { site: 'deepseek', email: 'a@example.com', password: 'secret' } : null),
+      save: (a) => { kept.push(a); return true; }
+    };
+    t = setup([], accounts);
+    const { tabId } = await t.browser.open('deepseek', undefined, { own: true });
+    const view = t.host().contentView.children[0];
+    const wc = view.webContents;
+    const go = (url) => { wc.url = url; wc.fire('did-navigate-in-page'); };
+    t.browser.popup(tabId, 'Sign in to DeepSeek');
+    const head = t.log.windows.at(-1).webContents;
+    head.heard['need:ready']();
+    expect(head.told).toEqual({ offer: false, list: [], saving: false });
+    const low = view.bounds.y;
+    expect(await t.browser.fill(tabId, 'one')).toMatchObject({ ok: false }); // not the form
+    go('https://chat.deepseek.com/sign_in');
+    expect(head.told).toEqual({ offer: true, list: [{ id: 'one', email: 'a@example.com' }], saving: false });
+    expect(view.bounds.y).toBeGreaterThan(low);
+    expect(t.browser.list()[0].form).toBe(true);
+    expect(wc.ran).toBeUndefined(); // saving is off: nothing listens in the page
+    // You pick one: only the page gets its password.
+    head.heard['need:fill']({}, 'one');
+    expect(wc.ran).toHaveLength(1);
+    expect(wc.ran[0].code).toContain('secret');
+    wc.ran[0].resolve(true);
+    expect(await t.browser.fill(tabId, 'gone')).toMatchObject({ ok: false });
+    expect(JSON.stringify([t.events, head.told, t.browser.list()])).not.toContain('secret');
+    // Saving on: a try that fails is not kept, nor one by another way in.
+    head.heard['need:saving']({}, true);
+    expect(head.told.saving).toBe(true);
+    wc.ran.at(-1).resolve({ email: 'b@example.com', password: 'wrong' });
+    await wait(5);
+    wc.ran.at(-1).resolve({ other: true });
+    await wait(5);
+    wc.ran.at(-1).resolve({ email: 'b@example.com', password: 'right' });
+    await wait(5);
+    expect(kept).toEqual([]);
+    go('https://chat.deepseek.com/');
+    await wait(1300);
+    expect(kept).toEqual([{ site: 'deepseek', email: 'b@example.com', password: 'right' }]);
+    expect(head.told.offer).toBe(false);
+    expect(view.bounds.y).toBe(low);
   });
 
   it('keeps the chats of the webllm command apart from the app’s own', async () => {

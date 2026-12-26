@@ -54,6 +54,14 @@ webllm -p --chat "explain this error" -f error.log
 - A chat that goes on in another DeepSeek account starts with a summary and the
   last messages, not all of it. Files you attached do not go along.
 
+## Saved accounts
+
+DeepSeek's sign-in window has the switch **Save email and password**, off at
+first. With it on, WebLLM keeps what you sign in with, once it has worked,
+encrypted by Windows for your user. Next time, click the account at the top of
+the window: it fills in the fields, and you press Log in. `/accounts` lists them
+and forgets one. Signing in with Google or Apple is not saved.
+
 ## Saved chats
 
 DeepSeek chats are kept on this computer, in `~/.WebLLM/chats`, one folder per

@@ -10,8 +10,9 @@
  * small window, and goes away once that is done.
  *
  * From the terminal: hello, open, login, send, queue, unqueue, stop, run,
- * switch, chats. To it: hello, status, need, opened, state, sent, delivered, reply,
- * run, output, ran, notice, held, moved, done, error, chats.
+ * switch, chats, accounts, forget. To it: hello, status, need, opened, state, sent, delivered, reply,
+ * run, output, ran, notice, held, moved, done, error,
+ * chats, accounts.
  *
  * Chats are kept on this PC (savedChats.js). One that the DeepSeek account you
  * are signed in to does not have goes on in a new chat: what was saved of it
@@ -55,6 +56,7 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
  * @param {() => boolean} deps.hasWindow
  * @param {() => object} deps.sandbox  { enabled, defaultRoot } as last set in the window
  * @param {object} deps.saved  desktop/savedChats.js
+ * @param {object} [deps.accounts]  the saved sign-ins (accounts.js); the terminal gets their emails
  * @param {() => string} deps.chatsFile  where chats from before they were saved are listed
  * @param {() => void} deps.onIdle
  */
@@ -612,6 +614,10 @@ function createCliService(deps) {
         case 'switch': guard(() => chat.flip(String(msg.id || ''), msg.on === true)); break;
         // Only what this chat started.
         case 'stopapp': { const tab = chat.tab(); if (tab && apps.some((a) => a.id === msg.id && a.key === tab.key)) getBridge().send({ type: 'app.stop', id: msg.id, reqId: 'cli_stop' }); break; }
+        case 'accounts': case 'forget':
+          if (msg.type === 'forget' && deps.accounts) deps.accounts.remove(String(msg.id || ''));
+          chat.send({ type: 'accounts', saving: Boolean(deps.accounts && deps.accounts.saving()), accounts: deps.accounts ? deps.accounts.list(SITE).map(({ id, email }) => ({ id, email })) : [] });
+          break;
         case 'chats': chat.send({ type: 'chats', chats: earlier(msg.cwd ? String(msg.cwd) : undefined).slice(0, 200).map((c) => ({ url: c.url || c.id, title: c.title, task: c.task, cwd: c.cwd || '', agentic: c.agentic, at: c.at })) }); break;
         default: break;
       }

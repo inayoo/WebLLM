@@ -256,6 +256,7 @@ class Tui {
       case 'held': this.held = msg; script.held(); break;
       case 'done': this.turnDone(msg); break;
       case 'signedin': script.note('You are signed in to DeepSeek.'); break;
+      case 'accounts': if (this.onAccounts) { this.onAccounts(msg); this.onAccounts = null; } break;
       case 'chats': if (this.onChats) this.onChats(msg.chats); break;
       case 'error':
         this.opening = false;
@@ -591,6 +592,16 @@ class Tui {
         const ok = await copy(script.answer);
         script.note(ok ? 'Copied.' : 'Could not copy.');
         this.draw();
+        return;
+      }
+      case 'accounts': {
+        const connection = await this.link();
+        if (!connection) return;
+        const { accounts } = await new Promise((resolve) => { this.onAccounts = resolve; connection.send({ type: 'accounts' }); });
+        if (!accounts.length) { this.flash('No account is saved. The sign-in window has a switch for it'); this.draw(); return; }
+        const id = await this.ask([this.st.bold('Saved accounts'), this.st.dim('The sign-in window fills in the one you click there.')],
+          [{ label: 'Keep them all', value: null }, ...accounts.map((a) => ({ label: 'Forget ' + clean(a.email), value: a.id }))]);
+        if (id) { connection.send({ type: 'forget', id }); this.flash('Forgotten'); this.draw(); }
         return;
       }
       case 'login':

@@ -925,6 +925,13 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 .need-close { width: 30px; height: 30px; flex: none; }
 .need-close:hover:not(:disabled) { background: var(--surface-3); }
 .need-close svg { width: 16px; height: 16px; }
+/* Over a sign-in form: the saved accounts, and whether this one is kept. */
+.need-accounts { padding: 0 6px 0 10px; }
+.need-accounts[hidden] { display: none; }
+.need-list { display: flex; align-items: center; gap: 8px; height: 40px; overflow-x: auto; scrollbar-width: none; }
+.need-list > button { flex: none; max-width: 240px; height: 30px; padding: 0 12px; border-radius: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--blue); background: rgba(168, 199, 250, 0.1); }
+.need-list > button:hover { background: rgba(168, 199, 250, 0.18); }
+.need-save { display: flex; align-items: center; justify-content: space-between; height: 40px; font-size: 13.5px; color: var(--text-2); }
 .need-page { flex: 1; min-height: 0; border-radius: 12px; background: #ffffff; }
 @keyframes need-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .need { animation: none; } }

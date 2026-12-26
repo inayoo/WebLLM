@@ -448,6 +448,26 @@ describe('the chat’s window', () => {
     fs.rmSync(here, { recursive: true, force: true });
   });
 
+  it('lists the saved accounts, and forgets the one you pick', async () => {
+    const t = chat({ columns: 100 });
+    t.tui.command('accounts');
+    await t.key('x');
+    expect(t.sent.at(-1)).toEqual({ type: 'accounts' });
+    t.say({ type: 'accounts', saving: true, accounts: [{ id: 'one', email: 'a@example.com' }, { id: 'two', email: 'b@example.com' }] });
+    await t.key('x');
+    expect(t.lower()).toContain('› Keep them all');
+    await t.key('down');
+    await t.key('down');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toEqual({ type: 'forget', id: 'two' });
+    t.tui.command('accounts');
+    await t.key('x');
+    t.say({ type: 'accounts', saving: false, accounts: [] });
+    await t.key('x');
+    expect(t.sent.at(-1)).toEqual({ type: 'accounts' });
+    expect(t.lower()).toContain('No account is saved');
+  });
+
   it('shows a saved chat that goes on in another account, without what goes along', () => {
     const t = chat();
     t.say({ type: 'opened', agentic: true, moved: true, carried: true, history: [{ role: 'user', markdown: 'Add a box\n\n[Earlier chat]\nSecret\n[End of earlier chat]' }, { role: 'model', markdown: 'Added.' }] });
@@ -596,7 +616,9 @@ describe('the app’s side of the command', () => {
       close: (id) => { log.closed.push(id); pages.delete(id); }
     };
     const pipe = pipePath({ home: 'test' + process.pid + '-' + (seq++) + '-' + Math.random() });
+    const accounts = [{ id: 'one', site: 'deepseek', email: 'a@example.com', secret: 'x', usedAt: 1 }];
     const service = createCliService({
+      accounts: { saving: () => true, list: () => accounts, remove: (id) => { accounts.splice(accounts.findIndex((a) => a.id === id), 1); } },
       appBrowser, getBridge: () => bridge, version: '1', pipe, hasWindow: () => window,
       startBridge: async () => { log.started = true; setTimeout(up, 5); return { ok: true }; },
       restartBridge: async () => { log.restarts++; bridge.status = { state: 'offline' }; allowAny = true; setTimeout(up, 150); return { ok: true }; },
@@ -618,7 +640,7 @@ describe('the app’s side of the command', () => {
       };
       return { got, until, socket, send: (m) => writeMessage(socket, m) };
     };
-    return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir, saved };
+    return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir, saved, accounts };
   }
 
   it('starts the bridge, opens a chat in the folder with commands allowed, and answers', async () => {
@@ -738,6 +760,17 @@ describe('the app’s side of the command', () => {
     c.send({ type: 'run', command: 'Remove-Item C:\\Windows\\x', lang: 'powershell' });
     await new Promise((r) => setTimeout(r, 30));
     expect(t.log.requests.at(-1)).toEqual(['run', { command: 'Remove-Item C:\\Windows\\x', lang: 'powershell' }]);
+  });
+
+  it('tells the terminal the emails of the saved accounts, never a password', async () => {
+    const t = await setup();
+    const c = await t.client();
+    c.send({ type: 'accounts' });
+    const first = await c.until('accounts');
+    expect(first).toEqual({ type: 'accounts', saving: true, accounts: [{ id: 'one', email: 'a@example.com' }] });
+    c.send({ type: 'forget', id: 'one' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.accounts).toEqual([]);
   });
 
   it('remembers its chats by folder, and goes back to one', async () => {

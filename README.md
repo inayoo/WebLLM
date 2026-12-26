@@ -290,6 +290,13 @@ unless the sandbox is off in WebLLM. `--chat` runs no commands at all.
 If DeepSeek wants you to sign in or to confirm you are human, a small window
 opens. WebLLM itself does not have to be open.
 
+**Saved accounts.** The sign-in window, here and in the app, has the switch
+**Save email and password** (off at first). Accounts you sign in with are then
+offered the next time: click one and it fills in the fields, and you press Log
+in. The passwords are encrypted by Windows for your user, stay on this PC, and
+are never shown again. **Settings → Accounts** or `/accounts` removes one. This
+is for DeepSeek's email sign-in, not Google's or Apple's.
+
 Type `/` for the commands, `@` to add a file and `!` to run a command yourself.
 Some of the commands:
 
@@ -303,6 +310,7 @@ Some of the commands:
 | `/attach`, `/cd` | Sends a file or picture along, works in another folder |
 | `/mode` | Lets DeepSeek run commands, or only chat (shift+tab) |
 | `/apps` | What DeepSeek left running, to stop it |
+| `/accounts` | The saved sign-ins, to forget one |
 | `/docs`, `/help` | The guide with known issues, and the keys |
 
 The line under the message box shows DeepThink, Search, whether commands run, the

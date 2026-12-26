@@ -15,6 +15,7 @@
  */
 
 const path = require('path');
+const { WATCH, fillScript } = require('./accounts');
 
 const PARTITION = 'persist:webllm-app';
 // Where a new chat starts on each site that can run in the app.
@@ -38,7 +39,14 @@ const PARK_SIZE = { width: 1200, height: 860 };
 const OCCLUSION_SWITCH = ['disable-features', 'CalculateNativeWinOcclusion'];
 // The small window a page opens in by itself when it needs you (the `webllm`
 // command: a sign-in, a human check). The page fills it under its title.
-const POPUP = { width: 460, height: 660, head: 56, edge: 8 };
+const POPUP = { width: 460, height: 660, head: 56, edge: 8, row: 40 };
+// Where a site takes an email and a password on its own address: those can be
+// kept and filled in.
+const FORM_PATHS = { deepseek: /^\/sign_in\b/ };
+const WORLD = 1001; // the app's own scripts in a page, out of reach of the page's
+function signInForm(site, url) {
+  try { return sameSite(site, url) && Boolean(FORM_PATHS[site]) && FORM_PATHS[site].test(new URL(url).pathname); } catch (_) { return false; }
+}
 
 function parkPosition(displays) {
   const left = Math.min(0, ...displays.map((d) => d.bounds.x));
@@ -100,8 +108,9 @@ function validBounds(b) {
  * @param {() => object|null} deps.getWindow  the app's main window
  * @param {(state: object) => void} deps.emit  page changes, for the panel
  * @param {object} [deps.store]  { read(): Array, write(list) } for chats kept across restarts
+ * @param {object} [deps.accounts]  the saved sign-ins (accounts.js)
  */
-function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon }) {
+function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon, accounts }) {
   const { session, WebContentsView, BrowserWindow, screen, shell } = electron;
   // tabId (webContents id) -> { view, site, own, popup }. own: a chat of the
   // `webllm` command, not one of the app's: it is not reopened at the next
@@ -124,6 +133,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     const url = wc.getURL();
     if (pageNeeds(entry.site, url, '') === 'signin') {
       entry.signin = true;
+      if (signInForm(entry.site, url)) watchForm(entry, wc); else entry.typed = null;
       clearTimeout(entry.settled);
       entry.settled = null;
       return;
@@ -142,6 +152,9 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
       if (wc.isDestroyed()) return;
       entry.signin = false;
       save();
+      // It worked: now it may be kept, if you asked for that.
+      if (entry.typed && accounts && accounts.saving()) accounts.save({ site: entry.site, ...entry.typed });
+      entry.typed = null;
       const go = (e, page) => { e.until = Date.now() + LOST_MS; return page.loadURL(e.home).catch(() => { /* reported through the page state */ }); };
       if (entry.home !== wc.getURL()) go(entry, wc);
       for (const other of views.values()) {
@@ -153,6 +166,43 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
         go(other, page);
       }
     }, SIGNED_IN_MS);
+  }
+  // While saving is on: what you sign in with, held until it has worked.
+  async function watchForm(entry, wc) {
+    if (!accounts || !accounts.saving() || entry.watch) return;
+    const mine = entry.watch = {};
+    try {
+      for (;;) {
+        const got = await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: WATCH }]);
+        if (entry.watch !== mine || !got) return;
+        entry.typed = accounts.saving() && got.password ? { email: String(got.email), password: String(got.password) } : null;
+        if (!accounts.saving() || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) break;
+      }
+    } catch (_) { /* the page went away */ }
+    if (entry.watch === mine) entry.watch = null;
+  }
+  // Puts a saved account into the sign-in page. You press its button yourself.
+  async function fill(tabId, id) {
+    const entry = views.get(tabId);
+    const wc = entry && entry.view.webContents;
+    if (!wc || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) return { ok: false, message: 'The sign-in page is not open.' };
+    const account = accounts && accounts.open(id);
+    if (!account || account.site !== entry.site) return { ok: false, message: 'That account could not be read. Sign in yourself, and save it again.' };
+    let done = false;
+    try { done = await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: fillScript(new URL(SITE_URLS[entry.site]).hostname, account.email, account.password) }]); } catch (_) { /* said below */ }
+    if (done !== true) return { ok: false, message: 'The page does not show its email and password fields.' };
+    wc.focus();
+    return { ok: true };
+  }
+  // Saving was turned on or off, or an account came or went.
+  function accountsChanged() {
+    for (const entry of views.values()) {
+      const wc = entry.view.webContents;
+      if (wc.isDestroyed()) continue;
+      if (!accounts.saving()) entry.typed = null;
+      if (signInForm(entry.site, wc.getURL())) watchForm(entry, wc);
+      headPopup(entry);
+    }
   }
   // The browser writes a sign-in to disk only some time later. Do it now: it
   // must outlast a crash or a power cut.
@@ -239,9 +289,10 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     const nav = wc.navigationHistory || wc;
     follow(entry, wc);
     persist();
+    headPopup(entry);
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
-      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()), lost: entry.lost, own: entry.own, popup: Boolean(entry.popup),
+      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()), lost: entry.lost, own: entry.own, popup: Boolean(entry.popup), form: signInForm(entry.site, wc.getURL()),
       canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
     });
   }
@@ -259,14 +310,15 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     const wc = view.webContents;
     const tabId = wc.id;
     if (!own) kept = true;
-    views.set(tabId, { view, site, home: url, signin: false, settled: null, until: Date.now() + LOST_MS, lost: '', own, popup: null });
+    views.set(tabId, { view, site, home: url, signin: false, settled: null, until: Date.now() + LOST_MS, lost: '', own, popup: null, watch: null, typed: null });
     // Links that open a new window go to the user's browser.
     wc.setWindowOpenHandler(({ url: target }) => {
       if (/^https?:\/\//i.test(target)) shell.openExternal(target);
       return { action: 'deny' };
     });
     const update = () => report(tabId);
-    ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'].forEach((name) => wc.on(name, update));
+    ['did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'].forEach((name) => wc.on(name, update));
+    wc.on('did-navigate', () => { const entry = views.get(tabId); if (entry) entry.watch = null; update(); }); // a new page: nothing listens in it yet
     wc.on('destroyed', () => {
       const gone = views.get(tabId);
       if (gone) clearTimeout(gone.settled);
@@ -305,6 +357,18 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     entry.popup = null;
     if (own && !own.isDestroyed()) own.destroy();
   }
+  // The head of the small window, over a sign-in form: the accounts to fill
+  // in, and if this one is to be kept.
+  function headPopup(entry) {
+    const own = entry.popup;
+    const wc = entry.view.webContents;
+    if (!own || own.isDestroyed() || wc.isDestroyed()) return;
+    const offer = Boolean(accounts && accounts.available() && signInForm(entry.site, wc.getURL()));
+    const list = offer ? accounts.list(entry.site).map(({ id, email }) => ({ id, email })) : [];
+    const head = POPUP.head + (offer ? POPUP.row : 0) + (list.length ? POPUP.row : 0);
+    entry.view.setBounds({ x: POPUP.edge, y: head, width: POPUP.width - 2 * POPUP.edge, height: POPUP.height - head - POPUP.edge });
+    own.webContents.send('need:accounts', { offer, list, saving: offer && accounts.saving() });
+  }
   // Opens a page in a small window of its own, in the middle of the screen and
   // over other programs. onClosed: you closed it without finishing.
   function popup(tabId, title, onClosed) {
@@ -316,14 +380,17 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
       width: POPUP.width, height: POPUP.height, useContentSize: true, center: true, show: false,
       resizable: false, minimizable: false, maximizable: false, fullscreenable: false, alwaysOnTop: true,
       frame: false, title, icon, backgroundColor: '#282a2c',
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, 'needPreload.js') }
     });
     entry.popup = own;
     for (const w of [getWindow(), host]) {
       if (w && !w.isDestroyed()) { try { w.contentView.removeChildView(entry.view); } catch (_) {} }
     }
     own.contentView.addChildView(entry.view);
-    entry.view.setBounds({ x: POPUP.edge, y: POPUP.head, width: POPUP.width - 2 * POPUP.edge, height: POPUP.height - POPUP.head - POPUP.edge });
+    const ipc = own.webContents.ipc;
+    ipc.on('need:ready', () => headPopup(entry));
+    ipc.on('need:fill', (_event, id) => { fill(tabId, String(id || '')); });
+    ipc.on('need:saving', (_event, on) => { if (accounts) accounts.setSaving(on === true); });
     // The page moves back out of the window before it goes, or it would go too.
     const putAway = () => {
       if (entry.popup !== own) return;
@@ -387,7 +454,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
       const { site, own, popup: small } = views.get(tabId);
       const url = wc.isDestroyed() ? '' : wc.getURL();
       const title = wc.isDestroyed() ? '' : wc.getTitle();
-      return { tabId, site, url, title, needs: pageNeeds(site, url, title), lost: views.get(tabId).lost, own, popup: Boolean(small) };
+      return { tabId, site, url, title, needs: pageNeeds(site, url, title), lost: views.get(tabId).lost, own, popup: Boolean(small), form: signInForm(site, url) };
     });
   }
 
@@ -402,7 +469,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     host = null;
   }
 
-  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
+  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, accountsChanged, has: (tabId) => views.has(tabId) };
 }
 
-module.exports = { createAppBrowser, sameSite, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };
+module.exports = { createAppBrowser, sameSite, signInForm, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

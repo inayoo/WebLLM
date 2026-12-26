@@ -771,7 +771,8 @@
   function renderWelcome() {
     var main = $('main');
     var s = activeSession();
-    var empty = !s || !s.messages.size;
+    var tab = activeTab();
+    var empty = !s || (!s.messages.size && !(tab && tab.queued));
     main.classList.toggle('empty', empty);
     var title = $('welcome-title');
     var note = $('welcome-note');
@@ -4492,20 +4493,26 @@
     return Boolean(tab && (tab.busy || tab.working));
   }
 
+  // Shown as a message of yours, always last in the chat, until it goes.
   function renderQueued(tab) {
     var box = $('queued');
     var q = tab && tab.queued;
+    var sig = q ? tab.key + '|' + JSON.stringify([q.text, q.files]) : '';
+    if ((box.dataset.sig || '') === sig) return;
+    box.dataset.sig = sig;
     box.hidden = !q;
     box.innerHTML = '';
     if (!q) return;
-    box.appendChild(el('span', 'q-label', 'Queued'));
-    var text = el('div', 'q-text', q.text || '');
-    if (q.files && q.files.length) text.appendChild(el('div', 'q-files', q.files.join(', ')));
-    box.appendChild(text);
-    var cancel = button('×', '', 'Remove the queued message');
+    var node = userBubble(null, q.text || '', q.files);
+    var line = el('div', 'sys');
+    line.appendChild(el('span', 'tag', 'Queued'));
+    var cancel = button('Cancel', '', 'Remove the queued message');
     cancel.onclick = function () { tabRequest('unqueue'); };
-    box.appendChild(cancel);
+    line.appendChild(cancel);
+    node.appendChild(line);
+    box.appendChild(node);
     box.title = 'Sent together with ' + ai() + '’s next step, or on its own when ' + ai() + ' is idle';
+    scrollToBottom(true);
   }
 
   function queueMessage(key, text, files) {

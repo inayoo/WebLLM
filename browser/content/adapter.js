@@ -3512,6 +3512,10 @@
       // Something on the page the user should look at (an error, signed
       // out, no message box), and whether the tab is in the background.
       problem: pageProblem(),
+      // 'human' while the site asks whether you are human, and whether its
+      // message box is there: the app shows the page, or waits for it.
+      needs: humanCheck() ? 'human' : '',
+      ready: Boolean(findInput()),
       hidden: Boolean(document.hidden),
       // The site's own count of this chat's tokens, where it gives one.
       usage: state.config.contextMax && stored.chatId === chatIdFromUrl() && typeof stored.tokens === 'number'

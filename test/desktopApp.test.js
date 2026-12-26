@@ -707,6 +707,122 @@ describe('desktop app renderer', () => {
       expect(app.$('#browser-empty').hidden).toBe(false);
     });
 
+    describe('a page that needs you', () => {
+      const spot = { left: 400, top: 120, width: 444, height: 620 };
+      const PAGE = { tabId: 21, site: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/abc' };
+      const shown = (app) => app.requests.filter((r) => r.type === 'appBrowserShow').at(-1);
+      const start = async (options = {}, tabs = [APP_TAB]) => {
+        const app = boot({ appBrowser: true, ...options });
+        online(app, tabs);
+        app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
+        app.$('#need-page').getBoundingClientRect = () => spot;
+        await app.flush();
+        return app;
+      };
+
+      it('opens by itself over the blurred chat, and closes when you are done', async () => {
+        const app = await start({ appViews: [PAGE] });
+        const need = app.$('#need');
+        expect(need.hidden).toBe(true);
+        app.event({ type: 'tabs', tabs: [{ ...APP_TAB, needs: 'human', problem: 'DeepSeek asks…' }] });
+        await app.until(() => !need.hidden);
+        expect(app.$('#need-title').textContent).toBe('Confirm you are human');
+        expect(app.$('#need-host').textContent).toBe('chat.deepseek.com');
+        expect(shown(app)).toEqual({ type: 'appBrowserShow', tabId: 21, bounds: { x: 400, y: 120, width: 444, height: 620 } });
+        expect(app.$('#composer').hasAttribute('inert')).toBe(true);
+        expect(app.$('#tab-check').hidden).toBe(true);
+        // The Browser panel does not take the page back.
+        app.$('#btn-browser').click();
+        expect(app.$('#browser-empty').textContent).toBe('The page is open over the chat');
+        expect(shown(app)).toMatchObject({ tabId: 21, bounds: { x: 400 } });
+        app.$('#btn-browser').click();
+        app.event({ type: 'tabs', tabs: [APP_TAB] });
+        expect(need.hidden).toBe(true);
+        expect(app.$('#composer').hasAttribute('inert')).toBe(false);
+        expect(shown(app)).toMatchObject({ tabId: null });
+      });
+
+      it('can be put away, and the bar opens it again', async () => {
+        const app = await start({ appViews: [PAGE] });
+        app.page({ ...PAGE, url: 'https://chat.deepseek.com/sign_in', needs: 'signin' });
+        await app.until(() => !app.$('#need').hidden);
+        expect(app.$('#need-title').textContent).toBe('Sign in to DeepSeek');
+        app.$('#need-close').click();
+        expect(app.$('#need').hidden).toBe(true);
+        expect(shown(app)).toMatchObject({ tabId: null });
+        const bar = app.$('#tab-check');
+        await app.until(() => !bar.hidden);
+        expect(bar.textContent).toContain('Sign in to DeepSeek.');
+        [...bar.querySelectorAll('button')].find((b) => b.textContent === 'Show the page').click();
+        expect(app.$('#need').hidden).toBe(false);
+        // Another chat is not covered.
+        app.event({ type: 'tabs', tabs: [{ ...APP_TAB }, TABS[0]] });
+        app.$$('.tab-item').find((i) => i.textContent.includes('Fix login')).click();
+        expect(app.$('#need').hidden).toBe(true);
+      });
+
+      it('does not open for a sign-in address the page only passes through, or a chat in another browser', async () => {
+        const app = await start({ appViews: [PAGE] });
+        app.page({ ...PAGE, needs: 'signin' });
+        app.page({ ...PAGE, needs: '' });
+        await new Promise((r) => setTimeout(r, 900));
+        expect(app.$('#need').hidden).toBe(true);
+        const outside = await start({}, [{ ...TABS[0], needs: 'human', problem: 'Gemini asks you to confirm that you are human.' }]);
+        await outside.until(() => !outside.$('#tab-check').hidden);
+        expect(outside.$('#need').hidden).toBe(true);
+        expect(outside.$('#tab-check').textContent).toContain('Open the tab');
+      });
+
+      it('keeps a new chat’s message until you have signed in', async () => {
+        const app = await start({ consent: true, appChats: true }, []);
+        pickSite(app, 'deepseek');
+        app.$('.mode[data-mode=chat]').click();
+        app.$('#input').value = 'Hi';
+        app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+        await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
+        await app.flush();
+        app.page({ ...PAGE, url: 'https://chat.deepseek.com/sign_in', needs: 'signin' });
+        app.event({ type: 'tabs', tabs: [{ ...APP_TAB, ready: false }] });
+        await app.until(() => !app.$('#need').hidden);
+        expect(app.actions('send')).toHaveLength(0);
+        app.page({ ...PAGE, url: 'https://chat.deepseek.com/', needs: '' });
+        app.event({ type: 'tabs', tabs: [{ ...APP_TAB, ready: true }] });
+        await app.until(() => app.actions('send').length === 1);
+        expect(app.$('#need').hidden).toBe(true);
+        expect(app.actions('send')[0].payload.text).toBe('Hi');
+      });
+
+      it('calls the new chat off when you put the sign-in away, with the message back in the box', async () => {
+        const app = await start({ consent: true, appSites: { chatgpt: true } }, []);
+        pickSite(app, 'chatgpt');
+        app.$('#input').value = 'Hi';
+        app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+        await app.until(() => app.requests.some((r) => r.type === 'appBrowserOpen'));
+        await app.flush();
+        // Its sign-in is on another address, where the extension does not run.
+        app.page({ tabId: 21, site: 'chatgpt', url: 'https://auth.openai.com/log-in', needs: 'signin' });
+        await app.until(() => !app.$('#need').hidden);
+        expect(app.$('#need-title').textContent).toBe('Sign in to ChatGPT');
+        expect(app.$('#need-host').textContent).toBe('auth.openai.com');
+        app.$('#need-close').click();
+        await app.flush();
+        expect(app.$('#need').hidden).toBe(true);
+        expect(app.$('#input').value).toBe('Hi');
+        expect(app.requests.some((r) => r.type === 'appBrowserClose' && r.tabId === 21)).toBe(true);
+      });
+
+      it('shows a chat again when its page comes back from signing in elsewhere', async () => {
+        const app = await start({ appViews: [PAGE] });
+        app.page({ ...PAGE, url: 'https://auth.example.com/', needs: 'signin' });
+        app.event({ type: 'tabs', tabs: [TABS[0]] });
+        await app.until(() => !app.$('#need').hidden);
+        app.page({ ...PAGE, needs: '' });
+        app.event({ type: 'tabs', tabs: [TABS[0], APP_TAB] });
+        expect(app.$('#need').hidden).toBe(true);
+        expect(app.$('#top-title').textContent).toContain('Build fix');
+      });
+    });
+
     it('offers to show a chat that runs in another browser there', async () => {
       const app = boot({ appBrowser: true });
       online(app);

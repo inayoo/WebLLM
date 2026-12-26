@@ -48,6 +48,24 @@ function sameSite(site, url) {
   }
 }
 
+// Pages where a site signs you in, on its own address.
+const SIGN_IN_PATHS = {
+  chatgpt: /^\/auth\//,
+  claude: /^\/(login|signup|magic-link)\b/,
+  deepseek: /^\/(sign_in|sign_up|forgot_password)\b/
+};
+// What the page wants from you before its chat can go on: 'signin' (its own
+// sign-in page, or one it sent you to), 'human' (Cloudflare's check in front
+// of the site), or ''.
+function pageNeeds(site, url, title) {
+  let at;
+  try { at = new URL(String(url || '')); } catch (_) { return ''; }
+  if (at.protocol !== 'https:' || !SITE_URLS[site]) return '';
+  if (at.hostname !== new URL(SITE_URLS[site]).hostname) return 'signin';
+  if (SIGN_IN_PATHS[site] && SIGN_IN_PATHS[site].test(at.pathname)) return 'signin';
+  return /^just a moment/i.test(String(title || '')) ? 'human' : '';
+}
+
 function validBounds(b) {
   if (!b || typeof b !== 'object') return null;
   const n = (v) => Math.round(Number(v));
@@ -157,6 +175,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     persist();
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
+      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()),
       canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
     });
   }
@@ -170,6 +189,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const view = new WebContentsView({
       webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
     });
+    if (view.setBorderRadius) view.setBorderRadius(12); // as the panel and window around it
     const wc = view.webContents;
     const tabId = wc.id;
     views.set(tabId, { view, site });
@@ -238,7 +258,10 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   function list() {
     return [...views.keys()].map((tabId) => {
       const wc = views.get(tabId).view.webContents;
-      return { tabId, site: views.get(tabId).site, url: wc.isDestroyed() ? '' : wc.getURL(), title: wc.isDestroyed() ? '' : wc.getTitle() };
+      const site = views.get(tabId).site;
+      const url = wc.isDestroyed() ? '' : wc.getURL();
+      const title = wc.isDestroyed() ? '' : wc.getTitle();
+      return { tabId, site, url, title, needs: pageNeeds(site, url, title) };
     });
   }
 
@@ -254,4 +277,4 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   return { start, open, restore, show, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
 }
 
-module.exports = { createAppBrowser, sameSite, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };
+module.exports = { createAppBrowser, sameSite, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

@@ -362,13 +362,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .att.image .remove { opacity: 0; }
 .att.image:hover .remove { opacity: 1; }
 
-.queued { max-width: 760px; margin: 0 auto 8px; display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 10px 16px; border-radius: 18px; background: var(--surface); border: 1px dashed #4a4d50; font-size: 13.5px; color: var(--text-2); }
+/* A message waiting to go: yours, last in the chat, until it is sent. */
+.queued { max-width: 760px; margin: 28px auto 0; display: flex; flex-direction: column; }
 .queued[hidden] { display: none; }
-.queued .q-label { color: var(--blue); white-space: nowrap; }
-.queued .q-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 72px; overflow: auto; color: var(--text); }
-.queued .q-files { color: var(--muted); font-size: 12.5px; }
-.queued button { color: var(--muted); font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 10px; }
-.queued button:hover { background: var(--surface-2); color: var(--text); }
+.queued .bubble, .queued .chips { opacity: 0.7; }
+.queued .sys { align-self: flex-end; padding-right: 6px; }
 .send.queue { background: var(--amber); color: #3b2f00; }
 /* Stop is a plain white square, no circle behind it. */
 .send.stop { background: transparent; color: var(--text); box-shadow: none; }

@@ -1889,7 +1889,11 @@ describe('desktop app renderer', () => {
 
     app.event({ type: 'tabs', tabs: [{ ...TABS[0], busy: true, queued: { text: 'Also add a garden', files: [] } }, TABS[1]] });
     expect(app.$('#queued').hidden).toBe(false);
-    expect(app.$('#queued .q-text').textContent).toBe('Also add a garden');
+    // A message of yours, last in the chat, with Cancel under it.
+    expect(app.$('#chat-scroll').lastElementChild).toBe(app.$('#queued'));
+    expect(app.$('#queued .msg-user .bubble').textContent.trim()).toBe('Also add a garden');
+    expect(app.$('#queued .sys').textContent).toBe('QueuedCancel');
+    expect(app.$('#main, .main').classList.contains('empty')).toBe(false);
     app.$('#queued button').click();
     expect(app.actions('unqueue')).toHaveLength(1);
     app.event({ type: 'tabs', tabs: TABS });

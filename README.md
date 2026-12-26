@@ -544,8 +544,8 @@ as soon as it runs.
   writing is never run, and a command already running finishes but its result
   is not sent back. Agentic mode stays on. Enter never stops.
 - **Queue while Gemini works.** Once you type, **Stop** becomes **Queue** (amber). The queued
-  message (and any files) is shown above the box with an × to cancel it, and
-  goes in front of the next result LLM2Shell sends back, so Gemini reads it
+  message (and any files) shows as the last message in the chat, with **Cancel**
+  under it, and goes in front of the next result LLM2Shell sends back, so Gemini reads it
   with that step. If Gemini finishes without running anything else, the queued
   message is sent on its own once Gemini is idle.
 - **Workspace folder.** The folder chip next to the mode chips (or `Ctrl+O`)

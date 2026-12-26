@@ -1775,6 +1775,7 @@ describe('desktop app renderer', () => {
       { id: 'u0', role: 'user', markdown: 'Fix the dial', files: [], done: true }, reply()] });
     const think = () => app.$('.msg-model .think');
     expect(think().classList.contains('live')).toBe(true);
+    expect(think().classList.contains('closed')).toBe(false);
     expect(think().querySelector('.think-label').textContent).toBe('Thinking…');
     expect(think().querySelector('.think-body strong').textContent).toBe('too subtle');
     // It sits above the answer, which streams in under it.
@@ -1782,12 +1783,28 @@ describe('desktop app renderer', () => {
     expect(think().classList.contains('live')).toBe(false);
     expect(think().querySelector('.think-label').textContent).toBe('Thought for 12 seconds');
     expect(think().nextElementSibling.classList.contains('md')).toBe(true);
+    // With the answer it folded away by itself.
+    const open = () => [!think().classList.contains('closed'), think().querySelector('.think-act').textContent, think().querySelector('.think-head').getAttribute('aria-expanded')];
+    expect(open()).toEqual([false, 'Show', 'false']);
     think().querySelector('.think-head').click();
-    expect(think().classList.contains('closed')).toBe(true);
-    expect(think().querySelector('.think-head').getAttribute('aria-expanded')).toBe('false');
+    expect(open()).toEqual([true, 'Hide', 'true']);
+    // The chat is read again: what you chose stays.
+    const done = reply({ markdown: 'Raised their opacity.', done: true, thinkSecs: 12, thinkDone: true });
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Fix the dial', files: [], done: true }, done] });
+    expect(open()).toEqual([true, 'Hide', 'true']);
+    think().querySelector('.think-head').click();
+    expect(open()).toEqual([false, 'Show', 'false']);
+    // Hidden while it thinks: the next reply's thinking comes hidden too.
+    const live = (id) => app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [reply({ id })] });
+    const last = () => app.$$('.msg-model .think').at(-1);
+    live('m2');
+    expect(last().classList.contains('closed')).toBe(false);
+    last().querySelector('.think-head').click();
+    live('m4');
+    expect(last().classList.contains('closed')).toBe(true);
     // A reply with no reasoning has no block.
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm3', role: 'model', markdown: 'Hi', files: [], done: true }] });
-    expect(app.$$('.msg-model .think')).toHaveLength(1);
+    expect(app.$$('.msg-model .think')).toHaveLength(3);
   });
 
   it('uses DeepSeek’s own token count for the context, with its 1M window', () => {

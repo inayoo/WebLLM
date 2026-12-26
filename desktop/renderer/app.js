@@ -416,7 +416,7 @@
     var s = state.sessions.get(key);
     if (s) return s;
     s = {
-      key: key, chatId: null, messages: new Map(), cards: [], messageMedia: new Map(), unread: 0, busy: false, historyAsked: false,
+      key: key, chatId: null, messages: new Map(), cards: [], messageMedia: new Map(), unread: 0, busy: false, historyAsked: false, thinkShown: new Map(),
       runs: new Map(), termHistory: [], termIndex: 0, lastCwd: '',
       chatEl: el('div', 'chat-view'), termEl: el('div', 'term-view'), mediaEl: el('div', 'media-view'),
       termPinned: true, termScroll: 0 // the terminal follows new output until scrolled up
@@ -1473,7 +1473,7 @@
     node.classList.toggle('streaming', !m.done);
     var body = node.querySelector('.msg-body');
     var text = body.querySelector(':scope > .md');
-    paintThinking(m, body, text);
+    paintThinking(s, m, body, text);
     var typing = !m.done && !m.markdown;
     if (typing) {
       if (shown.typing !== true) {
@@ -1506,7 +1506,10 @@
   }
 
   // DeepThink's reasoning above the reply, as DeepSeek shows it: "Thinking…"
-  // while it reasons, then "Thought for N seconds". The header folds it away.
+  // while it reasons, then "Thought for N seconds". It is open while DeepSeek
+  // thinks and folds away with the answer; the header shows and hides it. What
+  // you choose for a reply stays, also when the chat is read again, and hiding
+  // the thinking as it comes hides it for the next replies too.
   function thinkTime(secs) {
     var n = Math.max(0, Math.round(secs));
     if (n < 60) return n + (n === 1 ? ' second' : ' seconds');
@@ -1514,7 +1517,11 @@
     var rest = n % 60;
     return min + (min === 1 ? ' minute' : ' minutes') + (rest ? ' ' + rest + (rest === 1 ? ' second' : ' seconds') : '');
   }
-  function paintThinking(m, body, text) {
+  function thinkOpen(s, m) {
+    if (s.thinkShown.has(m.id)) return s.thinkShown.get(m.id);
+    return !m.thinkDone && store.get('llm2shell.liveThinking') !== 'hide';
+  }
+  function paintThinking(s, m, body, text) {
     var box = body.querySelector(':scope > .think');
     if (m.thinking == null || (!m.thinking && m.thinkDone)) { if (box) box.remove(); return; }
     var key = m.thinking + '\u0000' + m.thinkDone + '\u0000' + m.thinkSecs;
@@ -1522,21 +1529,27 @@
     if (!box) {
       box = el('div', 'think');
       var head = button('', 'think-head');
-      head.setAttribute('aria-expanded', 'true');
-      head.innerHTML = SWITCH_ICONS.deepthink.replace('<svg ', '<svg class="think-icon" ') + '<span class="think-label"></span>' +
+      head.innerHTML = SWITCH_ICONS.deepthink.replace('<svg ', '<svg class="think-icon" ') + '<span class="think-label"></span><span class="think-act"></span>' +
         '<svg class="think-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>';
       head.onclick = function () {
-        var closed = box.classList.toggle('closed');
-        m.thinkClosed = closed;
-        head.setAttribute('aria-expanded', closed ? 'false' : 'true');
+        var open = !thinkOpen(s, m);
+        s.thinkShown.set(m.id, open);
+        if (!m.thinkDone) store.set('llm2shell.liveThinking', open ? 'show' : 'hide');
+        fold();
       };
       box.appendChild(head);
       box.appendChild(el('div', 'md think-body'));
-      if (m.thinkClosed) { box.classList.add('closed'); head.setAttribute('aria-expanded', 'false'); }
       body.insertBefore(box, text);
+    }
+    function fold() {
+      var open = thinkOpen(s, m);
+      box.classList.toggle('closed', !open);
+      box.querySelector('.think-head').setAttribute('aria-expanded', String(open));
+      box.querySelector('.think-act').textContent = open ? 'Hide' : 'Show';
     }
     box.dataset.key = key;
     box.classList.toggle('live', !m.thinkDone);
+    fold();
     box.querySelector('.think-label').textContent = !m.thinkDone ? 'Thinking…' : m.thinkSecs != null ? 'Thought for ' + thinkTime(m.thinkSecs) : 'Thought';
     var thought = box.querySelector('.think-body');
     thought.innerHTML = m.thinking ? md.render(m.thinking) : '';
@@ -1572,6 +1585,7 @@
       s.messages = new Map();
       if (changedChat) {
         s.cards.forEach(function (c) { if (c.el) c.el.remove(); });
+        if (s.chatId && s.chatId !== 'new') s.thinkShown = new Map();
         s.chatId = msg.chatId;
         s.cards = loadCards(msg.chatId);
         s.messageMedia = loadMessageMedia(msg.chatId);

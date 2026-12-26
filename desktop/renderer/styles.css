@@ -865,8 +865,10 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 
 /* DeepSeek's DeepThink reasoning above a reply, as DeepSeek shows it. */
 .think { margin: 0 0 12px; }
-.think-head { display: inline-flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; font-weight: 500; color: var(--muted); }
+.think-head { display: inline-flex; align-items: center; gap: 8px; margin-left: -10px; padding: 5px 10px; border-radius: 10px; font-size: 14px; font-weight: 500; color: var(--muted); }
+.think-head:hover { background: var(--surface-2); }
 .think-head:hover, .think.live .think-head { color: var(--text-2); }
+.think-act { color: var(--blue); font-weight: 400; }
 .think-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .think-chev { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 120ms; }
 .think.closed .think-chev { transform: rotate(-90deg); }

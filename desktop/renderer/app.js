@@ -440,9 +440,17 @@
   // The two parts of a new chat's first message (LLM2ShellFirstMessage in
   // browser/content/prompt.js), or null for any other message.
   var FIRST_MESSAGE = /^\s*Task: [\s\S]*?This message has two parts\.[\s\S]*?\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2: system prompt\\?\]\s*(LLM2Shell Agentic mode is active[\s\S]*)$/;
-  function firstMessage(text) {
-    var m = FIRST_MESSAGE.exec(String(text || ''));
-    return m ? { task: m[1] === 'See the attached files.' ? '' : m[1], prompt: m[2] } : null;
+  function firstMessage(text, sent) {
+    text = String(text || '');
+    var m = FIRST_MESSAGE.exec(text);
+    if (m) return { task: m[1] === 'See the attached files.' ? '' : m[1], prompt: m[2] };
+    // A page can draw this long message in pieces, or cut off, before all of it
+    // is there. The instructions are never a part of what you wrote.
+    if (sent == null && !/^\s*Task: [\s\S]*?This message has two parts/.test(text)) return null;
+    if (!/^\s*Task: |This message has two parts|LLM2Shell Agentic mode is active/.test(text)) return null;
+    var part = /\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2/.exec(text);
+    var gist = /^\s*Task: ([\s\S]*?)\s*(?:This message has two parts|$)/.exec(text);
+    return { task: sent != null ? sent : part ? part[1] : gist ? gist[1] : '', prompt: '' };
   }
   // A chat with no messages yet gets its instructions with your first one:
   // sent alone, they would name the chat after the AI's answer, "Ready".
@@ -1073,11 +1081,11 @@
     var node;
     if (m.role === 'user') {
       var note = autoNote(m.markdown);
-      var first = firstMessage(m.markdown);
+      var first = firstMessage(m.markdown, messageIndex(m.id) === 0 ? s.firstSent : null);
       if (first) {
         node = el('div', 'msg-group');
         node.appendChild(userBubble(m, first.task, m.files));
-        node.appendChild(sysLine('Agent briefing sent', '', first.prompt));
+        if (first.prompt) node.appendChild(sysLine('Agent briefing sent', '', first.prompt));
       } else if (AGENT_PROMPT.test(m.markdown || '')) {
         node = el('div', 'sys');
         node.appendChild(el('span', 'tag', 'Agent briefing sent'));
@@ -1572,6 +1580,7 @@
       s.messages = new Map();
       if (changedChat) {
         s.cards.forEach(function (c) { if (c.el) c.el.remove(); });
+        if (s.chatId && s.chatId !== 'new') s.firstSent = null;
         s.chatId = msg.chatId;
         s.cards = loadCards(msg.chatId);
         s.messageMedia = loadMessageMedia(msg.chatId);
@@ -4654,7 +4663,7 @@
     })).then(function (payloadFiles) {
       var payload = { text: out.text, files: payloadFiles };
       if (first) payload.wait = true;
-      if (brief) payload.brief = true;
+      if (brief) { payload.brief = true; session(key).firstSent = text; }
       return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
     }).then(function (reply) {
       if (!reply.ok) {

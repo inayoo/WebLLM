@@ -33,7 +33,7 @@ class Transcript {
     this.agentic = true;
     this.reset();
   }
-  reset() { this.replies = new Map(); this.current = null; this.run = null; this.lastRun = null; this.answer = ''; }
+  reset() { this.replies = new Map(); this.sizes = new Map(); this.current = null; this.run = null; this.lastRun = null; this.answer = ''; }
   get max() { return Math.min(this.columns() - 1, 120); }
 
   user(text) {
@@ -58,6 +58,7 @@ class Transcript {
       r = { id: msg.id, sent: [], started: false, done: false, blocks: [], thinking: '', command: null };
       this.replies.set(msg.id, r);
     }
+    this.sizes.set(msg.id, (msg.markdown || '').length + (msg.thinking || '').length);
     if (r.done && r.sent.length >= splitBlocks(msg.markdown).length) return; // a late copy of what is out already
     r.blocks = splitBlocks(msg.markdown);
     r.thinking = msg.thinking || '';
@@ -116,8 +117,11 @@ class Transcript {
   over(text) {
     this.settle();
     this.replies = new Map();
+    this.sizes = new Map();
     if (text) this.answer = text;
   }
+  // What the AI has written in this turn, as tokens: about four characters each.
+  tokens() { let n = 0; for (const size of this.sizes.values()) n += size; return Math.round(n / 4); }
 
   // ------------------------------------------------------------ commands
   started({ id, command, cwd }) {

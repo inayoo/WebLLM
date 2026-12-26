@@ -125,6 +125,7 @@ function look(stream) {
   return styles({ color, truecolor: process.platform === 'win32' || /truecolor|24bit/i.test(process.env.COLORTERM || '') });
 }
 
+const MOVED = 'This DeepSeek account does not have that chat. It goes on in a new one, with what was saved of it.';
 // One answer on stdout; what happens meanwhile on stderr, when you watch.
 async function print(o, cwd) {
   const err = process.stderr;
@@ -148,7 +149,11 @@ async function print(o, cwd) {
     connection.on('message', (msg) => {
       switch (msg.type) {
         case 'need': if (msg.need) say(msg.title + ' in the small window that opened. The task goes on after that.'); break;
-        case 'opened': connection.send({ type: 'send', text: o.prompt, files: o.attached }); break;
+        case 'opened':
+          if (msg.moved && !o.quiet) say(MOVED);
+          connection.send({ type: 'send', text: o.prompt, files: o.attached });
+          break;
+        case 'moved': if (!o.quiet) say(MOVED); break;
         case 'run': running = { command: msg.command, exitCode: null }; commands.push(running); if (watch) say(st.dim('$ ' + clean(msg.command).split('\n')[0])); break;
         case 'ran': if (running) { running.exitCode = msg.exitCode; running.blocked = msg.blocked || undefined; } if (watch && msg.exitCode !== 0) say(st.red('  exit ' + msg.exitCode)); break;
         case 'held': resolve({ ok: false, text: '', message: 'WebLLM held a command because it would ' + msg.reason + ':\n' + msg.command + '\nRun webllm -c to decide about it.' }); break;

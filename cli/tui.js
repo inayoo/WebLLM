@@ -34,6 +34,10 @@ const HELP = [
 const PULSE = ['·', '•', '●', '•'];
 const MENU_ROWS = 10;
 const SUMMARY_LINES = 6;
+const SLOW_MS = 15000; // no sign of an answer for this long: say so
+const STUCK_MS = 60000; // the same while the page says that DeepSeek works
+const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
+const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
 const DOCS = 'https://github.com/inayoo/WebLLM#7-in-a-terminal';
 
 const tilde = (dir) => {
@@ -46,6 +50,11 @@ function ago(at) {
   if (s < 5400) return Math.round(s / 60) + ' min ago';
   if (s < 129600) return Math.round(s / 3600) + ' h ago';
   return Math.round(s / 86400) + ' days ago';
+}
+// 950, 12.3K, 1M
+function count(n) {
+  const [size, unit] = n >= 999500 ? [n / 1e6, 'M'] : n >= 1000 ? [n / 1000, 'K'] : [n, ''];
+  return (unit && size < 99.5 ? size.toFixed(1).replace(/\.0$/, '') : Math.round(size)) + unit;
 }
 function gitBranch(cwd) {
   for (let dir = cwd; ;) {
@@ -88,6 +97,9 @@ class Tui {
     this.log = new Map();    // the chat, for /export
     this.summary = '';       // of the chat before this one
     this.hint = '';
+    this.quietSince = 0;     // when DeepSeek last had something to answer
+    this.unanswered = false; // your last message got no answer
+    this.counted = 0;        // of this turn's tokens, those in DeepSeek's own count
     this.done = new Promise((resolve) => { this.finish = resolve; });
   }
 
@@ -134,6 +146,11 @@ class Tui {
     this.resizing = null;
     this.fresh();
     this.draw();
+    // A chat you pick has its own folder; without one it is this folder.
+    if (this.options.resume === 'pick' && await this.resume()) {
+      if (this.options.prompt) this.submit(this.options.prompt, this.options.files);
+      return this.done;
+    }
     if (this.options.agentic && !trusted(this.cwd)) {
       const connection = await this.link();
       if (!connection) return this.done;
@@ -143,7 +160,6 @@ class Tui {
     }
     if (this.options.prompt) this.submit(this.options.prompt, this.options.files);
     this.open(this.options.resume === 'last' ? 'last' : null);
-    if (this.options.resume === 'pick') this.command('resume');
     return this.done;
   }
 
@@ -173,14 +189,19 @@ class Tui {
       return null;
     }
   }
-  async open(resume) {
+  // The chat you are in, to open it once more.
+  here() {
+    const s = this.state;
+    if (s.saved && (s.carried || !s.url)) return [s.saved, { fresh: Boolean(s.carried) }];
+    return [s.url || (this.chattedBefore ? 'last' : null)];
+  }
+  async open(resume, more = {}) {
     this.ready = false;
     this.opening = true;
     this.status = 'Starting';
     const connection = await this.link();
     if (!connection) { this.opening = false; return; }
-    this.last = resume;
-    connection.send({ type: 'open', cwd: this.cwd, agentic: this.options.agentic, resume, think: this.want.deepthink, search: this.want.search, mode: this.changing === true });
+    connection.send({ type: 'open', ...more, cwd: this.cwd, agentic: this.options.agentic, resume, think: this.want.deepthink, search: this.want.search, mode: this.changing === true });
     this.changing = false;
   }
 
@@ -196,21 +217,26 @@ class Tui {
         this.status = '';
         script.agentic = msg.agentic;
         if (msg.history.length && !this.quiet) this.showHistory(msg);
+        if (msg.moved) script.note(MOVED);
         this.quiet = false;
         this.flushPending();
         break;
       case 'state':
+        if (msg.usage && msg.usage.tokens !== (this.state.usage || {}).tokens) this.counted = script.tokens();
         this.state = msg;
         this.out.write('\x1b]0;' + clean(msg.title && this.chatted ? msg.title : 'WebLLM').replace(/\n/g, ' ').slice(0, 80) + '\x07');
         break;
+      case 'sent': this.quietSince = Date.now(); if (this.working) this.working.sent = true; break;
+      case 'moved': script.note(msg.saved ? MOVED : 'This DeepSeek account does not have the chat above. Your next message starts a new one.'); break;
       case 'reply':
+        if (msg.markdown || msg.thinking) this.quietSince = 0;
         if (this.compacting) break;
         script.reply(msg);
         if (msg.markdown) this.log.set(msg.id, { role: 'DeepSeek', text: msg.markdown });
         break;
-      case 'run': script.started(msg); break;
+      case 'run': this.quietSince = 0; script.started(msg); break;
       case 'output': script.output(msg); break;
-      case 'ran': script.ran(msg); break;
+      case 'ran': this.quietSince = Date.now(); script.ran(msg); break;
       // Said already by the command itself.
       case 'notice': if (!/^Sandbox: |^Agentic mode did not run/.test(msg.text)) script.note(msg.text, msg.level === 'warn' ? 'yellow' : 'dim'); break;
       case 'held': this.held = msg; script.held(); break;
@@ -224,6 +250,7 @@ class Tui {
         this.working = null;
         this.compacting = false;
         this.quiet = false;
+        this.quietSince = 0;
         if (this.pending.length) this.editor.set(this.pending.map((p) => p.text).join('\n\n'));
         this.pending = [];
         script.problem(msg.message);
@@ -233,7 +260,7 @@ class Tui {
   }
   showHistory(msg) {
     const st = this.st;
-    const turns = msg.history.filter((m) => m.markdown.trim());
+    const turns = msg.history.map((m) => (m.role === 'user' ? { ...m, markdown: m.markdown.replace(EARLIER, '') } : m)).filter((m) => m.markdown.trim());
     // From the last two messages of yours; not the instructions and results.
     const own = (m) => m.role === 'user' && !/^(LLM2Shell |Not (allowed|executed): |### LLM2Shell)/.test(m.markdown) && m.markdown.trim();
     const task = (t) => { const m = /\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2: system prompt\\?\]/.exec(t); return m ? m[1] : t; };
@@ -258,12 +285,16 @@ class Tui {
     const held = this.held;
     this.held = null;
     script.over(msg.text);
+    this.quietSince = this.counted = 0;
     this.branch = gitBranch(this.cwd);
     this.working = null;
     this.need = '';
     if (this.compacting) { this.compacted(msg); return; }
     if (msg.stopped) script.note('Stopped.');
-    else if (!msg.ok) script.problem(msg.message || 'DeepSeek did not answer.');
+    else if (!msg.ok) {
+      this.unanswered = !msg.text && msg.code !== 'need';
+      if (msg.code !== 'silent' || !this.unanswered) script.problem(msg.message || 'DeepSeek did not answer.');
+    }
     else if (msg.commands || msg.ms > 20000) script.note('Worked for ' + seconds(msg.ms));
     const next = this.next;
     this.next = null;
@@ -274,6 +305,20 @@ class Tui {
   // ------------------------------------------------------------- questions
   ask(title, items, at = 0) {
     return new Promise((resolve) => { this.picker = { title, items, at, resolve }; this.draw(); });
+  }
+  // On or off, with the cursor on what it is not now. Null: as it was.
+  async choose(name, about, on, words) {
+    if (/^(on|off)$/i.test(words)) return /^on$/i.test(words) === on ? null : !on;
+    const value = await this.ask([this.st.bold(name), this.st.dim(about)],
+      [{ label: 'On', detail: on ? 'now' : '', value: true }, { label: 'Off', detail: on ? '' : 'now', value: false }], on ? 1 : 0);
+    return value === on ? null : value;
+  }
+  isOn(id) { const s = this.state.switches.find((i) => i.id === id); return Boolean(s ? s.on : this.want[id]); }
+  // A word below the box, not in the chat.
+  flash(text) {
+    this.hint = text;
+    clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => { this.hint = ''; this.draw(); }, 4000);
   }
   trustQuestion(dir, start = true) {
     const sandbox = this.connection.hello.sandbox !== false;
@@ -321,12 +366,14 @@ class Tui {
     else {
       this.pending.push(message);
       this.working = this.working || { at: Date.now() };
-      if (!this.opening && this.started) this.open(this.chattedBefore ? 'last' : null);
+      if (!this.opening && this.started) this.open(...this.here());
     }
     this.started = true;
   }
   deliver(message) {
     this.chattedBefore = true;
+    this.unanswered = false;
+    this.quietSince = 0;
     this.working = { at: Date.now() };
     this.connection.send({ type: 'send', ...message });
   }
@@ -357,22 +404,48 @@ class Tui {
     this.ran = [];
     this.again = null;
     this.chatted = this.chattedBefore = false;
+    this.unanswered = false;
     this.state = { title: '', switches: this.state.switches, usage: null, queued: '' };
     this.fresh(notes);
   }
   compacted(msg) {
     this.compacting = false;
     if (!msg.ok || !msg.text) { this.script.note(msg.stopped ? 'Stopped. The chat is as it was.' : 'Could not sum up the chat: ' + (msg.message || 'DeepSeek did not answer.'), 'yellow'); return; }
+    const id = this.state.saved;
     this.leaveChat();
-    this.summary = msg.text;
+    if (!id) this.summary = msg.text;
     const { script, st } = this;
-    script.note('A new chat. It gets this summary of the last one with your next message:');
+    script.note('A new chat. Your next message takes along this summary' + (id ? ' and the end of the last one:' : ' of the last one:'));
     script.put(() => {
       const lines = splitBlocks(msg.text).flatMap((b) => [...renderBlock(b, script.max - 2, st), '']);
       const more = lines.length - SUMMARY_LINES;
       return [...lines.slice(0, SUMMARY_LINES).map((l) => '  ' + l), ...(more > 1 ? [st.dim('  … ' + more + ' more lines')] : []), ''];
     });
-    this.open(null);
+    if (!id) { this.open(null); return; }
+    // The same chat goes on, in a new one on DeepSeek.
+    this.quiet = this.changing = true;
+    this.open(id, { fresh: true, summary: msg.text });
+  }
+  // Back to an earlier chat of any folder, and to that folder. False: you did not.
+  async resume() {
+    const connection = await this.link();
+    if (!connection) return false;
+    const chats = await new Promise((resolve) => { this.onChats = resolve; connection.send({ type: 'chats' }); });
+    if (!chats.length) { this.flash('There is no earlier chat yet'); this.draw(); return false; }
+    const chat = await this.ask([this.st.bold('Go back to')], chats.map((c) => ({ label: (c.task || c.title || 'Untitled').split('\n')[0], detail: ago(c.at).padEnd(14) + (c.cwd ? tilde(c.cwd) : ''), value: c })));
+    if (!chat) return false;
+    let dir = this.cwd;
+    let gone = '';
+    if (chat.cwd) try { dir = fs.realpathSync.native(chat.cwd); if (!fs.statSync(dir).isDirectory()) throw new Error(); } catch (_) { dir = this.cwd; gone = chat.cwd; }
+    if (chat.agentic !== false && !await this.allowed(dir)) return false;
+    this.cwd = this.script.cwd = dir;
+    this.branch = gitBranch(dir);
+    this.summary = '';
+    this.leaveChat();
+    if (gone) this.script.note('Its folder ' + tilde(gone) + ' is no longer there. DeepSeek works in ' + tilde(dir) + '.', 'yellow');
+    this.chattedBefore = true;
+    this.open(chat.url);
+    return true;
   }
   async command(typed, words = '') {
     const script = this.script;
@@ -380,9 +453,9 @@ class Tui {
     const name = known ? known.name : typed;
     const rest = unquote(words);
     if (known && known.needs && !rest) { this.editor.set('/' + name + ' '); this.findMenu(); return; }
-    const busy = () => { if (this.working) script.note('Wait for DeepSeek, or press esc to stop it first.', 'yellow'); return Boolean(this.working); };
+    const busy = () => { if (this.working) this.flash('Wait for DeepSeek, or press esc to stop it first'); return Boolean(this.working); };
     // These wait until DeepSeek is done.
-    const later = () => { if (this.working) { this.next = [name, words]; script.note('/' + name + ' comes when DeepSeek is done.'); } return Boolean(this.working); };
+    const later = () => { if (this.working) { this.next = [name, words]; this.flash('/' + name + ' comes when DeepSeek is done'); } return Boolean(this.working); };
     switch (name) {
       case 'new':
         if (busy()) return;
@@ -429,12 +502,12 @@ class Tui {
       }
       case 'mode': {
         if (busy()) return;
-        const on = !script.agentic;
-        if (on && !await this.allowed(this.cwd)) return;
+        const on = await this.choose('Commands', 'DeepSeek runs commands on this PC by itself, in this folder. Off: it only answers.', script.agentic, rest);
+        if (on === null || (on && !await this.allowed(this.cwd))) return;
         this.options.agentic = script.agentic = on;
-        script.note(on ? 'DeepSeek runs commands again.' : 'Only chat: DeepSeek runs no commands.');
         this.changing = this.quiet = true;
-        this.open(this.chattedBefore ? this.state.url || 'last' : null);
+        this.open(...this.here());
+        this.draw();
         return;
       }
       case 'retry':
@@ -471,37 +544,30 @@ class Tui {
       }
       case 'status': {
         const s = this.state;
-        const on = (id) => { const x = s.switches.find((i) => i.id === id); return (x ? x.on : this.want[id]) ? 'on' : 'off'; };
+        const on = (id) => (this.isOn(id) ? 'on' : 'off');
         const rows = [['Chat', s.title && this.chatted ? s.title : 'New chat'], ['Folder', this.cwd + (this.branch ? ' (' + this.branch + ')' : '')],
           ['Commands', !script.agentic ? 'off, only chat' : this.connection && this.connection.hello.sandbox === false ? 'on, the sandbox is off: they can write anywhere' : 'on, writing only in this folder'],
           ['DeepThink', on('deepthink')], ['Search', on('search')],
-          ['Context', s.usage && s.usage.max ? Math.round(s.usage.tokens / 1000) + 'K of ' + Math.round(s.usage.max / 1000) + 'K tokens (' + Math.round(s.usage.tokens / s.usage.max * 100) + '%)' : 'empty'], ['WebLLM', this.version]];
+          ['Context', s.usage && s.usage.max ? count(s.usage.tokens) + ' of ' + count(s.usage.max) + ' tokens (' + Math.round(s.usage.tokens / s.usage.max * 100) + '%)' : 'empty'], ['WebLLM', this.version]];
         this.screen.print([...rows.map(([k, v]) => '  ' + this.st.dim(k.padEnd(11)) + clean(v)), '']);
         return;
       }
       case 'resume': {
         if (busy()) return;
-        const connection = await this.link();
-        if (!connection) return;
-        const chats = await new Promise((resolve) => { this.onChats = resolve; connection.send({ type: 'chats', cwd: this.cwd }); });
-        if (!chats.length) { script.note('There is no earlier chat in this folder.'); return; }
-        const url = await this.ask([this.st.bold('Go back to')], chats.slice(0, 50).map((c) => ({ label: (c.task || c.title || 'Untitled').split('\n')[0], detail: ago(c.at), value: c.url })));
-        if (!url) return;
-        this.summary = '';
-        this.leaveChat();
-        this.chattedBefore = true;
-        this.open(url);
+        await this.resume();
         return;
       }
       case 'think': case 'search': {
         const id = name === 'think' ? 'deepthink' : 'search';
-        const label = name === 'think' ? 'DeepThink' : 'Search';
         if (busy()) return;
-        const now = this.state.switches.find((s) => s.id === id);
-        const on = !(now ? now.on : this.want[id]);
+        const on = name === 'think' ? await this.choose('DeepThink', 'DeepSeek thinks before it answers: better at hard tasks, and slower.', this.isOn(id), rest)
+          : await this.choose('Search', 'DeepSeek looks things up on the web before it answers.', this.isOn(id), rest);
+        if (on === null) return;
         this.want[id] = on;
+        const now = this.state.switches.find((s) => s.id === id);
+        if (now) now.on = on; // the page says so in a moment
         if (this.ready) this.connection.send({ type: 'switch', id, on });
-        script.note(label + (on ? ' on' : ' off'));
+        this.draw();
         return;
       }
       case 'copy': {
@@ -513,7 +579,7 @@ class Tui {
       }
       case 'login':
         if (this.ready) this.connection.send({ type: 'login' });
-        else if (!this.opening) this.open(this.chattedBefore ? 'last' : null);
+        else if (!this.opening) this.open(...this.here());
         return;
       case 'help': {
         const pad = (s) => s + ' '.repeat(Math.max(1, 18 - width(s)));
@@ -527,7 +593,7 @@ class Tui {
   }
   // !command: you run it here; DeepSeek hears of it with your next message.
   shell(command) {
-    if (this.working || this.script.run) { this.script.note('Wait for DeepSeek, or press esc to stop it first.', 'yellow'); return; }
+    if (this.working || this.script.run) { this.flash('Wait for DeepSeek, or press esc to stop it first'); return; }
     const win = process.platform === 'win32';
     const id = 'own';
     this.script.started({ id, command, cwd: this.cwd });
@@ -562,13 +628,11 @@ class Tui {
       if (this.editor.parts.length) { this.editor.clear(); this.menu = null; return; }
       if (this.stopWork()) return;
       if (this.hint === 'ctrl+c again to leave') { this.leave(); return; }
-      this.hint = 'ctrl+c again to leave';
-      clearTimeout(this.hintTimer);
-      this.hintTimer = setTimeout(() => { this.hint = ''; }, 2000);
+      this.flash('ctrl+c again to leave');
       return;
     }
     if (key.name === 'eof') { if (!this.editor.parts.length) this.leave(); return; }
-    if (key.name === 'expand') { if (!this.script.expand()) this.hint = 'no command has run yet'; return; }
+    if (key.name === 'expand') { if (!this.script.expand()) this.flash('No command has run yet'); return; }
     const menu = this.menu;
     if (menu) {
       const n = menu.items.length;
@@ -585,7 +649,7 @@ class Tui {
       this.connection.send({ type: 'unqueue' });
       return;
     }
-    if (key.name === 'backtab') { this.command('mode'); return; }
+    if (key.name === 'backtab') { this.command('mode', this.script.agentic ? 'off' : 'on'); return; }
     // A picture or PDF dropped on the window arrives as its path.
     if (key.name === 'paste' && isMedia(unquote(key.text))) { this.command('attach', key.text); return; }
     if (key.name === 'backspace' && !this.editor.parts.length && this.attached.length) { this.attached.pop(); return; }
@@ -691,17 +755,34 @@ class Tui {
     const pulse = PULSE[Math.floor(Date.now() / 240) % PULSE.length];
     if (this.compacting && this.working && !this.need) return st.blue(pulse + ' Summing up the chat…') + st.dim('  ' + seconds(Date.now() - this.working.at) + ' · esc to stop');
     if (this.need) return st.yellow('● ' + this.need + ' in the small window') + st.dim(this.working ? ' to go on' : '');
-    const what = this.working && this.working.stopping ? 'Stopping' : this.opening ? this.status || 'Opening DeepSeek' : this.working ? this.script.doing() || 'Waiting for DeepSeek' : this.own ? 'Running' : '';
-    if (!what) return '';
-    return st.blue(pulse + ' ' + what + '…') + (this.working ? st.dim('  ' + seconds(Date.now() - this.working.at) + ' · esc to stop') : this.own ? st.dim('  esc to stop') : '');
+    const waited = this.working && !this.working.stopping && this.quietSince && !this.script.run ? Date.now() - this.quietSince : 0;
+    if (waited >= (this.state.busy ? STUCK_MS : SLOW_MS)) return st.yellow('● ' + (this.script.sizes.size ? 'DeepSeek has the result, but has not gone on yet' : 'Sent, but DeepSeek has not started to answer')) + st.dim('  ' + seconds(waited) + ' · esc to stop');
+    const what = this.working && this.working.stopping ? 'Stopping' : this.opening ? this.status || 'Opening DeepSeek' : this.working ? this.script.doing() || (this.ready && !this.working.sent ? 'Sending' : 'Waiting for DeepSeek') : this.own ? 'Running' : '';
+    if (!what) return this.unanswered ? st.yellow('● Your last message got no answer.') + st.dim(' /retry sends it again') : '';
+    const tokens = this.script.tokens();
+    return st.blue(pulse + ' ' + what + '…') + (this.working ? st.dim('  ' + seconds(Date.now() - this.working.at) + (tokens ? ' · ↓ ' + count(tokens) + ' tokens' : '') + ' · esc to stop') : this.own ? st.dim('  esc to stop') : '');
   }
+  // How things are set, and how full the chat is. A narrow window leaves out
+  // what matters least.
   footer() {
-    const s = this.state;
-    const on = (id, label) => { const x = s.switches.find((i) => i.id === id); return (x ? x.on : this.want[id]) ? label : ''; };
-    const used = s.usage && s.usage.max ? Math.round(s.usage.tokens / s.usage.max * 100) : 0;
-    const tight = used >= 80 ? '/compact makes room' : '';
-    const parts = [this.hint, this.branch, on('deepthink', 'DeepThink'), on('search', 'Search'), this.script.agentic ? '' : 'chat only', used ? 'context ' + used + '%' : '', tight, (s.apps || []).length ? s.apps.length + ' running · /apps' : ''];
-    return this.st.dim('  ' + (parts.filter(Boolean).join(' · ') || '/ for commands'));
+    const { st, state: s, script } = this;
+    const room = this.screen.columns - 3;
+    if (this.hint) return st.yellow(cut('  ' + this.hint, room));
+    const part = (keep, text, on) => ({ keep, text, on });
+    const known = (id) => s.switches.some((x) => x.id === id) || typeof this.want[id] === 'boolean';
+    const set = (keep, id, name) => (known(id) ? [part(keep, name + (this.isOn(id) ? ' on' : ' off'), this.isOn(id))] : []);
+    // DeepSeek counts when an answer is done; until then the rest is estimated.
+    const more = this.working ? Math.max(0, script.tokens() - this.counted) : 0;
+    const used = (s.usage ? s.usage.tokens : 0) + more;
+    const full = s.usage && s.usage.max ? Math.round(used / s.usage.max * 100) : 0;
+    const parts = [...set(5, 'deepthink', 'DeepThink'), ...set(4, 'search', 'Search'),
+      part(3, script.agentic ? 'commands on' : 'only chat', script.agentic),
+      ...(this.branch ? [part(1, this.branch)] : []),
+      part(6, (more ? '~' : '') + count(used) + (s.usage && s.usage.max ? ' of ' + count(s.usage.max) : '') + ' tokens' + (full ? ' (' + full + '%)' : '')),
+      ...(full >= 80 ? [part(7, '/compact makes room')] : []),
+      ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
+    while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
+    return '  ' + parts.map((p) => (p.on ? st.blue(p.text) : st.dim(p.text))).join(st.dim(' · '));
   }
   draw() {
     if (this.left || this.resizing) return;
@@ -710,7 +791,7 @@ class Tui {
     if (this.picker) {
       const p = this.picker;
       const max = this.screen.columns - 2;
-      lines.push(...p.title.flatMap((l) => wrap(l, max, { first: '  ', rest: '  ' })), '', ...this.list(p.items, p.at), '', st.dim('  enter to choose · esc to cancel'));
+      lines.push(...p.title.flatMap((l) => wrap(l, max, { first: '  ', rest: '  ' })), '', ...this.list(p.items, p.at), '', st.dim('  ↑↓ choose · enter to take it · esc to cancel'));
       this.screen.frame({ lower: lines });
       return;
     }

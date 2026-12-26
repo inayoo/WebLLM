@@ -303,7 +303,7 @@ function createSavedChats({ dir, sites = ['deepseek'], now = Date.now }) {
       scan();
       return [...chats.values()].filter((c) => c.count && (!cwd || (c.cwd && folderKey(c.cwd) === folderKey(cwd))))
         .sort((a, b) => b.at - a.at).slice(0, limit)
-        .map(({ id, site, url, title, task, cwd: at, agentic, at: when, count }) => ({ id, site, url, title, task, cwd: at, agentic, at: when, count }));
+        .map(({ id, site, url, title, task, cwd: at, agentic, commands, at: when, count }) => ({ id, site, url, title, task, cwd: at, agentic: typeof commands === 'boolean' ? commands : agentic, at: when, count }));
     },
     get(id) {
       if (!chats.has(id)) scan();
@@ -321,7 +321,7 @@ function createSavedChats({ dir, sites = ['deepseek'], now = Date.now }) {
       const hit = find(site, chatId);
       return hit && hit.page.base ? { id: hit.meta.id, messages: messages(hit.meta.id).filter((m) => m.n < hit.page.base) } : null;
     },
-    /** More about a chat, such as its folder. */
+    /** More about a chat, such as its folder, or if you let it run commands. */
     note(id, more) {
       const meta = chats.get(id);
       if (!meta || !differs(meta, more)) return;

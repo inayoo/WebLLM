@@ -4315,6 +4315,7 @@
     state.tabs.forEach(function (tab, key) {
       if (siteOf(tab) !== 'deepseek' || !inAppKey(key) || pageNeed(tab.tabId)) return;
       var page = state.appViews.get(tab.tabId);
+      if (page && page.own) return; // a terminal's, which does this itself
       var dead = Boolean(tab.missing); // the page stays there, empty
       var url = (page && page.lost) || (dead ? tab.url : '');
       var s = session(key);

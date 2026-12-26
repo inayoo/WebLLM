@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -20,6 +20,8 @@ const { inside } = require('../cli/client.js');
 const { parseArgs } = require('../cli/webllm.js');
 const { pipePath, readMessages, writeMessage } = require('../cli/pipe.js');
 const { createCliService } = require('../desktop/cliService.js');
+const { createSavedChats } = require('../desktop/savedChats.js');
+const { Tui } = require('../cli/tui.js');
 
 const plain = styles({ color: false });
 const color = styles();
@@ -299,6 +301,142 @@ describe('the window', () => {
   });
 });
 
+describe('the chat’s window', () => {
+  const tuis = [];
+  afterEach(() => { tuis.splice(0).forEach((t) => { t.left = true; clearTimeout(t.hintTimer); }); vi.useRealTimers(); });
+  function chat({ columns = 100, state = {} } = {}) {
+    const output = Object.assign(new EventEmitter(), { columns, rows: 30, write: () => true });
+    const tui = new Tui({ input: new EventEmitter(), output, st: plain, version: '1', options: { cwd: os.tmpdir(), agentic: true } });
+    const sent = [];
+    const printed = [];
+    const frames = [];
+    tui.screen.print = (lines) => printed.push(...lines);
+    tui.screen.frame = (f) => { frames.push(f); };
+    tui.connection = { closed: false, hello: { sandbox: true }, send: (m) => sent.push(m) };
+    tui.branch = 'main';
+    tuis.push(tui);
+    const say = (msg) => { tui.onMessage(msg); tui.draw(); };
+    say({ type: 'opened', agentic: true, history: [] });
+    say({ type: 'state', title: '', switches: [{ id: 'deepthink', on: false }, { id: 'search', on: true }], usage: null, queued: '', url: '', ...state });
+    const key = (name) => { tui.onKey({ name }); tui.draw(); return new Promise((r) => setTimeout(r, 0)); };
+    const lower = () => frames.at(-1).lower.join('\n');
+    const upper = () => (frames.at(-1).upper || []).join('\n');
+    return { tui, sent, printed, say, key, lower, upper };
+  }
+
+  it('asks on or off for /think, /search and /mode, and says nothing in the chat', async () => {
+    const t = chat();
+    const before = t.printed.length;
+    t.tui.command('think');
+    expect(t.lower()).toMatch(/DeepThink\n.*better at hard tasks[\s\S]*› On[\s\S]*Off +now[\s\S]*↑↓ choose · enter to take it · esc to cancel/);
+    await t.key('escape');
+    expect(t.sent).toEqual([]);
+    expect(t.lower()).toContain('DeepThink off · Search on · commands on · main · 0 tokens');
+    t.tui.command('think');
+    await t.key('enter');
+    expect(t.sent).toEqual([{ type: 'switch', id: 'deepthink', on: true }]);
+    expect(t.lower()).toContain('DeepThink on');
+    // It is on: the cursor offers Off. Up to On, and it stays as it is.
+    t.tui.command('search');
+    expect(t.lower()).toMatch(/On +now[\s\S]*› Off/);
+    await t.key('up');
+    await t.key('enter');
+    expect(t.sent).toHaveLength(1);
+    t.tui.command('mode');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toMatchObject({ type: 'open', agentic: false, mode: true });
+    expect(t.lower()).toContain('only chat');
+    t.tui.command('think', 'off');
+    await t.key('x');
+    expect(t.printed.length).toBe(before);
+  });
+
+  it('says below the box why something has to wait', () => {
+    const t = chat();
+    t.tui.submit('hi');
+    const before = t.printed.length;
+    t.tui.command('think');
+    t.tui.draw();
+    expect(t.lower()).toContain('Wait for DeepSeek, or press esc to stop it first');
+    expect(t.printed.length).toBe(before);
+  });
+
+  it('counts tokens as they come, and keeps the line within the window', () => {
+    const t = chat({ state: { usage: { tokens: 12000, max: 1048576 } } });
+    expect(t.lower()).toContain('DeepThink off · Search on · commands on · main · 12K of 1M tokens (1%)');
+    t.tui.submit('hi');
+    t.say({ type: 'sent' });
+    t.say({ type: 'reply', id: 'm1', markdown: 'x'.repeat(4000), done: false, thinking: '' });
+    expect(t.upper()).toMatch(/Writing….*↓ 1K tokens/);
+    expect(t.lower()).toContain('~13K of 1M tokens');
+    // DeepSeek's own count takes the place of the estimate.
+    t.say({ type: 'state', title: '', switches: [], usage: { tokens: 13100, max: 1048576 }, queued: '', url: '' });
+    expect(t.lower()).toContain(' 13.1K of 1M tokens');
+    for (const columns of [120, 80, 60, 40, 24]) {
+      const n = chat({ columns, state: { usage: { tokens: 900000, max: 1048576 } } });
+      const line = n.lower().split('\n').at(-1);
+      expect(width(line)).toBeLessThan(columns);
+      expect(line).toContain('/compact makes room');
+    }
+  });
+
+  it('says when a message was sent and nothing came back', () => {
+    vi.useFakeTimers();
+    const t = chat();
+    t.tui.submit('hi');
+    t.tui.draw();
+    expect(t.upper()).toContain('Sending…');
+    t.say({ type: 'sent' });
+    expect(t.upper()).toContain('Waiting for DeepSeek…');
+    vi.advanceTimersByTime(16000);
+    t.tui.draw();
+    expect(t.upper()).toMatch(/● Sent, but DeepSeek has not started to answer +16s · esc to stop/);
+    t.say({ type: 'reply', id: 'm1', markdown: '', done: false, thinking: 'Let me see' });
+    expect(t.upper()).toContain('Thinking…');
+    t.say({ type: 'done', ok: false, text: '', ms: 90000, commands: 0, code: 'silent', message: 'DeepSeek has not answered.' });
+    expect(t.upper()).toContain('● Your last message got no answer. /retry sends it again');
+    expect(t.printed.join('\n')).not.toContain('has not answered');
+    t.tui.command('retry');
+    t.tui.draw();
+    expect(t.sent.at(-1)).toMatchObject({ type: 'send', text: 'hi' });
+    expect(t.upper()).not.toContain('no answer');
+  });
+
+  it('lists the chats of all folders, and goes to the folder of the one you pick', async () => {
+    const here = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-here-'));
+    const t = chat({ columns: 140 });
+    const from = t.tui.cwd;
+    const list = [{ url: 'https://x/a', task: 'Build a board', cwd: here, agentic: false, at: Date.now() - 60 * 60000 * 3 }, { url: 'https://x/b', task: 'Old one', cwd: path.join(here, 'gone'), agentic: false, at: 1 }];
+    const ask = async () => { t.tui.command('resume'); await t.key('x'); expect(t.sent.at(-1)).toEqual({ type: 'chats' }); t.say({ type: 'chats', chats: list }); await t.key('x'); };
+    await ask();
+    expect(t.lower()).toMatch(/› Build a board +3 h ago .*cli-here-/);
+    expect(t.lower()).toContain('gone');
+    await t.key('escape');
+    expect(t.tui.cwd).toBe(from);
+    await ask();
+    await t.key('enter');
+    expect(t.tui.cwd).toBe(fs.realpathSync.native(here));
+    expect(t.sent.at(-1)).toMatchObject({ type: 'open', resume: 'https://x/a', cwd: t.tui.cwd });
+    // Its folder is gone: it stays where you are, and says so.
+    await ask();
+    await t.key('down');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toMatchObject({ type: 'open', resume: 'https://x/b', cwd: fs.realpathSync.native(here) });
+    expect(t.printed.join(' ')).toContain('is no longer there');
+    fs.rmSync(here, { recursive: true, force: true });
+  });
+
+  it('shows a saved chat that goes on in another account, without what goes along', () => {
+    const t = chat();
+    t.say({ type: 'opened', agentic: true, moved: true, carried: true, history: [{ role: 'user', markdown: 'Add a box\n\n[Earlier chat]\nSecret\n[End of earlier chat]' }, { role: 'model', markdown: 'Added.' }] });
+    const text = t.printed.join('\n');
+    expect(text).toContain('Add a box');
+    expect(text).toContain('Added.');
+    expect(text).toContain('This DeepSeek account does not have the chat above.');
+    expect(text).not.toContain('Secret');
+  });
+});
+
 describe('the webllm command', () => {
   it('reads its options', () => {
     expect(parseArgs(['fix', 'the', 'tests'])).toMatchObject({ prompt: 'fix the tests', agentic: true, print: false, resume: null });
@@ -399,7 +537,7 @@ describe('the app’s side of the command', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-'));
     const chatsFile = path.join(dir, 'chats.json');
     fs.writeFileSync(chatsFile, JSON.stringify(chats));
-    const log = { requests: [], sent: [], popups: [], closedPopups: 0, closed: [], idle: 0, restarts: 0, opened: [] };
+    const log = { requests: [], sent: [], popups: [], closedPopups: 0, closed: [], idle: 0, restarts: 0, opened: [], navigated: [] };
     const bridge = new EventEmitter();
     bridge.status = { state: 'offline' };
     bridge.hello = null;
@@ -407,7 +545,7 @@ describe('the app’s side of the command', () => {
     const tab = { tabId: 7, key: '3:7', browser: 'WebLLM', connected: true, ready: true, needs: '', busy: false, working: false, queued: null, title: 'Fix add', url: 'https://chat.deepseek.com/', switches: [], usage: null, ...page.tab };
     const say = (msg) => bridge.emit('message', msg);
     const tabs = () => say({ type: 'tabs', tabs: [{ ...tab }] });
-    const update = (messages, reset) => say({ type: 'chat.update', key: tab.key, messages, reset });
+    const update = (messages, reset) => say({ type: 'chat.update', key: tab.key, chatId: tab.url.split('/s/')[1] || 'new', whole: true, messages: messages.map((m) => ({ files: [], done: true, ...m })), reset });
     const up = () => {
       bridge.status = { state: 'online' };
       bridge.hello = { allowAnyCommand: allowAny, tabs: [], extensions: [], apps: [] };
@@ -424,7 +562,10 @@ describe('the app’s side of the command', () => {
       log.requests.push([msg.action, msg.payload]);
       return (page.on && await page.on(msg.action, msg.payload)) || { ok: true };
     };
+    const saved = createSavedChats({ dir: path.join(dir, 'saved') });
+    bridge.on('message', (msg) => { if (msg.type === 'tabs') saved.tabs(msg.tabs.map((t) => ({ site: 'deepseek', ...t }))); else if (msg.type === 'chat.update') saved.update(msg); });
     const appBrowser = {
+      navigate: (id, action) => { log.navigated.push(action); pages.get(id).lost = ''; tab.url = pages.get(id).url = 'https://chat.deepseek.com/'; tab.missing = false; tabs(); return { ok: true }; },
       start: async () => ({ ok: true }),
       open: async (site, url, opts) => { log.opened.push([site, url, opts]); pages.set(7, { tabId: 7, site, url: url || 'https://chat.deepseek.com/', needs: page.needs || '', popup: false }); return { ok: true, tabId: 7 }; },
       list: () => [...pages.values()],
@@ -437,7 +578,7 @@ describe('the app’s side of the command', () => {
       appBrowser, getBridge: () => bridge, version: '1', pipe, hasWindow: () => window,
       startBridge: async () => { log.started = true; setTimeout(up, 5); return { ok: true }; },
       restartBridge: async () => { log.restarts++; bridge.status = { state: 'offline' }; allowAny = true; setTimeout(up, 150); return { ok: true }; },
-      sandbox: () => ({ enabled: false, defaultRoot: 'D:\\w' }), chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
+      sandbox: () => ({ enabled: false, defaultRoot: 'D:\\w' }), saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
       times: { tick: 10, settle: 60, command: 400, need: 30, needOver: 30, answer: 500, problem: 100, idle: 40, open: 1500, online: 50 }
     });
     const server = service.start();
@@ -455,7 +596,7 @@ describe('the app’s side of the command', () => {
       };
       return { got, until, socket, send: (m) => writeMessage(socket, m) };
     };
-    return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir };
+    return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir, saved };
   }
 
   it('starts the bridge, opens a chat in the folder with commands allowed, and answers', async () => {
@@ -585,9 +726,10 @@ describe('the app’s side of the command', () => {
     expect(await c.until('error')).toMatchObject({ message: 'There is no earlier chat in this folder.' });
     c.send({ type: 'open', cwd: t.dir });
     await c.until('opened');
-    t.tab.url = url;
+    Object.assign(t.tab, { url, agentic: true });
     t.tabs();
-    await new Promise((r) => setTimeout(r, 30));
+    t.update([{ id: 'u0', role: 'user', markdown: 'Fix it' }], true);
+    t.saved.note(t.saved.byUrl('deepseek', url), { cwd: t.dir });
     c.send({ type: 'chats', cwd: t.dir.toUpperCase() });
     expect((await c.until('chats')).chats).toMatchObject([{ url, title: 'Fix add', agentic: true }]);
     // Not twice at once: both would run its commands.
@@ -637,6 +779,128 @@ describe('the app’s side of the command', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(sent()).toMatchObject({ brief: true });
     expect(sent().text).toMatch(/^go\n\n\(WebLLM: read AGENTS\.md in this folder first/);
+  });
+
+  describe('a chat that this account does not have', () => {
+    const url = 'https://chat.deepseek.com/a/chat/s/abc';
+    const later = 'https://chat.deepseek.com/a/chat/s/xyz';
+    // A chat from another day, saved; the terminal it was in has closed.
+    const before = async (options, closes) => {
+      const t = await setup(options);
+      let c = await t.client();
+      c.send({ type: 'open', cwd: t.dir });
+      await c.until('opened');
+      t.tab.url = t.pages.get(7).url = url;
+      t.tabs();
+      c.send({ type: 'send', text: 'Build a board' });
+      await new Promise((r) => setTimeout(r, 30));
+      t.update([{ id: 'u0', role: 'user', markdown: 'Build a board' }, { id: 'm1', role: 'model', markdown: 'Built with three columns.' }], true);
+      await c.until('done');
+      c.got.length = 0;
+      if (closes) { c.socket.destroy(); for (let i = 0; t.pages.size && i < 100; i++) await new Promise((r) => setTimeout(r, 5)); c = await t.client(); }
+      return { t, c };
+    };
+    const sent = (t) => t.log.requests.filter((r) => r[0] === 'send').at(-1)[1];
+
+    it('keeps the chat with its folder and what you asked', async () => {
+      const { t, c } = await before();
+      expect(t.saved.list({ cwd: t.dir })).toMatchObject([{ url, task: 'Build a board', agentic: true, count: 2 }]);
+      c.send({ type: 'chats', cwd: t.dir });
+      expect((await c.until('chats')).chats).toMatchObject([{ url, task: 'Build a board', agentic: true }]);
+    });
+
+    for (const how of ['sends you to its start page', 'stays at the empty address']) {
+      it('goes on in a new one when the site ' + how, async () => {
+        const { t, c } = await before({}, true);
+        const open = t.pages;
+        const put = open.set.bind(open);
+        open.set = (id, page) => put(id, how.startsWith('sends') ? { ...page, url: 'https://chat.deepseek.com/', lost: url } : page);
+        if (how.startsWith('sends')) t.tab.url = 'https://chat.deepseek.com/'; else t.tab.missing = true;
+        t.tabs();
+        c.send({ type: 'open', cwd: t.dir, resume: 'last' });
+        const opened = await c.until('opened');
+        expect(opened).toMatchObject({ moved: true, carried: true, agentic: true, task: 'Build a board' });
+        expect(opened.history).toEqual([{ role: 'user', markdown: 'Build a board' }, { role: 'model', markdown: 'Built with three columns.' }]);
+        expect(t.log.navigated).toEqual(how.startsWith('sends') ? [] : ['new']);
+        // Commands are on again in the new chat, after the move.
+        expect(t.log.requests.at(-1)).toEqual(['agentic', { on: true }]);
+        c.send({ type: 'send', text: 'Add a search box' });
+        await c.until('sent');
+        expect(sent(t)).toMatchObject({ brief: true });
+        expect(sent(t).text).toMatch(/^Add a search box\n\n\[Earlier chat\][\s\S]*Built with three columns\.[\s\S]*\[End of earlier chat\]$/);
+        t.tab.url = later;
+        t.tabs();
+        t.update([{ id: 'u0', role: 'user', markdown: sent(t).text }, { id: 'm1', role: 'model', markdown: 'Added.' }], true);
+        await c.until('done');
+        // One saved chat, not two; and only the first message took it along.
+        expect(t.saved.list()).toMatchObject([{ url: later, task: 'Build a board', count: 4 }]);
+        c.send({ type: 'send', text: 'And a filter' });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(sent(t)).toMatchObject({ text: 'And a filter', brief: false });
+      });
+    }
+
+    it('moves with you when you sign in to another account in the middle of a chat', async () => {
+      let signedOut = false;
+      const page = { on: async (action) => (action === 'send' && signedOut ? { ok: false, message: 'Not found' } : null) };
+      const { t, c } = await before({ page });
+      signedOut = true;
+      t.tab.needs = 'signin';
+      t.tabs();
+      c.send({ type: 'send', text: 'Add a search box' });
+      await c.until((m) => m.type === 'need' && m.need === 'signin');
+      // The other account: the site has sent the page to its start page.
+      signedOut = false;
+      t.pages.get(7).lost = url;
+      t.tab.url = t.pages.get(7).url = 'https://chat.deepseek.com/';
+      t.tab.needs = '';
+      t.tabs();
+      expect(await c.until('moved')).toMatchObject({ saved: true });
+      await c.until('sent');
+      expect(sent(t).text).toMatch(/^Add a search box\n\n\[Earlier chat\]/);
+      expect(c.got.some((m) => m.type === 'error' || m.type === 'done')).toBe(false);
+    });
+
+    it('stays in the chat when you sign in to the same account again', async () => {
+      let signedOut = false;
+      const page = { on: async (action) => (action === 'send' && signedOut ? { ok: false, message: 'Not found' } : null) };
+      const { t, c } = await before({ page });
+      signedOut = true;
+      t.tab.needs = 'signin';
+      t.tabs();
+      c.send({ type: 'send', text: 'Add a search box' });
+      await c.until((m) => m.type === 'need' && m.need === 'signin');
+      signedOut = false;
+      t.tab.needs = '';
+      t.tabs();
+      setTimeout(() => t.update([{ id: 'u0', role: 'user', markdown: 'Build a board' }, { id: 'm1', role: 'model', markdown: 'Built with three columns.' }], true), 900);
+      await c.until('sent', 6000);
+      expect(sent(t)).toMatchObject({ text: 'Add a search box', brief: false });
+      expect(c.got.some((m) => m.type === 'moved')).toBe(false);
+      expect(t.log.requests.filter((r) => r[0] === 'agentic').length).toBeGreaterThan(1);
+    });
+
+    it('goes on in a new chat with DeepSeek’s summary after /compact', async () => {
+      const { t, c } = await before({}, true);
+      const [{ id }] = t.saved.list();
+      c.send({ type: 'open', cwd: t.dir, resume: id, fresh: true, summary: 'You wanted a board. It is built.' });
+      expect(await c.until('opened')).toMatchObject({ moved: false, carried: true, history: [] });
+      expect(t.log.opened.at(-1)[1]).toBeUndefined();
+      t.tab.url = 'https://chat.deepseek.com/';
+      c.send({ type: 'send', text: 'Next' });
+      await c.until('sent');
+      expect(sent(t).text).toContain('summed up by DeepSeek');
+      expect(sent(t).text).toContain('You wanted a board. It is built.');
+    });
+
+    it('says so when there is no copy either', async () => {
+      const t = await setup();
+      fs.writeFileSync(t.chatsFile, JSON.stringify([{ url, title: 'Old', cwd: t.dir, at: 1 }]));
+      t.tab.missing = true;
+      const c = await t.client();
+      c.send({ type: 'open', cwd: t.dir, resume: 'last' });
+      expect((await c.until('error')).message).toMatch('did not load that chat');
+    });
   });
 
   it('restarts a bridge without Agentic mode, but not while another chat works', async () => {

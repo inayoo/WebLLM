@@ -85,7 +85,10 @@ const appBrowser = createAppBrowser({
   }
 });
 // DeepSeek chats are kept in ~/.WebLLM/chats as they happen (savedChats.js).
-const savedChats = createSavedChats({ dir: path.join(webllmHome.homeDir(), 'chats') });
+const savedChats = createSavedChats({
+  dir: path.join(process.env.WEBLLM_HOME || webllmHome.homeDir(), 'chats'),
+  sites: process.env.WEBLLM_CLI_SITE === 'gemini' ? ['deepseek', 'gemini'] : ['deepseek'] // Gemini only to test the command
+});
 ipcMain.handle('savedChats:list', () => savedChats.list());
 ipcMain.handle('savedChats:get', (_event, id) => savedChats.get(String(id || '')));
 ipcMain.handle('savedChats:byUrl', (_event, site, url) => savedChats.byUrl(String(site || ''), url));
@@ -345,6 +348,7 @@ const cli = createCliService({
   hasWindow: () => Boolean(win),
   // The sandbox as the window last set it, for a bridge started without one.
   sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
+  saved: savedChats,
   chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
   version: app.getVersion(),
   packaged: PACKAGED,

@@ -15,7 +15,7 @@ const { clean } = require('./text');
 // `args`: what may follow; `needs`: it cannot run without it.
 const COMMANDS = [
   { name: 'new', detail: 'Start a new chat', also: ['clear', 'reset'] },
-  { name: 'resume', detail: 'Go back to an earlier chat in this folder', also: ['continue', 'history'] },
+  { name: 'resume', detail: 'Go back to an earlier chat, in its folder', also: ['continue', 'history'] },
   { name: 'compact', detail: 'Sum up this chat and go on in a new one', args: 'what to keep' },
   { name: 'init', detail: 'Write AGENTS.md, notes on this project for DeepSeek' },
   { name: 'review', detail: 'Look for mistakes in your changes', args: 'what to look at' },
@@ -23,8 +23,8 @@ const COMMANDS = [
   { name: 'attach', detail: 'Send a file or picture with your next message', args: 'file', needs: true, also: ['file', 'image'] },
   { name: 'cd', detail: 'Work in another folder', args: 'folder', needs: true, also: ['folder'] },
   { name: 'mode', detail: 'Let DeepSeek run commands, or only chat (shift+tab)', also: ['agentic', 'permissions'] },
-  { name: 'think', detail: 'Turn DeepThink on or off', also: ['model'] },
-  { name: 'search', detail: 'Turn web search on or off', also: ['web'] },
+  { name: 'think', detail: 'DeepThink, on or off', also: ['model'] },
+  { name: 'search', detail: 'Web search, on or off', also: ['web'] },
   { name: 'apps', detail: 'What DeepSeek left running, and stop it', also: ['ps', 'tasks'] },
   { name: 'retry', detail: 'Send your last message again' },
   { name: 'copy', detail: 'Copy the last answer' },

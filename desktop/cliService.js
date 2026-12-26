@@ -10,8 +10,12 @@
  * small window, and goes away once that is done.
  *
  * From the terminal: hello, open, login, send, queue, unqueue, stop, run,
- * switch, chats. To it: hello, status, need, opened, state, reply, run,
- * output, ran, notice, held, done, error, chats.
+ * switch, chats. To it: hello, status, need, opened, state, sent, reply, run,
+ * output, ran, notice, held, moved, done, error, chats.
+ *
+ * Chats are kept on this PC (savedChats.js). One that the DeepSeek account you
+ * are signed in to does not have goes on in a new chat: what was saved of it
+ * goes along with your next message.
  */
 
 const crypto = require('crypto');
@@ -50,11 +54,12 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
  * @param {() => Promise} deps.restartBridge
  * @param {() => boolean} deps.hasWindow
  * @param {() => object} deps.sandbox  { enabled, defaultRoot } as last set in the window
- * @param {() => string} deps.chatsFile  where the chats started here are listed
+ * @param {object} deps.saved  desktop/savedChats.js
+ * @param {() => string} deps.chatsFile  where chats from before they were saved are listed
  * @param {() => void} deps.onIdle
  */
 function createCliService(deps) {
-  const { appBrowser, getBridge, version, times = {} } = deps;
+  const { appBrowser, getBridge, version, saved, times = {} } = deps;
   const settleMs = times.settle || SETTLE_MS;
   const chats = new Set();
   const calls = new Map(); // reqId -> resolve
@@ -135,12 +140,16 @@ function createCliService(deps) {
   function readChats() {
     try { const list = JSON.parse(fs.readFileSync(deps.chatsFile(), 'utf8')); return Array.isArray(list) ? list : []; } catch (_) { return []; }
   }
-  function noteChat(entry) {
-    const list = readChats().filter((c) => c && c.url !== entry.url);
-    list.unshift(entry);
-    try { fs.writeFileSync(deps.chatsFile(), JSON.stringify(list.slice(0, 200))); } catch (_) { /* resumed from DeepSeek's site instead */ }
+  // The saved chats, and those from before chats were saved.
+  function earlier(cwd) {
+    const list = saved.list({ cwd, limit: 5000 }).filter((c) => c.site === SITE);
+    const have = (c) => list.some((s) => s.url === c.url) || saved.byUrl(SITE, c.url);
+    const old = readChats().filter((c) => c && c.url && c.cwd && (!cwd || samePath(c.cwd, cwd)) && !have(c));
+    return [...list, ...old].sort((a, b) => b.at - a.at);
   }
-  const chatsIn = (cwd) => readChats().filter((c) => c && c.url && c.cwd && samePath(c.cwd, cwd));
+  const chatIdOf = (url) => String(url || '').split(/[?#]/)[0].split('/').filter(Boolean).pop() || '';
+  // Command results are not something you said.
+  const shown = (m) => ({ role: m.role, markdown: m.kind === 'result' ? m.mine || m.text : m.text });
 
   // -------------------------------------------------------- one terminal
   class Chat {
@@ -157,6 +166,10 @@ function createCliService(deps) {
       this.agentic = true;
       this.sent = '';          // the last state sent, so only changes go out
       this.wasQueued = false;
+      this.url = '';           // the chat's address, once it has one
+      this.savedId = '';       // the chat on this PC
+      this.carry = null;       // a saved chat that your next message takes along
+      this.lostUrl = '';       // an address that was found missing already
     }
 
     page() { return this.tabId == null ? null : appBrowser.list().find((p) => p.tabId === this.tabId) || null; }
@@ -168,17 +181,29 @@ function createCliService(deps) {
       return last;
     }
     fail(message, code) { this.send({ type: 'error', message, code: code || '' }); }
+    ready() { const tab = this.tab(); return Boolean(tab && tab.connected !== false && tab.ready && !this.wants()); }
+    // This account does not have the chat the page was to show.
+    gone() {
+      if (this.wants()) return '';
+      const page = this.page();
+      const tab = this.tab();
+      const url = (page && page.lost) || (tab && tab.missing && tab.url) || '';
+      return url === this.lostUrl ? '' : url;
+    }
 
     // A request to the page, tried again while it is loading or waits for you.
-    async ask(action, payload, ms = 15000) {
+    // `whole`: not after a sign-in, which can be to another account.
+    async ask(action, payload, ms = 15000, whole = false) {
       for (let tries = 0; ;) {
         const tab = this.tab();
         const reply = tab ? await getBridge().request({ type: 'tab.request', key: tab.key, action, payload: payload || {} }, ms)
           : { ok: false, message: NAME + '’s page is not connected.' };
         if (reply.ok || this.closed) return reply;
-        if (this.wants()) {
+        const need = this.wants();
+        if (need) {
           await until(() => !this.wants() || this.away || this.closed, 1000, () => true);
           if (this.away) return { ok: false, message: this.needText(), code: 'need' };
+          if (whole && need === 'signin') return { ok: false, message: 'Signed in.', code: 'again' };
           tries = 0;
         } else if (++tries >= 12 || !/not found|not connected|disconnected|no longer open|did not answer/i.test(reply.message || '')) return reply;
         await wait(700);
@@ -234,8 +259,7 @@ function createCliService(deps) {
       if (!opened.ok) throw new Error(opened.message);
       this.tabId = opened.tabId;
       this.timer = setInterval(() => this.tick(), times.tick || TICK_MS);
-      const ready = () => { const tab = this.tab(); return Boolean(tab && tab.connected !== false && tab.ready && !this.wants()); };
-      const ok = await until(() => ready() || this.away || this.closed, times.open || 45000, () => Boolean(this.wants()));
+      const ok = await until(() => this.ready() || this.gone() || this.away || this.closed, times.open || 45000, () => Boolean(this.wants()));
       if (this.closed) return;
       if (this.away) { const error = new Error(this.needText()); error.code = 'need'; throw error; }
       if (!ok) {
@@ -244,43 +268,101 @@ function createCliService(deps) {
       }
     }
 
-    async open({ cwd, agentic, resume, think, search, mode: wanted }) {
+    // `fresh`: an earlier chat goes on in a new one right away; `summary` is
+    // what DeepSeek wrote about it for that.
+    async open({ cwd, agentic, resume, fresh, summary, think, search, mode: wanted }) {
       let from = null;
       if (resume) {
-        from = resume === 'last' ? chatsIn(cwd)[0] : readChats().find((c) => c.url === resume);
+        from = resume === 'last' ? earlier(cwd)[0] : earlier().find((c) => c.url === resume || c.id === resume);
         if (!from) throw new Error('There is no earlier chat in this folder.');
-        if ([...chats].some((c) => c !== this && c.page() && c.page().url === from.url)) throw new Error('That chat is open in another terminal.');
+        if ([...chats].some((c) => c !== this && c.page() && ((from.url && c.page().url === from.url) || (from.id && c.savedId === from.id)))) throw new Error('That chat is open in another terminal.');
       }
       this.cwd = cwd;
       this.agentic = from && !wanted ? from.agentic !== false : agentic !== false;
       // A chat that was only a chat has not been told how commands work.
       this.task = from ? from.task : '';
       this.untold = Boolean(from) && from.agentic === false && this.agentic;
-      await this.openPage(from ? from.url : undefined, this.agentic);
+      this.savedId = (from && (from.id || saved.byUrl(SITE, from.url))) || '';
+      if (summary && this.savedId) saved.summarize(this.savedId, summary);
+      const there = from && from.url && !fresh ? from.url : '';
+      await this.openPage(there || undefined, this.agentic);
       if (this.closed) return;
       if (!deps.hasWindow()) await this.ask('prefs', { resultsAsText: true });
+      let moved = false;
+      let history = [];
+      if (there) {
+        if (!this.gone()) await this.ask('history');
+        await until(() => this.messages.size > 0 || this.gone() || this.closed, times.open || 15000);
+        if (this.closed) return;
+        if (this.messages.size) {
+          await wait(times.need || 700); // the rest of a long chat
+          this.url = there;
+          const before = saved.past(SITE, chatIdOf(there));
+          history = [...(before ? before.messages.map(shown) : []), ...[...this.messages.values()].sort((a, b) => indexOf(a.id) - indexOf(b.id)).map((m) => ({ role: m.role, markdown: m.markdown }))];
+        } else {
+          const copy = this.savedId && saved.get(this.savedId);
+          if (!copy || !copy.messages.length) throw new Error(NAME + ' did not load that chat. It may be deleted, or in another account. Start a new one with webllm.');
+          await this.move();
+          moved = true;
+          history = copy.messages.map(shown);
+        }
+      } else if (this.savedId) this.takeAlong();
+      if (this.closed) return;
+      await this.arm({ deepthink: think, search });
+      this.opened = true;
+      this.send({ type: 'opened', agentic: this.agentic, history, moved, carried: Boolean(this.carry), title: from ? from.title : '', task: this.task || '' });
+      this.report(true);
+    }
+    // Commands, in the folder, and the switches: a page forgets them.
+    async arm(switches = {}) {
       if (this.agentic) {
         // A terminal session that starts in the folder; the sandbox keeps writes in it.
-        const reply = await bridgeCall({ type: 'session.create', name: path.basename(cwd) || cwd, cwd });
-        if (!reply.session) throw new Error(reply.message || 'Could not open ' + cwd + '.');
-        this.session = reply.session.id;
-        const took = await this.ask('session', { sessionId: this.session, session: reply.session, workspace: reply.session.cwd });
+        if (!this.session) {
+          const reply = await bridgeCall({ type: 'session.create', name: path.basename(this.cwd) || this.cwd, cwd: this.cwd });
+          if (!reply.session) throw new Error(reply.message || 'Could not open ' + this.cwd + '.');
+          this.session = reply.session;
+        }
+        const took = await this.ask('session', { sessionId: this.session.id, session: this.session, workspace: this.session.cwd });
         if (!took.ok) throw new Error(took.message);
       }
-      if (from) {
-        await this.ask('history');
-        await until(() => this.messages.size > 0 || this.closed, times.open || 15000);
-        if (this.closed) return;
-        if (!this.messages.size) throw new Error(NAME + ' did not load that chat. It may have been deleted. Start a new one with webllm.');
-        await wait(times.need || 700); // the rest of a long chat
-      }
-      for (const [id, on] of [['deepthink', think], ['search', search]]) if (typeof on === 'boolean') await this.flip(id, on);
+      for (const [id, on] of Object.entries(switches)) if (typeof on === 'boolean') await this.flip(id, on);
       const mode = await this.ask('agentic', { on: this.agentic });
       if (!mode.ok) throw new Error(mode.message || 'Could not turn on Agentic mode.');
-      this.opened = true;
-      const history = [...this.messages.values()].sort((a, b) => indexOf(a.id) - indexOf(b.id))
-        .map((m) => ({ role: m.role, markdown: m.markdown }));
-      this.send({ type: 'opened', agentic: this.agentic, history, title: from ? from.title : '', task: this.task || '' });
+    }
+    takeAlong() {
+      const copy = this.savedId && saved.get(this.savedId);
+      this.carry = copy && copy.messages.length ? this.savedId : null;
+      this.untold = false; // the first message of a chat says it all anyway
+      return Boolean(this.carry);
+    }
+    // To a new chat, because this account does not have the one it was in.
+    async move() {
+      const page = this.page();
+      const lost = this.gone();
+      const old = lost || this.url;
+      this.savedId = this.savedId || saved.byUrl(SITE, old) || '';
+      this.lostUrl = old;
+      this.url = '';
+      // The site went to its start page itself, or stays at the dead address.
+      if (!lost || !page || page.lost !== lost) appBrowser.navigate(this.tabId, 'new');
+      await wait(times.need || 300);
+      const fresh = () => { const now = this.tab(); return this.ready() && !now.missing && now.url !== old && (!now.chatId || now.chatId === 'new'); };
+      if (!await until(() => fresh() || this.closed, times.open || 30000, () => Boolean(this.wants()))) throw new Error(NAME + ' did not open a new chat.');
+      this.messages = new Map();
+      if (this.turn) this.turn.base = -1;
+      this.takeAlong();
+    }
+    // The page went back to its chat after a sign-in, or found it missing.
+    async settled() {
+      await until(() => this.gone() || this.closed || (this.ready() && (!this.url || (this.tab().url === this.url && this.messages.size > 0))), times.open || 20000, () => Boolean(this.wants()));
+    }
+    // It went missing while the chat was open here.
+    async lose() {
+      const switches = {};
+      for (const s of (this.tab() || {}).switches || []) switches[s.id] = s.on === true;
+      await this.move();
+      await this.arm(switches);
+      this.send({ type: 'moved', saved: Boolean(this.carry) });
       this.report(true);
     }
 
@@ -302,24 +384,43 @@ function createCliService(deps) {
       const turn = this.turn;
       if (!turn) return;
       this.turn = null;
+      this.keep(true);
+      this.report();
       const last = this.newest();
       const text = last && last.role === 'model' && indexOf(last.id) > turn.base ? last.markdown : '';
       this.send({ type: 'done', ok: true, text, commands: turn.commands, ms: Date.now() - turn.at, ...result });
     }
     async message({ text, files, name }) {
       if (!this.opened) { this.fail('The chat is not open yet.'); return; }
+      if (this.losing) await this.losing;
       if (this.turn) { this.queue({ text, files }); return; }
       const turn = this.begin();
       const list = Array.isArray(files) ? files : [];
-      const first = !this.messages.size;
-      if (first) this.task = String(name || text || '').trim().slice(0, 200);
-      const brief = this.agentic && (first || this.untold);
-      this.untold = false;
-      const reply = await this.ask('send', { text: String(text || '') + (brief ? this.projectNotes() : ''), files: list, wait: true, brief }, list.length ? 150000 : 60000);
+      let reply;
+      try { reply = await this.deliver(turn, { text, list, name }); } catch (error) { reply = { ok: false, message: error.message }; }
+      if (!reply) return;
       turn.sending = false;
       turn.waiting = Date.now();
+      if (reply.ok && this.turn === turn) this.send({ type: 'sent' });
       if (this.turn === turn && !reply.ok) this.finish({ ok: false, message: reply.message || NAME + ' did not take the message.', code: reply.code || '' });
       else if (reply.ok && reply.message) this.send({ type: 'notice', level: 'warn', text: reply.message });
+    }
+    async deliver(turn, { text, list, name }) {
+      for (let tries = 0; ; tries++) {
+        const first = !this.messages.size;
+        if (first && !this.carry) this.task = String(name || text || '').trim().slice(0, 200);
+        const brief = this.agentic && (first || this.untold);
+        const along = this.carry ? saved.carry(this.carry, this.tabId, this.agentic) : '';
+        const reply = await this.ask('send', { text: String(text || '') + (brief ? this.projectNotes() : '') + along, files: list, wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
+        if (reply.ok) { this.untold = false; this.carry = null; }
+        if (reply.code !== 'again') return reply;
+        // You signed in, maybe to another account: is this chat still there?
+        this.messages = new Map();
+        await this.settled();
+        if (this.closed || this.turn !== turn) return null;
+        if (this.gone() || (this.url && (this.tab() || {}).url !== this.url)) await this.lose();
+        else await this.arm();
+      }
     }
     // A folder can have notes on its project (webllm's /init writes them).
     projectNotes() {
@@ -356,7 +457,13 @@ function createCliService(deps) {
       }
       this.checkNeed();
       const turn = this.turn;
-      if (!turn || turn.sending) return;
+      if (turn && turn.sending) return;
+      if (this.opened && !this.losing && this.gone()) {
+        this.losing = this.lose()
+          .then(() => this.finish({ ok: false, message: 'This ' + NAME + ' account does not have the chat, so your message got no answer.', code: 'moved' }), (error) => { if (this.turn) this.finish({ ok: false, message: error.message }); else if (!this.closed) this.fail(error.message); })
+          .finally(() => { this.losing = null; });
+      }
+      if (!turn || this.losing) return;
       const now = Date.now();
       const tab = this.tab();
       if (this.wants()) { turn.idle = 0; turn.waiting = now; turn.trouble = 0; return; }
@@ -372,7 +479,7 @@ function createCliService(deps) {
         if (!turn.trouble) turn.trouble = now;
         if (now - turn.trouble >= (times.problem || PROBLEM_MS)) this.finish({ ok: false, message: tab.problem });
       } else turn.trouble = 0;
-      if (this.turn && now - turn.waiting >= (times.answer || NO_ANSWER_MS)) this.finish({ ok: false, message: NAME + ' has not answered.' });
+      if (this.turn && now - turn.waiting >= (times.answer || NO_ANSWER_MS)) this.finish({ ok: false, message: NAME + ' has not answered.', code: 'silent' });
     }
 
     // ------------------------------------------------- what the page says
@@ -422,23 +529,36 @@ function createCliService(deps) {
           files: (ev.shown || []).map((f) => f.path).filter(Boolean) });
       }
     }
-    // The chat's name, switches and size; and the chat for /resume.
+    // The chat on this PC: which it is, and what only the terminal knows of it.
+    keep(now) {
+      if (!this.url || this.kept === this.url || (!now && Date.now() - (this.keptAt || 0) < 2000)) return;
+      this.keptAt = Date.now();
+      const id = saved.byUrl(SITE, this.url);
+      if (!id) return;
+      this.kept = this.url;
+      this.savedId = id;
+      saved.note(id, { cwd: this.cwd, commands: this.agentic, ...(this.task ? { task: this.task } : {}) });
+    }
+    // The chat's name, switches and size.
     report(force) {
       const tab = this.tab();
       if (!tab || !this.opened) return;
       if (this.wasQueued && !tab.queued && this.turn) this.turn.idle = Date.now() + 5000; // on its way
       this.wasQueued = Boolean(tab.queued);
-      const state = { title: tab.title || '', switches: tab.switches || [], usage: tab.usage || null, queued: tab.queued ? tab.queued.text : '', url: /\/a\/chat\/s\/|\/app\/\w/.test(tab.url || '') ? tab.url : '',
+      const state = { title: tab.title || '', switches: tab.switches || [], usage: tab.usage || null, busy: Boolean(tab.busy || tab.working), queued: tab.queued ? tab.queued.text : '', url: /\/a\/chat\/s\/|\/app\/\w/.test(tab.url || '') && tab.url !== this.lostUrl ? tab.url : '',
         apps: apps.filter((a) => a.key === tab.key).map((a) => ({ id: a.id, command: String(a.command || '').slice(0, 300), startedAt: a.startedAt })) };
+      if (state.url && !this.losing && !this.wants()) this.url = state.url;
+      this.keep();
+      Object.assign(state, { saved: this.savedId, carried: Boolean(this.carry) });
       const json = JSON.stringify(state);
       if (json === this.sent && !force) return;
       this.sent = json;
       this.send({ type: 'state', ...state });
-      if (state.url) noteChat({ url: tab.url, title: tab.title || '', task: this.task || '', cwd: this.cwd, agentic: this.agentic, at: Date.now() });
     }
 
     close() {
       if (this.closed) return;
+      this.keep(true);
       this.closed = true;
       clearInterval(this.timer);
       const tab = this.tab();
@@ -447,7 +567,7 @@ function createCliService(deps) {
         // What the AI left running goes with its chat.
         for (const app of apps) if (app.key === tab.key) getBridge().send({ type: 'app.stop', id: app.id, reqId: 'cli_stop' });
       }
-      if (this.session) getBridge().send({ type: 'session.kill', sessionId: this.session, reqId: 'cli_kill' });
+      if (this.session) getBridge().send({ type: 'session.kill', sessionId: this.session.id, reqId: 'cli_kill' });
       const tabId = this.tabId;
       // A moment for the page to take the stop.
       if (tabId != null) setTimeout(() => appBrowser.close(tabId), this.turn ? 400 : 0);
@@ -482,7 +602,7 @@ function createCliService(deps) {
         case 'switch': guard(() => chat.flip(String(msg.id || ''), msg.on === true)); break;
         // Only what this chat started.
         case 'stopapp': { const tab = chat.tab(); if (tab && apps.some((a) => a.id === msg.id && a.key === tab.key)) getBridge().send({ type: 'app.stop', id: msg.id, reqId: 'cli_stop' }); break; }
-        case 'chats': chat.send({ type: 'chats', chats: chatsIn(String(msg.cwd || '')) }); break;
+        case 'chats': chat.send({ type: 'chats', chats: earlier(msg.cwd ? String(msg.cwd) : undefined).slice(0, 200).map((c) => ({ url: c.url || c.id, title: c.title, task: c.task, cwd: c.cwd || '', agentic: c.agentic, at: c.at })) }); break;
         default: break;
       }
     });

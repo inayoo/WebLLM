@@ -337,8 +337,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .model-btn.readonly svg { display: none; }
 .model-btn.readonly:hover:not(:disabled) { background: none; color: var(--text-2); }
 .send { width: 36px; height: 36px; flex: none; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-3); color: var(--muted); transition: background 160ms, box-shadow 160ms, transform 120ms; }
-.send.ready { background: #c9643f; color: #fff; }
-.send.ready:hover:not(:disabled) { background: #d6734e; }
+.send.ready { background: #fff; color: #131314; }
+.send.ready:hover:not(:disabled) { background: #e3e3e3; }
 .send:active:not(:disabled) { transform: scale(0.94); }
 .send svg { width: 20px; height: 20px; stroke-width: 2.2; }
 

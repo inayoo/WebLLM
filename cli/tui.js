@@ -311,7 +311,7 @@ class Tui {
     const named = this.script.agentic ? [] : mentioned(text, this.cwd);
     let read = [];
     try { read = readFiles(named); } catch (error) { this.script.note(error.message, 'yellow'); }
-    const message = { text: own + text, files: [...(files || []), ...this.attached, ...read] };
+    const message = { text: own + text, name: shown, files: [...(files || []), ...this.attached, ...read] };
     this.attached = [];
     this.again = { text, files: message.files, shown };
     this.log.set('y' + this.log.size, { role: 'You', text: shown });
@@ -333,7 +333,7 @@ class Tui {
   flushPending() {
     const list = this.pending;
     this.pending = [];
-    if (list.length) this.deliver({ text: list.map((m) => m.text).join('\n\n'), files: list.flatMap((m) => m.files) });
+    if (list.length) this.deliver({ text: list.map((m) => m.text).join('\n\n'), name: list[0].name, files: list.flatMap((m) => m.files) });
   }
   enter() {
     const editor = this.editor;
@@ -446,7 +446,7 @@ class Tui {
         const apps = this.state.apps || [];
         if (!apps.length) { script.note('Nothing runs in the background.'); return; }
         const id = await this.ask([this.st.bold('Running in the background'), this.st.dim('They stop when you leave this chat.')],
-          [...apps.map((a) => ({ label: 'Stop ' + clean(a.command).split('\n')[0], detail: a.startedAt ? 'since ' + ago(a.startedAt) : '', value: a.id })), { label: 'Leave them running', value: null }]);
+          [...apps.map((a) => ({ label: 'Stop ' + clean(a.command).split('\n')[0], detail: a.startedAt ? 'started ' + ago(a.startedAt) : '', value: a.id })), { label: 'Leave them running', value: null }]);
         if (id != null) this.connection.send({ type: 'stopapp', id });
         return;
       }
@@ -677,7 +677,7 @@ class Tui {
     const room = Math.max(3, Math.min(MENU_ROWS, this.screen.height - 9));
     const from = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room));
     const shown = items.slice(from, from + room);
-    const col = Math.min(48, Math.max(...items.map((i) => width(i.label))) + 3);
+    const col = Math.min(Math.max(48, Math.min(90, this.screen.columns - 24)), Math.max(...items.map((i) => width(i.label))) + 3);
     const foot = keys ? [st.dim('    ' + (items.length > room ? at + 1 + ' of ' + items.length + ' · ' : '') + keys)] : [];
     return shown.map((item, i) => {
       const on = from + i === at;

@@ -9,6 +9,10 @@
  * bin/webllm.cmd runs this file.
  */
 
+// Windows looks for a program in the current folder first. That folder is
+// somebody's project: a git.exe in it must not run in place of yours.
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
+
 const fs = require('fs');
 const path = require('path');
 const tty = require('tty');

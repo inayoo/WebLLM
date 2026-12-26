@@ -130,7 +130,7 @@ class Transcript {
     const st = this.st;
     const steps = [...run.does.steps, ...(run.edits || [])];
     const wide = steps.length > 1 ? 7 : 0; // verbs in a column
-    const out = steps.slice(0, STEPS).flatMap((step) => (step.verb === 'Run' ? this.command(step, wide) : this.file(step, wide, steps.length)));
+    const out = steps.slice(0, STEPS).flatMap((step) => (!step.file ? this.command(step, wide) : this.file(step, wide, steps.length)));
     if (steps.length > STEPS) out.push('  ' + st.dim('… ' + (steps.length - STEPS) + ' more steps'));
     return out.map((l, i) => (i ? '' : st[color]('● ')) + (i ? l : l.slice(2)));
   }
@@ -138,7 +138,7 @@ class Transcript {
     const all = step.text.split('\n');
     const lines = all.slice(0, COMMAND_LINES).map((l) => cut(l, this.max - 9));
     if (all.length > COMMAND_LINES) lines.push(this.st.dim('… ' + (all.length - COMMAND_LINES) + ' more lines'));
-    const verb = 'Run'.padEnd(wide || 5);
+    const verb = step.verb.padEnd(wide || step.verb.length + 2);
     return lines.map((l, i) => '  ' + (i ? ' '.repeat(verb.length) : this.st.bold(verb)) + l);
   }
   // A file: how many lines came and went, and for an edit which.
@@ -153,7 +153,11 @@ class Transcript {
   }
   tail(run, end) {
     const st = this.st;
-    const all = clean(run.output).split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean);
+    let all = clean(run.output).split('\n').map((l) => l.replace(/\s+$/, '')).filter(Boolean);
+    // The rest of that is for the AI.
+    const app = /^Started in the background as app \d+/.exec(all[0] || '');
+    if (app) { all = [app[0]]; end = ''; }
+    if ((run.does.steps[0] || {}).verb === 'Stopped') end = ''; // you or the AI stopped it
     const shown = all.slice(-OUTPUT_LINES);
     const hidden = all.length - shown.length;
     const out = [];
@@ -172,7 +176,7 @@ class Transcript {
     }
     run.edits = run.does.after();
     const took = brief(ms == null ? Date.now() - run.at : ms);
-    const ok = exitCode === 0;
+    const ok = exitCode === 0 || (run.does.steps[0] || {}).verb === 'Stopped';
     const code = exitCode > 0x7fffffff ? exitCode | 0 : exitCode; // Windows says -1 as 4294967295
     const end = status === 'stopped' ? 'stopped' : timedOut ? 'timed out after ' + took : ok ? took : 'exit ' + code + ' · ' + took;
     this.lastRun = run;

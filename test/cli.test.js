@@ -9,7 +9,7 @@ import path from 'path';
 
 const require = createRequire(import.meta.url);
 const { styles, strip, clean, width, cut, wrap } = require('../cli/text.js');
-const { splitBlocks, renderBlock } = require('../cli/markdown.js');
+const { splitBlocks, renderBlock, inline } = require('../cli/markdown.js');
 const { readKeys, Editor } = require('../cli/editor.js');
 const { Transcript } = require('../cli/transcript.js');
 const { steps, changed, compare, follow } = require('../cli/actions.js');
@@ -49,6 +49,18 @@ describe('terminal text', () => {
 });
 
 describe('Markdown in the terminal', () => {
+  it('never breaks a word where its colour ends, nor writes past the edge', () => {
+    const text = 'Reads `for (let i = 0; i <= items.length; i++)` past the end: `items[items.length]` is `undefined`, so `items[i].price` **throws**, and (`percent`), so.';
+    const styled = inline(text, styles({}));
+    for (let max = 24; max < 130; max++) {
+      const lines = wrap(styled, max, { first: '  ', rest: '  ' });
+      for (const line of lines) {
+        expect(width(line)).toBeLessThanOrEqual(max);
+        expect(strip(line)).not.toMatch(/^\s*[,.)]/);
+      }
+      expect(lines.map((l) => strip(l).trim()).join(' ')).toBe(strip(styled));
+    }
+  });
   const show = (md, max = 60) => splitBlocks(md).flatMap((b) => renderBlock(b, max, plain));
   it('shows headings, lists, tables, code and quotes', () => {
     expect(show('## What `changed`')).toEqual(['What changed']);
@@ -166,6 +178,15 @@ describe('what the AI writes and does', () => {
     // Text for something else, a name only PowerShell knows, no end: as it is.
     for (const c of ["@'\n1\n'@ | node -", "@'\n1\n'@ | Set-Content $file", "@'\n1"]) expect(steps(c)).toEqual([{ verb: 'Run', text: c }]);
     expect(changed("(Get-Content a.js) -replace 'x','y' | Set-Content a.js; node a.js")).toEqual(['a.js']);
+  });
+  it('shows what starts and stops in the background in a few words', () => {
+    const { t, out } = script();
+    t.started({ id: 'a', command: 'node serve.js' });
+    t.output({ id: 'a', data: 'Started in the background as app 2: node serve.js\nIt keeps running in its own hidden terminal.\n' });
+    t.ran({ id: 'a', exitCode: 0, ms: 9 });
+    t.started({ id: 'b', command: '[background app 2 exited] node serve.js' });
+    t.ran({ id: 'b', exitCode: 1, ms: 0 });
+    expect(out).toEqual(['● Run  node serve.js', '  └ Started in the background as app 2', '', '● Ended  node serve.js', '  └ exit 1 · 0.0s', '']);
   });
   it('says what changed in a file', () => {
     expect(compare('a\nb\nc\nd\n', 'a\nB\nc\nd\ne\n')).toEqual({ added: 2, removed: 1, lines: [{ sign: '-', at: 2, text: 'b' }, { sign: '+', at: 2, text: 'B' }, { sign: '+', at: 5, text: 'e' }] });
@@ -305,6 +326,19 @@ describe('the webllm command', () => {
     expect(readFiles([path.join(dir, 'a b.txt')])).toEqual([{ name: 'a b.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') }]);
     expect(() => readFiles([path.join(dir, 'gone')])).toThrow('no file');
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it.runIf(process.platform === 'win32')('runs your git, not one that lies in the project', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webllm-git-'));
+    try {
+      // Any other program under that name: it does not know git's options.
+      fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'where.exe'), path.join(dir, 'git.exe'));
+      cp.execFileSync('git', ['init', '-q', dir], { cwd: os.homedir(), windowsHide: true });
+      const env = { ...process.env };
+      for (const name of Object.keys(env)) if (/^NoDefaultCurrentDirectoryInExePath$/i.test(name)) delete env[name];
+      const ask = (before) => cp.execFileSync(process.execPath, ['-e', before + "require(process.argv[1] + '/commands.js').diff(process.cwd(), { bold: String, green: String, dim: String, red: String, blue: String }).then((r) => console.log(JSON.stringify(r)))", path.join(__dirname, '../cli')], { cwd: dir, env, encoding: 'utf8', windowsHide: true });
+      expect(JSON.parse(ask("require(process.argv[1] + '/webllm.js');"))).toEqual({ lines: ['New files', '+ git.exe'] });
+      expect(JSON.parse(ask(''))).toHaveProperty('note'); // so it does matter
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
   it('tells agents what they need, also from an installed app', () => {
     const guide = fs.readFileSync(path.join(__dirname, '../cli/GUIDE.md'), 'utf8');

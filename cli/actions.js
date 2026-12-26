@@ -28,6 +28,9 @@ function target(args) {
 
 /** The steps of a command: { verb: 'Write', file, text, append } or { verb: 'Run', text }. */
 function steps(command) {
+  // WebLLM's own word for a server or app that stopped.
+  const ended = /^\[background app \d+ (exited|stopped)[^\]]*\] ([\s\S]*)$/.exec(command);
+  if (ended) return [{ verb: ended[1] === 'exited' ? 'Ended' : 'Stopped', text: ended[2] }];
   const lines = String(command).split('\n');
   const out = [];
   const run = (line) => {
@@ -61,7 +64,7 @@ function steps(command) {
 function changed(command) {
   const files = [];
   for (const s of steps(command)) {
-    if (s.verb !== 'Run') continue;
+    if (s.verb !== 'Run') continue; // written whole, or not run now
     for (const line of s.text.split(/[\n;]/)) {
       const m = WRITES.exec(line);
       const file = m && target(m[2]);

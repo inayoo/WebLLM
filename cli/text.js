@@ -92,19 +92,21 @@ function wrap(s, max, { first = '', rest = '' } = {}) {
       on = on.filter((c) => !same.test(c.slice(2, -1)));
     } else on.push(code);
   };
-  for (const token of String(s).split(/(\x1b\[[0-9;]*m| +)/)) {
-    if (!token) continue;
-    if (token.startsWith('\x1b[')) { if (blank) { line += blank; used += blank.length; blank = ''; } style(token); continue; }
-    if (/^ +$/.test(token)) { blank += token; continue; }
-    let w = width(token);
-    if (used && used + blank.length + w > room()) push();
-    else if (blank) { line += blank; used += blank.length; blank = ''; }
-    if (used + w <= room()) { line += token; used += w; continue; }
-    for (const g of graphemes(token)) {
-      w = charWidth(g);
-      if (used + w > room()) push();
-      line += g;
-      used += w;
+  // A word is all up to the next space, also when its style changes inside.
+  for (const token of String(s).match(/ +|(?:\x1b\[[0-9;]*m|[^ ])+/g) || []) {
+    if (token[0] === ' ') { blank += token; continue; }
+    const w = width(token);
+    if (used && w && used + blank.length + w > room()) push();
+    else if (blank && w) { line += blank; used += blank.length; blank = ''; }
+    for (const part of token.split(/(\x1b\[[0-9;]*m)/)) {
+      if (part.startsWith('\x1b[')) { style(part); continue; }
+      if (used + width(part) <= room()) { line += part; used += width(part); continue; }
+      for (const g of graphemes(part)) {
+        const n = charWidth(g);
+        if (used && used + n > room()) push();
+        line += g;
+        used += n;
+      }
     }
   }
   lines.push(prefix() + line + (on.length ? '\x1b[0m' : ''));

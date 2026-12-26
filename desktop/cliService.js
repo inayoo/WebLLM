@@ -306,13 +306,13 @@ function createCliService(deps) {
       const text = last && last.role === 'model' && indexOf(last.id) > turn.base ? last.markdown : '';
       this.send({ type: 'done', ok: true, text, commands: turn.commands, ms: Date.now() - turn.at, ...result });
     }
-    async message({ text, files }) {
+    async message({ text, files, name }) {
       if (!this.opened) { this.fail('The chat is not open yet.'); return; }
       if (this.turn) { this.queue({ text, files }); return; }
       const turn = this.begin();
       const list = Array.isArray(files) ? files : [];
       const first = !this.messages.size;
-      if (first) this.task = String(text || '').trim().slice(0, 200);
+      if (first) this.task = String(name || text || '').trim().slice(0, 200);
       const brief = this.agentic && (first || this.untold);
       this.untold = false;
       const reply = await this.ask('send', { text: String(text || '') + (brief ? this.projectNotes() : ''), files: list, wait: true, brief }, list.length ? 150000 : 60000);

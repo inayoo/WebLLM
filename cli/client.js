@@ -31,6 +31,7 @@ function program() {
 function startApp({ exe, args }) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NoDefaultCurrentDirectoryInExePath; // for this command only (webllm.js)
   const child = cp.spawn(exe, [...args, '--background'], { detached: true, stdio: 'ignore', env, cwd: os.homedir(), windowsHide: true });
   child.on('error', () => { /* the wait below says so */ });
   child.unref();

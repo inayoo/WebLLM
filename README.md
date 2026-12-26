@@ -277,7 +277,11 @@ webllm                          # start a chat in this folder
 webllm "fix the failing tests"  # start with a task
 webllm -c                       # go on with the last chat here
 webllm -p "what does this do?"  # print the answer and exit
+webllm docs                     # the guide, with known issues
 ```
+
+It clears the terminal and keeps the message box on its last rows. What was
+said scrolls up as usual.
 
 DeepSeek runs commands by itself in the folder you are in; the first time in a
 folder, `webllm` asks if that is all right. It writes only inside that folder,
@@ -286,7 +290,24 @@ unless the sandbox is off in WebLLM. `--chat` runs no commands at all.
 If DeepSeek wants you to sign in or to confirm you are human, a small window
 opens. WebLLM itself does not have to be open.
 
-Type `/help` for the keys, `@` to add a file and `!` to run a command yourself.
+Type `/` for the commands, `@` to add a file and `!` to run a command yourself.
+Some of the commands:
+
+| Command | What it does |
+| --- | --- |
+| `/new`, `/resume` | A new chat, or an earlier one of this folder |
+| `/compact` | Goes on in a new chat with a summary of this one |
+| `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |
+| `/review`, `/diff` | Looks for mistakes in your changes, or shows them |
+| `/attach`, `/cd` | Sends a file or picture along, works in another folder |
+| `/mode` | Lets DeepSeek run commands, or only chat (shift+tab) |
+| `/apps` | What DeepSeek left running, to stop it |
+| `/docs`, `/help` | The guide with known issues, and the keys |
+
+**Agents and scripts** use `webllm -p`. `webllm docs`
+([cli/GUIDE.md](cli/GUIDE.md)) has the exit codes, the JSON output and the
+known issues.
+
 `webllm --help` lists the options. From the source, run `cli\bin\webllm.cmd`.
 
 ### Updating
@@ -813,7 +834,9 @@ desktop/                 Windows desktop app (Electron)
   renderer/              index.html, styles.css, app.js, markdown.js; need.html (sign-in window)
 cli/                     the webllm terminal command
   webllm.js              options, print mode
-  tui.js                 the chat in the terminal
+  tui.js                 the chat in the terminal; screen.js draws it
+  commands.js            the commands after "/"
+  GUIDE.md               the guide that `webllm docs` prints
   path.ps1, installer.nsh  put webllm on the PATH, and take it off
 src/
   bridge/tools/                llm2shell tools: screenshot, attach, show, mcp

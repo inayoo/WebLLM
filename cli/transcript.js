@@ -9,9 +9,12 @@
 
 const { wrap, cut, clean } = require('./text');
 const { splitBlocks, renderBlock, isCommand, signature } = require('./markdown');
+const { follow } = require('./actions');
 
 const OUTPUT_LINES = 5;  // of a command's output
 const COMMAND_LINES = 4; // of a long command
+const EDIT_LINES = 8;    // of what changed in a file
+const STEPS = 8;
 
 const seconds = (ms) => {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -20,27 +23,13 @@ const seconds = (ms) => {
 };
 const brief = (ms) => (ms < 9950 ? (ms / 1000).toFixed(1) + 's' : seconds(ms));
 
-// A command that only writes a file from a here-string is shown as that:
-// the file's name, then how it starts.
-function describe(command) {
-  const m = /^\s*@(['"])\n([\s\S]*?)\n\1@\s*\|\s*(?:Set-Content|Out-File)\b([^\n|;]*)\s*$/i.exec(command);
-  if (!m) return { verb: 'Run', text: command };
-  const words = (m[3].match(/"[^"]*"|'[^']*'|\S+/g) || []);
-  const flag = words.findIndex((w) => /^-(literalpath|path|filepath)$/i.test(w));
-  let file = flag !== -1 ? words[flag + 1] : '';
-  for (let i = 0; !file && i < words.length; i++) {
-    if (/^-(nonewline|force|append)$/i.test(words[i])) continue;
-    if (words[i].startsWith('-')) i++; else file = words[i];
-  }
-  return file ? { verb: 'Write', text: file.replace(/^["']|["']$/g, '') + '\n' + m[2] } : { verb: 'Run', text: command };
-}
-
 class Transcript {
-  /** @param {{ st: object, columns: () => number, print: (lines: string[]) => void }} deps */
+  /** @param {{ st: object, columns: () => number, print: (lines: string[], again: () => string[]) => void }} deps */
   constructor({ st, columns, print }) {
     this.st = st;
     this.columns = columns;
-    this.print = print;
+    // Out it goes, with what makes it again when the window changes.
+    this.put = (make) => print(make(), make);
     this.agentic = true;
     this.reset();
   }
@@ -49,14 +38,16 @@ class Transcript {
 
   user(text) {
     const st = this.st;
-    const lines = clean(text).split('\n').flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ' }));
-    lines[0] = st.blue('› ') + lines[0].slice(2);
-    this.print([...lines, '']);
+    this.put(() => {
+      const lines = clean(text).split('\n').flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ' }));
+      lines[0] = st.blue('› ') + st.bold(lines[0].slice(2));
+      return [...lines, ''];
+    });
   }
-  note(text, color = 'dim') { this.print([...String(text).split('\n').flatMap((l) => wrap(this.st[color](clean(l)), this.max, { first: '  ', rest: '  ' })), '']); }
+  note(text, color = 'dim') { this.put(() => [...String(text).split('\n').flatMap((l) => wrap(this.st[color](clean(l)), this.max, { first: '  ', rest: '  ' })), '']); }
   problem(text) {
     this.settle();
-    this.print([...wrap(clean(text), this.max, { first: this.st.red('● '), rest: '  ' }), '']);
+    this.put(() => [...wrap(clean(text), this.max, { first: this.st.red('● '), rest: '  ' }), '']);
   }
 
   // ------------------------------------------------------------- replies
@@ -97,16 +88,16 @@ class Transcript {
       this.block(r, block);
     }
   }
-  lines(r, block) {
+  lines(started, block) {
     const body = renderBlock(block, this.max - 2, this.st);
-    return body.map((l, i) => (i || r.started ? '  ' : '● ') + l);
+    return body.map((l, i) => (i || started ? '  ' : '● ') + l);
   }
   block(r, block) {
-    const lines = this.lines(r, block);
-    if (!lines.length) return;
-    if (!r.started && r.thinkSecs >= 1) this.print([this.st.dim('  Thought for ' + seconds(r.thinkSecs * 1000)), '']);
+    const started = r.started;
+    if (!this.lines(started, block).length) return;
+    if (!started && r.thinkSecs >= 1) this.put(() => [this.st.dim('  Thought for ' + seconds(r.thinkSecs * 1000)), '']);
     r.started = true;
-    this.print([...lines, '']);
+    this.put(() => [...this.lines(started, block), '']);
   }
   // The command of this reply was not run by itself: you are asked about it.
   held() { if (this.current) { this.flush(this.current, true); this.current.command = null; this.current.ran = true; } }
@@ -129,17 +120,36 @@ class Transcript {
   }
 
   // ------------------------------------------------------------ commands
-  started({ id, command }) {
+  started({ id, command, cwd }) {
     if (this.current) { this.flush(this.current, true); this.current.command = null; this.current.ran = true; }
-    this.run = { id, command: clean(command || ''), output: '', at: Date.now() };
+    const text = clean(command || '');
+    this.run = { id, command: text, output: '', at: Date.now(), does: follow(text, cwd || this.cwd) };
   }
   output({ id, data }) { if (this.run && this.run.id === id) this.run.output = (this.run.output + data).slice(-400000); }
   head(run, color) {
-    const { verb, text } = describe(run.command);
-    const all = text.replace(/\s+$/, '').split('\n');
-    const lines = all.slice(0, COMMAND_LINES).map((l) => cut(l, this.max - 7));
+    const st = this.st;
+    const steps = [...run.does.steps, ...(run.edits || [])];
+    const wide = steps.length > 1 ? 7 : 0; // verbs in a column
+    const out = steps.slice(0, STEPS).flatMap((step) => (step.verb === 'Run' ? this.command(step, wide) : this.file(step, wide, steps.length)));
+    if (steps.length > STEPS) out.push('  ' + st.dim('… ' + (steps.length - STEPS) + ' more steps'));
+    return out.map((l, i) => (i ? '' : st[color]('● ')) + (i ? l : l.slice(2)));
+  }
+  command(step, wide) {
+    const all = step.text.split('\n');
+    const lines = all.slice(0, COMMAND_LINES).map((l) => cut(l, this.max - 9));
     if (all.length > COMMAND_LINES) lines.push(this.st.dim('… ' + (all.length - COMMAND_LINES) + ' more lines'));
-    return lines.map((l, i) => (i ? '       ' : this.st[color]('● ') + this.st.bold(verb) + '  ') + l);
+    const verb = 'Run'.padEnd(wide || 5);
+    return lines.map((l, i) => '  ' + (i ? ' '.repeat(verb.length) : this.st.bold(verb)) + l);
+  }
+  // A file: how many lines came and went, and for an edit which.
+  file(step, wide, count) {
+    const st = this.st;
+    const size = (step.added || !step.removed ? st.green('+' + step.added) : '') + (step.removed ? (step.added ? ' ' : '') + st.red('-' + step.removed) : '');
+    const head = '  ' + st.bold(step.verb.padEnd(wide || step.verb.length + 2)) + cut(clean(step.file), this.max - 24) + '  ' + (step.verb === 'Edit' && !step.lines.length ? st.dim('no change') : size);
+    const most = count > 1 ? Math.max(2, Math.floor(EDIT_LINES / Math.min(count, 3))) : EDIT_LINES;
+    const lines = step.lines.slice(0, most).map((l) => '    ' + st.dim(String(l.at).padStart(4) + ' ') + st[l.sign === '+' ? 'green' : 'red'](cut(l.sign + ' ' + l.text, this.max - 10)));
+    if (step.lines.length > most) lines.push('    ' + st.dim('     … ' + (step.lines.length - most) + ' more'));
+    return [head, ...lines];
   }
   tail(run, end) {
     const st = this.st;
@@ -157,21 +167,23 @@ class Transcript {
     if (!run || run.id !== id) return;
     this.run = null;
     if (blocked) {
-      this.print([...this.head(run, 'yellow'), this.st.yellow(cut('  └ Not run: it writes outside this folder' + (reason ? ' (' + reason + ')' : ''), this.max)), '']);
+      this.put(() => [...this.head(run, 'yellow'), this.st.yellow(cut('  └ Not run: it writes outside this folder' + (reason ? ' (' + reason + ')' : ''), this.max)), '']);
       return;
     }
+    run.edits = run.does.after();
     const took = brief(ms == null ? Date.now() - run.at : ms);
     const ok = exitCode === 0;
-    const end = status === 'stopped' ? 'stopped' : timedOut ? 'timed out after ' + took : ok ? took : 'exit ' + exitCode + ' · ' + took;
+    const code = exitCode > 0x7fffffff ? exitCode | 0 : exitCode; // Windows says -1 as 4294967295
+    const end = status === 'stopped' ? 'stopped' : timedOut ? 'timed out after ' + took : ok ? took : 'exit ' + code + ' · ' + took;
     this.lastRun = run;
-    this.print([...this.head(run, ok ? 'green' : 'red'), ...this.tail(run, end),
+    this.put(() => [...this.head(run, ok ? 'green' : 'red'), ...this.tail(run, end),
       ...(files || []).flatMap((f) => wrap(this.st.blue(clean(f)), this.max, { first: '    ', rest: '    ' })), '']);
   }
   expand() {
     const run = this.lastRun;
     if (!run) return false;
     const lines = clean(run.output).replace(/\s+$/, '').split('\n');
-    this.print([this.st.bold('  $ ') + cut(run.command.split('\n')[0], this.max - 4), ...lines.slice(-2000).map((l) => '  ' + l), '']);
+    this.put(() => [this.st.bold('  $ ') + cut(run.command.split('\n')[0], this.max - 4), ...lines.slice(-2000).flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ' })), '']);
     return true;
   }
 
@@ -182,7 +194,7 @@ class Transcript {
     if (this.run) lines = [...this.head(this.run, 'yellow'), ...this.tail(this.run)];
     else if (r && !r.done) {
       const block = r.blocks[this.next(r)];
-      if (block && !(this.agentic && isCommand(block))) lines = this.lines(r, block);
+      if (block && !(this.agentic && isCommand(block))) lines = this.lines(r.started, block);
     }
     if (lines.length > room) lines = lines.slice(-Math.max(1, room));
     return lines.length ? [...lines, ''] : [];
@@ -196,4 +208,4 @@ class Transcript {
   }
 }
 
-module.exports = { Transcript, seconds, describe };
+module.exports = { Transcript, seconds };

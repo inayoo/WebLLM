@@ -52,6 +52,7 @@ function inline(text, st) {
       const to = url.replace(/^<|>$/g, '');
       return label && label !== to ? label + ' ' + keep(st.dim('(' + to + ')')) : keep(st.underline(to));
     })
+    .replace(/<(https?:\/\/[^\s>]+)>/g, (_all, url) => keep(st.underline(url)))
     .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, (_all, _m, s) => st.bold(s))
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*[^\s*])\*(?!\w)/g, (_all, before, s) => before + st.italic(s))
     .replace(/(^|[^\w_])_(?=[^\s_])([^_]*[^\s_])_(?!\w)/g, (_all, before, s) => before + st.italic(s))

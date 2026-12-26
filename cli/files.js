@@ -95,4 +95,10 @@ function readFiles(paths) {
   });
 }
 
-module.exports = { fileList, find, mentioned, readFiles };
+// A picture or PDF, by its full path.
+function isMedia(file) {
+  if (!/^(?:[a-z]:[\\/]|\/|\\\\)[^\n]*\.(?:png|jpe?g|gif|webp|pdf)$/i.test(file)) return false;
+  try { return fs.statSync(file).isFile(); } catch (_) { return false; }
+}
+
+module.exports = { fileList, find, mentioned, readFiles, isMedia };

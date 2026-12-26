@@ -26,9 +26,11 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   webllm -r                  pick an earlier chat
   webllm -p "..."            print the answer and exit (also in a pipe)
   webllm login               sign in to DeepSeek
+  webllm docs                the guide: known issues, and how agents use this
 
   -p, --print                answer on stdout, then exit
       --json                 with -p: one JSON object with the answer
+  -q, --quiet                with -p: no notes on stderr
   -c, --continue             the last chat in this folder
   -r, --resume               choose from the earlier chats
       --chat                 only chat: DeepSeek runs no commands
@@ -43,6 +45,11 @@ DeepSeek runs commands by itself and can write only inside the folder, unless
 the sandbox is off in WebLLM. When DeepSeek wants you to sign in or to confirm
 you are human, a small window opens.
 `;
+const NOTES = `webllm ${VERSION}: DeepSeek works on this now. It can take many minutes: wait, do not start it again.
+- The answer is on stdout. Check the work yourself: DeepSeek can say that something works when it does not.
+- A sign-in or a check that you are human opens a window here. Only the person at this computer can do that.
+- A command is stopped after 60 seconds. webllm -p -c goes on with this chat.
+- Known issues, exit codes and JSON: webllm docs. --quiet hides these notes.`;
 
 function parseArgs(argv) {
   const o = { words: [], files: [], agentic: true, print: false, json: false, resume: null, yes: false, cwd: '' };
@@ -56,6 +63,7 @@ function parseArgs(argv) {
     switch (arg) {
       case '-p': case '--print': o.print = true; break;
       case '--json': o.json = o.print = true; break;
+      case '-q': case '--quiet': o.quiet = true; break;
       case '-c': case '--continue': o.resume = 'last'; break;
       case '-r': case '--resume': o.resume = 'pick'; break;
       case '--chat': o.agentic = false; break;
@@ -73,7 +81,7 @@ function parseArgs(argv) {
         o.words.push(arg);
     }
   }
-  if (o.words.length === 1 && /^(login|help|version)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
+  if (o.words.length === 1 && /^(login|help|version|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
   o.prompt = o.words.join(' ').trim();
   return o;
 }
@@ -119,6 +127,8 @@ async function print(o, cwd) {
   const st = look(err);
   const say = (text) => { err.write(text + '\n'); };
   const watch = Boolean(err.isTTY);
+  // Nobody watches: another program or an agent runs this.
+  if (!watch && !o.quiet) say(NOTES);
   const connection = await connect({ onStart: () => { if (watch) say(st.dim('Starting WebLLM…')); } });
   const commands = [];
   let running = null;
@@ -177,6 +187,7 @@ async function main(argv) {
   const o = parseArgs(argv);
   if (o.help) { process.stdout.write(USAGE); return 0; }
   if (o.version) { console.log(VERSION); return 0; }
+  if (o.docs) { process.stdout.write(fs.readFileSync(path.join(__dirname, 'GUIDE.md'), 'utf8')); return 0; }
   if (o.login) return login();
   let cwd = path.resolve(o.cwd || '.');
   try { cwd = fs.realpathSync.native(cwd); if (!fs.statSync(cwd).isDirectory()) throw new Error(); } catch (_) { throw new Error('There is no folder ' + cwd + '.'); }

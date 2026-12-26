@@ -10,23 +10,15 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { cut, clean, width } = require('./text');
+const { cut, clean, width, wrap } = require('./text');
+const { splitBlocks, renderBlock } = require('./markdown');
 const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys } = require('./editor');
 const { connect, trusted, trust, history, remember } = require('./client');
-const { fileList, mentioned, readFiles } = require('./files');
+const { fileList, mentioned, readFiles, isMedia } = require('./files');
+const { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
-const COMMANDS = [
-  { name: 'new', detail: 'Start a new chat' },
-  { name: 'resume', detail: 'Go back to an earlier chat in this folder' },
-  { name: 'think', detail: 'Turn DeepThink on or off' },
-  { name: 'search', detail: 'Turn web search on or off' },
-  { name: 'copy', detail: 'Copy the last answer' },
-  { name: 'login', detail: 'Open DeepSeek’s sign-in window' },
-  { name: 'help', detail: 'Keys and commands' },
-  { name: 'exit', detail: 'Leave' }
-];
 const HELP = [
   ['enter', 'send; while DeepSeek works, queue for its next step'],
   ['ctrl+j, \\ enter', 'new line'],
@@ -34,11 +26,15 @@ const HELP = [
   ['up, down', 'earlier messages; up also takes a queued message back'],
   ['@', 'pick a file of this folder'],
   ['!command', 'run a command yourself; DeepSeek sees it with your next message'],
+  ['shift+tab', 'let DeepSeek run commands, or only chat'],
   ['ctrl+o', 'show all output of the last command'],
+  ['ctrl+l', 'draw the window again'],
   ['ctrl+c twice', 'leave']
 ];
 const PULSE = ['·', '•', '●', '•'];
-const MENU_ROWS = 8;
+const MENU_ROWS = 10;
+const SUMMARY_LINES = 6;
+const DOCS = 'https://github.com/inayoo/WebLLM#7-in-a-terminal';
 
 const tilde = (dir) => {
   const home = os.homedir();
@@ -46,7 +42,7 @@ const tilde = (dir) => {
 };
 function ago(at) {
   const s = (Date.now() - at) / 1000;
-  if (s < 90) return 'just now';
+  if (s < 90) return 'a moment ago';
   if (s < 5400) return Math.round(s / 60) + ' min ago';
   if (s < 129600) return Math.round(s / 3600) + ' h ago';
   return Math.round(s / 86400) + ' days ago';
@@ -72,8 +68,9 @@ class Tui {
     this.cwd = options.cwd;
     this.screen = new Screen(output);
     this.out = output;
-    this.script = new Transcript({ st, columns: () => this.screen.columns, print: (lines) => this.screen.print(lines) });
+    this.script = new Transcript({ st, columns: () => this.screen.columns, print: (lines, again) => this.screen.print(lines, again) });
     this.script.agentic = options.agentic;
+    this.script.cwd = options.cwd;
     this.typed = history();
     this.editor = new Editor(this.typed);
     this.pending = [];       // messages typed before the chat was open
@@ -87,31 +84,63 @@ class Tui {
     this.picker = null;      // a question that takes the place of the message box
     this.ran = [];           // !commands DeepSeek has not heard of yet
     this.chatted = false;
+    this.attached = [];      // files for the next message
+    this.log = new Map();    // the chat, for /export
+    this.summary = '';       // of the chat before this one
     this.hint = '';
     this.done = new Promise((resolve) => { this.finish = resolve; });
   }
 
-  async start() {
+  // Windows does not always say that the window has a new size: asks for it,
+  // which emits 'resize' when it has.
+  look() { if (typeof this.out._refreshSize === 'function') { try { this.out._refreshSize(); } catch (_) { /* the size stays */ } } }
+  // An empty window with what you should know.
+  fresh(notes = true) {
+    this.screen.clear();
+    this.screen.print([], () => this.banner(notes));
+    this.screen.redraw();
+  }
+  banner(notes) {
     const st = this.st;
+    const max = Math.min(this.screen.columns - 1, 100);
+    const point = (text) => wrap(st.dim(text), max, { first: st.dim('  · '), rest: '    ' });
+    const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), st.dim('  / for commands · @ for files · ! runs a command'), ''];
+    if (!notes) return lines;
+    return [...lines, '  Good to know',
+      ...point('DeepSeek runs commands without asking. It should write only in this folder, but scripts it starts are not checked: keep your work in git.'),
+      ...point('A command is stopped after 60 seconds. Servers run in the background.'),
+      ...point('It can be wrong, also when it says that something works.'),
+      ...point('If DeepSeek wants a sign-in or a check that you are human, a small window opens.'),
+      ...point('Agents and scripts: use webllm -p "task". webllm docs tells you how.'),
+      ...wrap(st.dim('Guide and known issues: /docs or ' + DOCS), max, { first: '  ', rest: '  ' }), ''];
+  }
+
+  async start() {
     this.input.setRawMode(true);
     this.input.resume();
     this.out.write('\x1b[?2004h');
     const feed = readKeys((key) => { this.onKey(key); this.draw(); });
     this.input.on('data', (chunk) => feed(chunk.toString('utf8')));
-    this.out.on('resize', () => this.draw());
+    // Drawn again once the window has its new size.
+    this.out.on('resize', () => {
+      clearTimeout(this.resizing);
+      this.resizing = setTimeout(() => { this.resizing = null; if (!this.left) { this.screen.redraw(); this.draw(); } }, 80);
+    });
     this.branch = gitBranch(this.cwd);
-    this.timer = setInterval(() => this.draw(), 120);
+    this.timer = setInterval(() => { this.look(); this.draw(); }, 120);
+    this.look();
     this.status = 'Starting';
+    clearTimeout(this.resizing);
+    this.resizing = null;
+    this.fresh();
     this.draw();
     if (this.options.agentic && !trusted(this.cwd)) {
       const connection = await this.link();
       if (!connection) return this.done;
-      const answer = await this.trustQuestion(connection.hello.sandbox !== false);
+      const answer = await this.trustQuestion(this.cwd);
       if (answer === 'leave') { this.leave(); return this.done; }
       if (answer === 'chat') this.options.agentic = this.script.agentic = false; else trust(this.cwd);
     }
-    this.screen.print([st.blue(st.bold('◆ WebLLM')) + st.dim('  DeepSeek in ' + tilde(this.cwd)),
-      st.dim(this.options.agentic ? '  It runs commands itself. /help lists the keys.' : '  Chat only: it runs no commands. /help lists the keys.'), '']);
     if (this.options.prompt) this.submit(this.options.prompt, this.options.files);
     this.open(this.options.resume === 'last' ? 'last' : null);
     if (this.options.resume === 'pick') this.command('resume');
@@ -151,7 +180,8 @@ class Tui {
     const connection = await this.link();
     if (!connection) { this.opening = false; return; }
     this.last = resume;
-    connection.send({ type: 'open', cwd: this.cwd, agentic: this.options.agentic, resume, think: this.want.deepthink, search: this.want.search });
+    connection.send({ type: 'open', cwd: this.cwd, agentic: this.options.agentic, resume, think: this.want.deepthink, search: this.want.search, mode: this.changing === true });
+    this.changing = false;
   }
 
   // ---------------------------------------------------------- from the app
@@ -165,14 +195,19 @@ class Tui {
         this.opening = false;
         this.status = '';
         script.agentic = msg.agentic;
-        if (msg.history.length) this.showHistory(msg);
+        if (msg.history.length && !this.quiet) this.showHistory(msg);
+        this.quiet = false;
         this.flushPending();
         break;
       case 'state':
         this.state = msg;
         this.out.write('\x1b]0;' + clean(msg.title && this.chatted ? msg.title : 'WebLLM').replace(/\n/g, ' ').slice(0, 80) + '\x07');
         break;
-      case 'reply': script.reply(msg); break;
+      case 'reply':
+        if (this.compacting) break;
+        script.reply(msg);
+        if (msg.markdown) this.log.set(msg.id, { role: 'DeepSeek', text: msg.markdown });
+        break;
       case 'run': script.started(msg); break;
       case 'output': script.output(msg); break;
       case 'ran': script.ran(msg); break;
@@ -187,6 +222,8 @@ class Tui {
         this.status = '';
         this.need = '';
         this.working = null;
+        this.compacting = false;
+        this.quiet = false;
         if (this.pending.length) this.editor.set(this.pending.map((p) => p.text).join('\n\n'));
         this.pending = [];
         script.problem(msg.message);
@@ -202,11 +239,13 @@ class Tui {
     const task = (t) => { const m = /\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2: system prompt\\?\]/.exec(t); return m ? m[1] : t; };
     const mine = turns.map((m, i) => (own(m) ? i : -1)).filter((i) => i !== -1);
     this.chatted = true;
-    this.screen.print([st.dim('  ' + (msg.title || 'Earlier chat')), '']);
+    turns.forEach((m, i) => { if (m.role !== 'user' || own(m)) this.log.set('h' + i, { role: m.role === 'user' ? 'You' : 'DeepSeek', text: m.role === 'user' ? task(m.markdown) : m.markdown }); });
+    // The page can start further down than your task.
+    if (!mine.length && msg.task) this.script.user(msg.task);
     const agentic = this.script.agentic;
     this.script.agentic = false; // its commands ran before: show them as text
     turns.slice(mine.length ? mine[Math.max(0, mine.length - 2)] : -2).forEach((m, i) => {
-      if (m.role === 'user') { if (own(m)) this.script.user(task(m.markdown).replace(/\s*\(WebLLM[^)]*\)/g, '')); } else this.script.reply({ id: 'h' + i, markdown: m.markdown, done: true });
+      if (m.role === 'user') { if (own(m)) this.script.user(task(m.markdown).replace(/\s*\(WebLLM: [^)]*\)/g, '')); } else this.script.reply({ id: 'h' + i, markdown: m.markdown, done: true });
     });
     const answer = this.script.answer;
     this.script.reset();
@@ -214,28 +253,42 @@ class Tui {
     this.script.agentic = agentic;
   }
   turnDone(msg) {
+    if (!this.working) return;
     const script = this.script;
     const held = this.held;
     this.held = null;
     script.over(msg.text);
+    this.branch = gitBranch(this.cwd);
     this.working = null;
     this.need = '';
+    if (this.compacting) { this.compacted(msg); return; }
     if (msg.stopped) script.note('Stopped.');
     else if (!msg.ok) script.problem(msg.message || 'DeepSeek did not answer.');
     else if (msg.commands || msg.ms > 20000) script.note('Worked for ' + seconds(msg.ms));
+    const next = this.next;
+    this.next = null;
     if (held && held.command) this.heldQuestion(held);
+    else if (next && msg.ok) this.command(...next);
   }
 
   // ------------------------------------------------------------- questions
   ask(title, items, at = 0) {
     return new Promise((resolve) => { this.picker = { title, items, at, resolve }; this.draw(); });
   }
-  trustQuestion(sandbox) {
-    const whole = this.cwd.toLowerCase() === os.homedir().toLowerCase() || path.dirname(this.cwd) === this.cwd;
-    return this.ask([this.st.bold('Let DeepSeek work in ' + tilde(this.cwd) + '?'),
+  trustQuestion(dir, start = true) {
+    const sandbox = this.connection.hello.sandbox !== false;
+    const whole = dir.toLowerCase() === os.homedir().toLowerCase() || path.dirname(dir) === dir;
+    return this.ask([this.st.bold('Let DeepSeek work in ' + tilde(dir) + '?'),
       this.st.dim('It runs commands on this PC by itself, without asking each time.'),
       this.st[sandbox ? 'dim' : 'yellow'](sandbox ? 'They can write only inside this folder' + (whole ? ', which is a very big one: everything in it.' : '.') : 'The sandbox is off in WebLLM, so they can change any of your files.')],
-    [{ label: 'Yes, work here', value: 'yes' }, { label: 'No commands, only chat', value: 'chat' }, { label: 'Leave', value: 'leave' }]).then((v) => v || 'leave');
+    [{ label: 'Yes, work here', value: 'yes' }, ...(start ? [{ label: 'No commands, only chat', value: 'chat' }, { label: 'Leave', value: 'leave' }] : [{ label: 'No', value: 'leave' }])]).then((v) => v || 'leave');
+  }
+  // Asks once for a folder that has not been allowed yet.
+  async allowed(dir) {
+    if (trusted(dir)) return true;
+    if (!await this.link() || await this.trustQuestion(dir, false) !== 'yes') return false;
+    trust(dir);
+    return true;
   }
   async heldQuestion(held) {
     const lines = held.command.split('\n');
@@ -248,17 +301,22 @@ class Tui {
   }
 
   // -------------------------------------------------------------- messages
-  submit(text, files) {
-    const own = this.ran.length ? this.ran.map((r) => 'I ran `' + r.command + '` in ' + this.cwd + ':\n```\n' + r.output + '\n```').join('\n\n') + '\n\n' : '';
+  submit(text, files, shown = text) {
+    const before = this.summary ? 'Where we are, summed up from our earlier chat:\n\n' + this.summary + '\n\nMy next message:\n\n' : '';
+    this.summary = '';
+    const own = before + (this.ran.length ? this.ran.map((r) => 'I ran `' + r.command + '` in ' + this.cwd + ':\n```\n' + r.output + '\n```').join('\n\n') + '\n\n' : '');
     this.ran = [];
     this.chatted = true;
     // DeepSeek reads the files you name itself; without commands they go along.
     const named = this.script.agentic ? [] : mentioned(text, this.cwd);
     let read = [];
     try { read = readFiles(named); } catch (error) { this.script.note(error.message, 'yellow'); }
-    const message = { text: own + text, files: [...(files || []), ...read] };
+    const message = { text: own + text, files: [...(files || []), ...this.attached, ...read] };
+    this.attached = [];
+    this.again = { text, files: message.files, shown };
+    this.log.set('y' + this.log.size, { role: 'You', text: shown });
     if (this.working && this.ready) { this.connection.send({ type: 'send', ...message }); this.state.queued = text; this.queuedText = text; return; }
-    this.script.user(text);
+    this.script.user(shown + (message.files.length ? '\n' + message.files.map((f) => '[' + f.name + ']').join(' ') : ''));
     if (this.ready) this.deliver(message);
     else {
       this.pending.push(message);
@@ -285,32 +343,152 @@ class Tui {
     editor.clear();
     if (this.typed[this.typed.length - 1] !== text) { this.typed.push(text); remember(this.typed); }
     editor.back = this.typed.length;
-    const command = /^\/([a-z]+)\s*$/i.exec(text);
-    if (command) { this.command(command[1].toLowerCase()); return; }
+    // "/usr/bin is missing" is a message; "/thikn" is a slip.
+    const typed = /^\/([a-z]+)(?:\s+([\s\S]+))?$/i.exec(text);
+    if (typed && (command(typed[1].toLowerCase()) || !typed[2])) { this.command(typed[1].toLowerCase(), typed[2]); return; }
     if (/^!\s*\S/.test(text)) { this.shell(text.replace(/^!\s*/, '')); return; }
     this.submit(text);
   }
 
-  async command(name) {
+  // Leaves this chat behind, for a new or an earlier one.
+  leaveChat({ notes = false } = {}) {
+    this.script.reset();
+    this.log = new Map();
+    this.ran = [];
+    this.again = null;
+    this.chatted = this.chattedBefore = false;
+    this.state = { title: '', switches: this.state.switches, usage: null, queued: '' };
+    this.fresh(notes);
+  }
+  compacted(msg) {
+    this.compacting = false;
+    if (!msg.ok || !msg.text) { this.script.note(msg.stopped ? 'Stopped. The chat is as it was.' : 'Could not sum up the chat: ' + (msg.message || 'DeepSeek did not answer.'), 'yellow'); return; }
+    this.leaveChat();
+    this.summary = msg.text;
+    const { script, st } = this;
+    script.note('A new chat. It gets this summary of the last one with your next message:');
+    script.put(() => {
+      const lines = splitBlocks(msg.text).flatMap((b) => [...renderBlock(b, script.max - 2, st), '']);
+      const more = lines.length - SUMMARY_LINES;
+      return [...lines.slice(0, SUMMARY_LINES).map((l) => '  ' + l), ...(more > 1 ? [st.dim('  … ' + more + ' more lines')] : []), ''];
+    });
+    this.open(null);
+  }
+  async command(typed, words = '') {
     const script = this.script;
+    const known = command(typed);
+    const name = known ? known.name : typed;
+    const rest = unquote(words);
+    if (known && known.needs && !rest) { this.editor.set('/' + name + ' '); this.findMenu(); return; }
     const busy = () => { if (this.working) script.note('Wait for DeepSeek, or press esc to stop it first.', 'yellow'); return Boolean(this.working); };
+    // These wait until DeepSeek is done.
+    const later = () => { if (this.working) { this.next = [name, words]; script.note('/' + name + ' comes when DeepSeek is done.'); } return Boolean(this.working); };
     switch (name) {
-      case 'new': case 'clear':
+      case 'new':
         if (busy()) return;
-        script.reset();
-        this.chatted = this.chattedBefore = false;
-        this.screen.print([this.st.dim('─'.repeat(Math.min(40, this.screen.columns - 1))), '']);
+        this.summary = '';
+        this.leaveChat();
         this.open(null);
         return;
+      case 'compact':
+        if (later()) return;
+        if (!this.chattedBefore || !this.ready) { script.note('There is nothing to sum up yet.'); return; }
+        this.compacting = true;
+        this.deliver({ text: PROMPTS.compact(rest), files: [] });
+        return;
+      case 'init': case 'review':
+        if (later()) return;
+        if (!script.agentic) { script.note('DeepSeek has to run commands for that. /mode lets it.', 'yellow'); return; }
+        this.submit(name === 'init' ? PROMPTS.init : PROMPTS.review(rest), [], '/' + name + (rest ? ' ' + rest : ''));
+        return;
+      case 'diff': {
+        const found = await diff(this.cwd, this.st);
+        if (found.note) script.note(found.note);
+        else script.put(() => [...found.lines.flatMap((l) => wrap(l, script.max, { first: '  ', rest: '    ' })), '']);
+        this.draw();
+        return;
+      }
+      case 'attach':
+        try {
+          const file = path.resolve(this.cwd, untilde(rest.replace(/^@/, '')));
+          this.attached.push(...readFiles([file]));
+        } catch (error) { script.note(error.message, 'yellow'); }
+        return;
+      case 'cd': {
+        if (busy()) return;
+        let dir = path.resolve(this.cwd, untilde(rest));
+        try { dir = fs.realpathSync.native(dir); if (!fs.statSync(dir).isDirectory()) throw new Error(); } catch (_) { script.note('There is no folder ' + dir + '.', 'yellow'); return; }
+        if (dir === this.cwd) { script.note('You are there already.'); return; }
+        if (script.agentic && !await this.allowed(dir)) { script.note('Still in ' + tilde(this.cwd) + '.'); return; }
+        this.cwd = script.cwd = dir;
+        this.branch = gitBranch(dir);
+        this.summary = '';
+        this.leaveChat();
+        this.open(null);
+        return;
+      }
+      case 'mode': {
+        if (busy()) return;
+        const on = !script.agentic;
+        if (on && !await this.allowed(this.cwd)) return;
+        this.options.agentic = script.agentic = on;
+        script.note(on ? 'DeepSeek runs commands again.' : 'Only chat: DeepSeek runs no commands.');
+        this.changing = this.quiet = true;
+        this.open(this.chattedBefore ? this.state.url || 'last' : null);
+        return;
+      }
+      case 'retry':
+        if (busy()) return;
+        if (!this.again) { script.note('You have not sent anything yet.'); return; }
+        this.submit(this.again.text, this.again.files, this.again.shown);
+        return;
+      case 'apps': {
+        const apps = this.state.apps || [];
+        if (!apps.length) { script.note('Nothing runs in the background.'); return; }
+        const id = await this.ask([this.st.bold('Running in the background'), this.st.dim('They stop when you leave this chat.')],
+          [...apps.map((a) => ({ label: 'Stop ' + clean(a.command).split('\n')[0], detail: a.startedAt ? 'since ' + ago(a.startedAt) : '', value: a.id })), { label: 'Leave them running', value: null }]);
+        if (id != null) this.connection.send({ type: 'stopapp', id });
+        return;
+      }
+      case 'export': {
+        if (!this.log.size) { script.note('There is nothing to save yet.'); return; }
+        const day = new Date();
+        const two = (n) => String(n).padStart(2, '0');
+        const file = path.resolve(this.cwd, untilde(rest) || 'chat-' + day.getFullYear() + two(day.getMonth() + 1) + two(day.getDate()) + '-' + two(day.getHours()) + two(day.getMinutes()) + '.md');
+        const text = '# ' + clean(this.state.title || 'DeepSeek chat') + '\n\n' + [...this.log.values()].map((m) => '## ' + m.role + '\n\n' + m.text.trim() + '\n').join('\n');
+        try { fs.writeFileSync(file, text, { flag: 'wx' }); script.note('Saved as ' + file); } catch (error) { script.note(error.code === 'EEXIST' ? file + ' is there already. Give another name: /export name.md' : 'Could not save ' + file + '.', 'yellow'); }
+        return;
+      }
+      case 'open':
+        if (!/^https:\/\/[\w.-]+\/[\w/.-]*$/.test(this.state.url || '')) { script.note('This chat has no address yet. Send a message first.'); return; }
+        browse(this.state.url);
+        script.note('Opened in your browser. It shows the chat if you are signed in there.');
+        return;
+      case 'docs': {
+        const text = fs.readFileSync(path.join(__dirname, 'GUIDE.md'), 'utf8');
+        script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, this.st).map((l) => '  ' + l), '']), '']);
+        return;
+      }
+      case 'status': {
+        const s = this.state;
+        const on = (id) => { const x = s.switches.find((i) => i.id === id); return (x ? x.on : this.want[id]) ? 'on' : 'off'; };
+        const rows = [['Chat', s.title && this.chatted ? s.title : 'New chat'], ['Folder', this.cwd + (this.branch ? ' (' + this.branch + ')' : '')],
+          ['Commands', !script.agentic ? 'off, only chat' : this.connection && this.connection.hello.sandbox === false ? 'on, the sandbox is off: they can write anywhere' : 'on, writing only in this folder'],
+          ['DeepThink', on('deepthink')], ['Search', on('search')],
+          ['Context', s.usage && s.usage.max ? Math.round(s.usage.tokens / 1000) + 'K of ' + Math.round(s.usage.max / 1000) + 'K tokens (' + Math.round(s.usage.tokens / s.usage.max * 100) + '%)' : 'empty'], ['WebLLM', this.version]];
+        this.screen.print([...rows.map(([k, v]) => '  ' + this.st.dim(k.padEnd(11)) + clean(v)), '']);
+        return;
+      }
       case 'resume': {
         if (busy()) return;
         const connection = await this.link();
         if (!connection) return;
         const chats = await new Promise((resolve) => { this.onChats = resolve; connection.send({ type: 'chats', cwd: this.cwd }); });
         if (!chats.length) { script.note('There is no earlier chat in this folder.'); return; }
-        const url = await this.ask([this.st.bold('Go back to')], chats.slice(0, 50).map((c) => ({ label: c.title || 'Untitled', detail: ago(c.at), value: c.url })));
+        const url = await this.ask([this.st.bold('Go back to')], chats.slice(0, 50).map((c) => ({ label: (c.task || c.title || 'Untitled').split('\n')[0], detail: ago(c.at), value: c.url })));
         if (!url) return;
-        script.reset();
+        this.summary = '';
+        this.leaveChat();
         this.chattedBefore = true;
         this.open(url);
         return;
@@ -339,11 +517,11 @@ class Tui {
         return;
       case 'help': {
         const pad = (s) => s + ' '.repeat(Math.max(1, 18 - width(s)));
-        this.screen.print([...COMMANDS.map((c) => '  ' + this.st.blue(pad('/' + c.name)) + this.st.dim(c.detail)), '',
+        this.screen.print(['', ...COMMANDS.map((c) => '  ' + this.st.blue(pad('/' + c.name)) + this.st.dim(c.detail)), '',
           ...HELP.map(([k, d]) => '  ' + pad(k) + this.st.dim(d)), '']);
         return;
       }
-      case 'exit': case 'quit': this.leave(); return;
+      case 'exit': this.leave(); return;
       default: script.note('There is no /' + name + '. Type / to see the commands.', 'yellow');
     }
   }
@@ -352,7 +530,7 @@ class Tui {
     if (this.working || this.script.run) { this.script.note('Wait for DeepSeek, or press esc to stop it first.', 'yellow'); return; }
     const win = process.platform === 'win32';
     const id = 'own';
-    this.script.started({ id, command });
+    this.script.started({ id, command, cwd: this.cwd });
     const at = Date.now();
     const child = win
       ? cp.spawn('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + command], { cwd: this.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -366,6 +544,7 @@ class Tui {
       if (this.own !== child) return;
       this.own = null;
       this.script.ran({ id, exitCode: code, ms: Date.now() - at, status: code == null ? 'stopped' : '' });
+      this.branch = gitBranch(this.cwd);
       this.ran.push({ command, output: clean(output).trim().slice(-20000) });
       this.draw();
     };
@@ -377,7 +556,7 @@ class Tui {
   onKey(key) {
     if (this.left) return;
     if (key.name !== 'interrupt') this.hint = '';
-    if (key.name === 'redraw') { this.screen.clear(); return; }
+    if (key.name === 'redraw') { this.screen.redraw(); return; }
     if (this.picker) { this.pickerKey(key); return; }
     if (key.name === 'interrupt') {
       if (this.editor.parts.length) { this.editor.clear(); this.menu = null; return; }
@@ -406,6 +585,10 @@ class Tui {
       this.connection.send({ type: 'unqueue' });
       return;
     }
+    if (key.name === 'backtab') { this.command('mode'); return; }
+    // A picture or PDF dropped on the window arrives as its path.
+    if (key.name === 'paste' && isMedia(unquote(key.text))) { this.command('attach', key.text); return; }
+    if (key.name === 'backspace' && !this.editor.parts.length && this.attached.length) { this.attached.pop(); return; }
     this.editor.key(key, this.boxWidth());
     this.findMenu();
   }
@@ -442,8 +625,20 @@ class Tui {
     const before = this.editor.parts.slice(0, this.editor.at).join('');
     const slash = /^\/([a-z]*)$/i.exec(text);
     if (slash) {
-      const items = COMMANDS.filter((c) => c.name.startsWith(slash[1].toLowerCase())).map((c) => ({ label: '/' + c.name, detail: c.detail, value: c.name }));
+      const items = matching(slash[1]).map((c) => ({ label: '/' + c.name + (c.args ? ' <' + c.args + '>' : ''), detail: c.detail, value: c.name, args: c.args, needs: c.needs }));
       this.menu = items.length ? { kind: 'command', items, at: 0 } : null;
+      return;
+    }
+    const dir = /^\/cd\s+(.*)$/i.exec(text);
+    if (dir) {
+      const items = folders(dir[1], this.cwd).map((f) => ({ label: f, value: f }));
+      this.menu = items.length ? { kind: 'folder', items, at: 0 } : null;
+      return;
+    }
+    const file = /^\/attach\s+@?([^\s]*)$/i.exec(text);
+    if (file) {
+      const items = fileList(this.cwd, () => { this.findMenu(); this.draw(); }).find(file[1]).map((f) => ({ label: f, value: f }));
+      this.menu = items.length ? { kind: 'attach', items, at: 0 } : null;
       return;
     }
     const at = /(?:^|\s)@([^\s@]*)$/.exec(before);
@@ -458,9 +653,17 @@ class Tui {
     const item = menu.items[menu.at];
     this.menu = null;
     if (menu.kind === 'command') {
+      if (item.needs || (how === 'tab' && item.args)) { this.editor.set('/' + item.value + ' '); this.findMenu(); return; }
       if (how === 'tab') { this.editor.set('/' + item.value); this.noMenu = '/' + item.value; return; }
       this.editor.clear();
       this.command(item.value);
+      return;
+    }
+    if (menu.kind === 'folder' || menu.kind === 'attach') {
+      const name = menu.kind === 'folder' ? 'cd' : 'attach';
+      if (how === 'tab') { this.editor.set('/' + name + ' ' + item.value); this.findMenu(); return; }
+      this.editor.clear();
+      this.command(name, item.value);
       return;
     }
     this.editor.remove(this.editor.at - menu.length, this.editor.at);
@@ -469,21 +672,24 @@ class Tui {
 
   // --------------------------------------------------------------- drawing
   boxWidth() { return Math.max(10, Math.min(this.screen.columns - 1, 120) - 6); }
-  list(items, at) {
+  list(items, at, keys) {
     const st = this.st;
-    const from = Math.max(0, Math.min(at - Math.floor(MENU_ROWS / 2), items.length - MENU_ROWS));
-    const shown = items.slice(from, from + MENU_ROWS);
-    const col = Math.min(48, Math.max(...shown.map((i) => width(i.label))) + 3);
+    const room = Math.max(3, Math.min(MENU_ROWS, this.screen.height - 9));
+    const from = Math.max(0, Math.min(at - Math.floor(room / 2), items.length - room));
+    const shown = items.slice(from, from + room);
+    const col = Math.min(48, Math.max(...items.map((i) => width(i.label))) + 3);
+    const foot = keys ? [st.dim('    ' + (items.length > room ? at + 1 + ' of ' + items.length + ' · ' : '') + keys)] : [];
     return shown.map((item, i) => {
       const on = from + i === at;
       const label = item.detail ? cut(clean(item.label), col - 2) : clean(item.label);
       const line = label + (item.detail ? ' '.repeat(Math.max(1, col - width(label))) + item.detail : '');
       return on ? st.blue('  › ' + line) : st.dim('    ') + label + st.dim(line.slice(label.length));
-    });
+    }).concat(foot);
   }
   statusLine() {
     const st = this.st;
     const pulse = PULSE[Math.floor(Date.now() / 240) % PULSE.length];
+    if (this.compacting && this.working && !this.need) return st.blue(pulse + ' Summing up the chat…') + st.dim('  ' + seconds(Date.now() - this.working.at) + ' · esc to stop');
     if (this.need) return st.yellow('● ' + this.need + ' in the small window') + st.dim(this.working ? ' to go on' : '');
     const what = this.working && this.working.stopping ? 'Stopping' : this.opening ? this.status || 'Opening DeepSeek' : this.working ? this.script.doing() || 'Waiting for DeepSeek' : this.own ? 'Running' : '';
     if (!what) return '';
@@ -493,18 +699,19 @@ class Tui {
     const s = this.state;
     const on = (id, label) => { const x = s.switches.find((i) => i.id === id); return (x ? x.on : this.want[id]) ? label : ''; };
     const used = s.usage && s.usage.max ? Math.round(s.usage.tokens / s.usage.max * 100) : 0;
-    const parts = [this.hint, this.branch, on('deepthink', 'DeepThink'), on('search', 'Search'), this.script.agentic ? '' : 'chat only', used ? 'context ' + used + '%' : ''];
+    const tight = used >= 80 ? '/compact makes room' : '';
+    const parts = [this.hint, this.branch, on('deepthink', 'DeepThink'), on('search', 'Search'), this.script.agentic ? '' : 'chat only', used ? 'context ' + used + '%' : '', tight, (s.apps || []).length ? s.apps.length + ' running · /apps' : ''];
     return this.st.dim('  ' + (parts.filter(Boolean).join(' · ') || '/ for commands'));
   }
   draw() {
-    if (this.left) return;
+    if (this.left || this.resizing) return;
     const st = this.st;
     const lines = [];
     if (this.picker) {
       const p = this.picker;
       const max = this.screen.columns - 2;
-      lines.push(...p.title.map((l) => cut('  ' + l, max)), '', ...this.list(p.items, p.at), '', st.dim('  enter to choose · esc to cancel'));
-      this.screen.live(lines);
+      lines.push(...p.title.flatMap((l) => wrap(l, max, { first: '  ', rest: '  ' })), '', ...this.list(p.items, p.at), '', st.dim('  enter to choose · esc to cancel'));
+      this.screen.frame({ lower: lines });
       return;
     }
     const inner = this.boxWidth();
@@ -513,10 +720,9 @@ class Tui {
     const from = Math.max(0, Math.min(cursor.row - most + 1, rows.length - most));
     const shownRows = rows.slice(from, from + most);
     const status = this.statusLine();
-    const below = this.menu ? this.list(this.menu.items, this.menu.at) : [this.footer()];
-    const fixed = shownRows.length + 2 + below.length + (status ? 2 : 0) + (this.state.queued ? 2 : 0);
-    lines.push(...this.script.live(this.screen.height - fixed - 3));
-    if (status) lines.push(status, '');
+    // The list lies on the chat, so the box stays where it is.
+    const over = this.menu ? ['', ...this.list(this.menu.items, this.menu.at, '↑↓ choose · tab complete · enter ' + (this.menu.kind === 'command' ? 'run' : 'take'))] : [];
+    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map((f) => '[' + f.name + ']').join(' ')), inner) + st.dim('  backspace removes'));
     if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), inner) + st.dim('  queued · ↑ to edit'), '');
     const edge = st[this.working ? 'dim' : 'blue'];
     lines.push(edge('╭' + '─'.repeat(inner + 4) + '╮'));
@@ -527,8 +733,10 @@ class Tui {
       const words = empty && !this.chatted ? st.dim('Ask DeepSeek, or give it a task') : row;
       lines.push(edge('│ ') + (first ? st.blue('› ') : '  ') + words + ' '.repeat(Math.max(0, inner - width(words))) + edge(' │'));
     });
-    lines.push(edge('╰' + '─'.repeat(inner + 4) + '╯'), ...below);
-    this.screen.live(lines, { row: top + cursor.row - from, col: 4 + cursor.col });
+    lines.push(edge('╰' + '─'.repeat(inner + 4) + '╯'), this.footer());
+    const foot = status ? [status, ''] : [];
+    const upper = [...this.script.live(this.screen.height - lines.length - foot.length), ...foot];
+    this.screen.frame({ upper, over, lower: lines, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
   }
 
   leave() {
@@ -538,6 +746,7 @@ class Tui {
     clearInterval(this.timer);
     this.screen.end();
     if (this.own) this.own.kill();
+    for (const app of this.state.apps || []) this.out.write(this.st.dim('  Stopped ' + clean(app.command).split('\n')[0]) + '\n');
     if (this.chattedBefore) this.out.write(this.st.dim('  webllm -c goes on with this chat') + '\n');
     this.out.write('\x1b[?2004l\x1b]0;\x07');
     try { this.input.setRawMode(false); } catch (_) { /* already gone */ }
@@ -547,6 +756,10 @@ class Tui {
   }
 }
 
+function browse(url) {
+  const [exe, args] = process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
+  cp.spawn(exe, args, { stdio: 'ignore', detached: true }).on('error', () => { /* no browser */ }).unref();
+}
 function copy(text) {
   const [exe, data] = process.platform === 'win32' ? ['clip.exe', Buffer.from('\ufeff' + text, 'utf16le')] : [process.platform === 'darwin' ? 'pbcopy' : 'xclip', Buffer.from(text)];
   return new Promise((resolve) => {
@@ -558,4 +771,4 @@ function copy(text) {
   });
 }
 
-module.exports = { Tui, COMMANDS };
+module.exports = { Tui };

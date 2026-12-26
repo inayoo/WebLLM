@@ -11,7 +11,9 @@ const require = createRequire(import.meta.url);
 const { styles, strip, clean, width, cut, wrap } = require('../cli/text.js');
 const { splitBlocks, renderBlock } = require('../cli/markdown.js');
 const { readKeys, Editor } = require('../cli/editor.js');
-const { Transcript, describe: describeCommand } = require('../cli/transcript.js');
+const { Transcript } = require('../cli/transcript.js');
+const { steps, changed, compare, follow } = require('../cli/actions.js');
+const { COMMANDS, PROMPTS, command, matching, folders, diff } = require('../cli/commands.js');
 const { Screen } = require('../cli/screen.js');
 const { find, mentioned, readFiles } = require('../cli/files.js');
 const { inside } = require('../cli/client.js');
@@ -154,21 +156,125 @@ describe('what the AI writes and does', () => {
     expect(c.out).toEqual(['● │ ls', '']);
   });
   it('names the file a command writes', () => {
-    expect(describeCommand("@'\nhello\n'@ | Set-Content -Path \"a b.txt\" -Encoding utf8")).toEqual({ verb: 'Write', text: 'a b.txt\nhello' });
-    expect(describeCommand("@'\nhello\n'@ | Out-File -Encoding utf8 a.txt")).toEqual({ verb: 'Write', text: 'a.txt\nhello' });
-    expect(describeCommand("@'\nhello\n'@ | Set-Content a.txt\nnode a.js").verb).toBe('Run');
-    expect(describeCommand('npm test')).toEqual({ verb: 'Run', text: 'npm test' });
+    const write = (file, text, append = false) => ({ verb: 'Write', file, text, append });
+    expect(steps("@'\nhello\n'@ | Set-Content -Path \"a b.txt\" -Encoding utf8")).toEqual([write('a b.txt', 'hello')]);
+    expect(steps("New-Item src\n@'\nhello\n'@ | Out-File -Encoding utf8 a.txt\n@'\nx\n'@ | Add-Content b.txt; node a.js\nWrite-Host 'done'"))
+      .toEqual([{ verb: 'Run', text: 'New-Item src' }, write('a.txt', 'hello'), write('b.txt', 'x', true), { verb: 'Run', text: "node a.js\nWrite-Host 'done'" }]);
+    // That it wrote is shown already.
+    expect(steps("@'\nhello\n'@ | Set-Content a.txt\nWrite-Host \"written\"")).toEqual([write('a.txt', 'hello')]);
+    expect(steps('echo hi')).toEqual([{ verb: 'Run', text: 'echo hi' }]);
+    // Text for something else, a name only PowerShell knows, no end: as it is.
+    for (const c of ["@'\n1\n'@ | node -", "@'\n1\n'@ | Set-Content $file", "@'\n1"]) expect(steps(c)).toEqual([{ verb: 'Run', text: c }]);
+    expect(changed("(Get-Content a.js) -replace 'x','y' | Set-Content a.js; node a.js")).toEqual(['a.js']);
   });
-  it('draws only what fits, and erases what it drew', () => {
-    const written = [];
-    const s = new Screen({ columns: 40, rows: 10, write: (x) => written.push(x) });
-    s.live(Array.from({ length: 30 }, (_, i) => 'row ' + i), { row: 29, col: 2 });
-    expect(strip(written[0]).split('\n')).toHaveLength(9);
-    s.print(['done']);
-    s.live(['a', 'b'], { row: 0, col: 1 });
-    expect(written[1]).toContain('\x1b[8A\r\x1b[J');
-    s.live(['a', 'b'], { row: 0, col: 1 });
-    expect(written).toHaveLength(2); // nothing changed
+  it('says what changed in a file', () => {
+    expect(compare('a\nb\nc\nd\n', 'a\nB\nc\nd\ne\n')).toEqual({ added: 2, removed: 1, lines: [{ sign: '-', at: 2, text: 'b' }, { sign: '+', at: 2, text: 'B' }, { sign: '+', at: 5, text: 'e' }] });
+    expect(compare('a\r\nb', 'a\nb\n').lines).toEqual([]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webllm-edit-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'old.js'), 'one\ntwo\n');
+      fs.writeFileSync(path.join(dir, 'place.js'), 'x\n');
+      const does = follow("@'\none\n2\n'@ | Set-Content old.js\n@'\na\nb\n'@ | Set-Content new.js\n(gc place.js) -replace 'x','y' | Set-Content place.js", dir);
+      expect(does.steps.map((s) => [s.verb, s.file, s.added, s.removed])).toEqual([['Edit', 'old.js', 1, 1], ['Write', 'new.js', 2, 0], ['Run', undefined, undefined, undefined]]);
+      expect(does.after()).toEqual([]);
+      fs.writeFileSync(path.join(dir, 'place.js'), 'y\n');
+      expect(does.after()).toMatchObject([{ verb: 'Edit', file: 'place.js', added: 1, removed: 1 }]);
+      const { t, out } = script();
+      t.cwd = dir;
+      t.started({ id: 'r', command: "@'\none\n2\n'@ | Set-Content old.js\nnode old.js" });
+      t.ran({ id: 'r', exitCode: 0, ms: 100 });
+      expect(out).toEqual(['● Edit   old.js  +1 -1', '       2 - two', '       2 + 2', '  Run    node old.js', '  └ 0.1s', '']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('has the commands of the list, by other names too', async () => {
+    expect(matching('').map((c) => c.name)).toEqual(COMMANDS.map((c) => c.name));
+    expect(matching('co').map((c) => c.name).slice(0, 2)).toEqual(['compact', 'copy']);
+    expect(command('clear').name).toBe('new');
+    expect(command('nope')).toBe(null);
+    const tui = fs.readFileSync(path.join(__dirname, '../cli/tui.js'), 'utf8');
+    for (const c of COMMANDS) expect(tui, '/' + c.name).toContain("case '" + c.name + "'");
+    expect(PROMPTS.review('the parser')).toMatch(/^Review the parser\. /);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webllm-cd-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'src', 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'node_modules'));
+      expect(folders('', dir)).toEqual(['..' + path.sep, 'src' + path.sep]);
+      expect(folders('src/', dir)).toEqual(['src/', 'src/lib' + path.sep]);
+      expect(folders('src/l', dir)).toEqual(['src/lib' + path.sep]);
+      const git = (...args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, windowsHide: true });
+      git('init', '-q');
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
+      expect((await diff(dir, plain)).lines).toEqual(['New files', '+ a.txt']);
+      git('add', '.');
+      git('commit', '-qm', 'x');
+      expect((await diff(dir, plain)).note).toContain('Nothing changed');
+      fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+      expect((await diff(dir, plain)).lines).toEqual(['a.txt', '@@ -1 +1 @@', '-one', '+two']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('the window', () => {
+  // As much of a terminal as the screen uses.
+  function terminal(columns, rows) {
+    const t = { columns, rows, back: [], lines: new Array(rows).fill(''), at: null, writes: 0 };
+    let row = 0;
+    t.write = (text) => {
+      t.writes++;
+      // eslint-disable-next-line no-control-regex
+      for (const [, code, letter, word] of text.matchAll(/\x1b\[([?\d;]*)([A-Za-z])|(\n|[^\x1b\n]+)/g)) {
+        if (letter === 'H') { const [r, c] = (code || '1;1').split(';').map(Number); row = r - 1; t.at = [r - 1, c - 1]; } else if (letter === 'K') { /* the whole row is written */ } else if (letter === 'J') {
+          if (code === '3') t.back = []; else t.lines.fill('', code === '2' ? 0 : row);
+        } else if (word === '\n') { if (row === t.rows - 1) { t.back.push(t.lines.shift()); t.lines.push(''); } else row++; } else if (word) t.lines[row] = word;
+      }
+    };
+    return t;
+  }
+  const box = { lower: ['[box]', 'foot'], cursor: { row: 0, col: 2 } };
+  it('keeps the message box on its last rows, and the chat in the scrollback once', () => {
+    const t = terminal(40, 10);
+    t.back = ['an old message'];
+    t.lines[0] = 'an old prompt';
+    const s = new Screen(t);
+    s.clear();
+    s.print(['one', 'two']);
+    s.frame(box);
+    expect(t.back).toEqual([]);
+    expect(t.lines).toEqual(['one', 'two', '', '', '', '', '', '', '[box]', 'foot']);
+    expect(t.at).toEqual([8, 2]);
+    const { writes } = t;
+    s.frame(box);
+    expect(t.writes).toBe(writes); // nothing changed
+    // What is being written follows the chat, and pushes it up when it has to.
+    s.frame({ ...box, upper: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] });
+    expect(t.back).toEqual(['one']);
+    expect(t.lines).toEqual(['two', 'a', 'b', 'c', 'd', 'e', 'f', 'g', '[box]', 'foot']);
+    s.print(Array.from({ length: 30 }, (_, i) => 'row ' + i));
+    s.frame(box);
+    expect(t.lines.slice(-3)).toEqual(['row 29', '[box]', 'foot']);
+    expect([...t.back, ...t.lines.slice(0, 8)]).toEqual(['one', 'two', ...Array.from({ length: 30 }, (_, i) => 'row ' + i)]);
+  });
+  it('lays the list on the chat without moving anything, and draws again for a new size', () => {
+    const t = terminal(40, 10);
+    const s = new Screen(t);
+    s.clear();
+    s.print(['x'], () => ['width ' + s.columns, ...Array.from({ length: 12 }, (_, i) => 'row ' + i)]);
+    s.redraw();
+    s.frame(box);
+    const before = [...t.lines];
+    const { length } = t.back;
+    s.frame({ ...box, over: ['/new', '/resume'] });
+    expect(t.lines).toEqual([...before.slice(0, 6), '/new', '/resume', '[box]', 'foot']);
+    s.frame(box);
+    expect(t.lines).toEqual(before);
+    expect(t.back).toHaveLength(length);
+    Object.assign(t, { columns: 60, rows: 12, lines: new Array(12).fill('left over') });
+    s.redraw();
+    s.frame(box);
+    expect([...t.back, ...t.lines]).toEqual(['width 60', ...Array.from({ length: 12 }, (_, i) => 'row ' + i), '[box]', 'foot']);
+    s.end();
+    expect(t.lines.slice(-2)).toEqual(['', '']);
+    expect(t.lines).not.toContain('[box]');
   });
 });
 
@@ -199,6 +305,16 @@ describe('the webllm command', () => {
     expect(readFiles([path.join(dir, 'a b.txt')])).toEqual([{ name: 'a b.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') }]);
     expect(() => readFiles([path.join(dir, 'gone')])).toThrow('no file');
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+  it('tells agents what they need, also from an installed app', () => {
+    const guide = fs.readFileSync(path.join(__dirname, '../cli/GUIDE.md'), 'utf8');
+    for (const words of ['## For agents and scripts', '## Known issues', '--json', 'Exit codes']) expect(guide).toContain(words);
+    expect(parseArgs(['docs']).docs).toBe(true);
+    expect(parseArgs(['-p', '-q', 'hi'])).toMatchObject({ print: true, quiet: true, prompt: 'hi' });
+    // The app is built from cli/**; no rule may leave the guide out.
+    const { files } = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).build;
+    expect(files).toContain('cli/**/*');
+    expect(files.filter((f) => /^!.*\.md/.test(f))).toEqual([]);
   });
   it('ships with the app, and its launcher finds the app’s program', () => {
     const root = path.join(__dirname, '..');
@@ -468,6 +584,25 @@ describe('the app’s side of the command', () => {
     there = false;
     c.send({ type: 'open', cwd: t.dir, resume: url });
     expect((await c.until('error')).message).toMatch('did not load that chat');
+  });
+
+  it('points DeepSeek to the project’s notes, also in a chat that starts to run commands later', async () => {
+    const url = 'https://chat.deepseek.com/a/chat/s/abc';
+    const page = { on: async (action) => { if (action === 'history') setTimeout(() => t.update([{ id: 'u0', role: 'user', markdown: 'hi' }, { id: 'm1', role: 'model', markdown: 'Hi.', done: true }], true), 5); } };
+    const t = await setup({ page });
+    fs.writeFileSync(path.join(t.dir, 'AGENTS.md'), '# Notes');
+    fs.writeFileSync(t.chatsFile, JSON.stringify([{ url, title: 'Bad title', task: 'my words', cwd: t.dir, agentic: false, at: 1 }]));
+    const sent = () => t.log.requests.filter((r) => r[0] === 'send').at(-1)[1];
+    const c = await t.client();
+    c.send({ type: 'open', cwd: t.dir, resume: 'last' });
+    expect(await c.until('opened')).toMatchObject({ agentic: false, task: 'my words' });
+    // As /mode does it: the same chat again, on the same connection.
+    c.send({ type: 'open', cwd: t.dir, resume: url, agentic: true, mode: true });
+    await c.until((m) => m.type === 'opened' && m.agentic);
+    c.send({ type: 'send', text: 'go' });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(sent()).toMatchObject({ brief: true });
+    expect(sent().text).toMatch(/^go\n\n\(WebLLM: read AGENTS\.md in this folder first/);
   });
 
   it('restarts a bridge without Agentic mode, but not while another chat works', async () => {

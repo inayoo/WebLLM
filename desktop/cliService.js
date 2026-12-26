@@ -70,7 +70,7 @@ function createCliService(deps) {
     if (call) { calls.delete(msg.reqId); call(msg); return; }
     if (msg.type === 'tabs') tabs = msg.tabs || [];
     else if (msg.type === 'extensions') extensions = msg.extensions || [];
-    else if (msg.type === 'apps') apps = msg.apps || [];
+    else if (msg.type === 'apps') { apps = msg.apps || []; for (const chat of chats) chat.report(); }
     for (const chat of chats) chat.onBridge(msg);
   }
   function onStatus() {
@@ -244,7 +244,7 @@ function createCliService(deps) {
       }
     }
 
-    async open({ cwd, agentic, resume, think, search }) {
+    async open({ cwd, agentic, resume, think, search, mode: wanted }) {
       let from = null;
       if (resume) {
         from = resume === 'last' ? chatsIn(cwd)[0] : readChats().find((c) => c.url === resume);
@@ -252,7 +252,10 @@ function createCliService(deps) {
         if ([...chats].some((c) => c !== this && c.page() && c.page().url === from.url)) throw new Error('That chat is open in another terminal.');
       }
       this.cwd = cwd;
-      this.agentic = from ? from.agentic !== false : agentic !== false;
+      this.agentic = from && !wanted ? from.agentic !== false : agentic !== false;
+      // A chat that was only a chat has not been told how commands work.
+      this.task = from ? from.task : '';
+      this.untold = Boolean(from) && from.agentic === false && this.agentic;
       await this.openPage(from ? from.url : undefined, this.agentic);
       if (this.closed) return;
       if (!deps.hasWindow()) await this.ask('prefs', { resultsAsText: true });
@@ -277,7 +280,7 @@ function createCliService(deps) {
       this.opened = true;
       const history = [...this.messages.values()].sort((a, b) => indexOf(a.id) - indexOf(b.id))
         .map((m) => ({ role: m.role, markdown: m.markdown }));
-      this.send({ type: 'opened', agentic: this.agentic, history, title: from ? from.title : '' });
+      this.send({ type: 'opened', agentic: this.agentic, history, title: from ? from.title : '', task: this.task || '' });
       this.report(true);
     }
 
@@ -309,11 +312,19 @@ function createCliService(deps) {
       const turn = this.begin();
       const list = Array.isArray(files) ? files : [];
       const first = !this.messages.size;
-      const reply = await this.ask('send', { text: String(text || ''), files: list, wait: true, brief: first && this.agentic }, list.length ? 150000 : 60000);
+      if (first) this.task = String(text || '').trim().slice(0, 200);
+      const brief = this.agentic && (first || this.untold);
+      this.untold = false;
+      const reply = await this.ask('send', { text: String(text || '') + (brief ? this.projectNotes() : ''), files: list, wait: true, brief }, list.length ? 150000 : 60000);
       turn.sending = false;
       turn.waiting = Date.now();
       if (this.turn === turn && !reply.ok) this.finish({ ok: false, message: reply.message || NAME + ' did not take the message.', code: reply.code || '' });
       else if (reply.ok && reply.message) this.send({ type: 'notice', level: 'warn', text: reply.message });
+    }
+    // A folder can have notes on its project (webllm's /init writes them).
+    projectNotes() {
+      const name = ['AGENTS.md', 'CLAUDE.md'].find((n) => { try { return fs.statSync(path.join(this.cwd, n)).isFile(); } catch (_) { return false; } });
+      return name ? '\n\n(WebLLM: read ' + name + ' in this folder first. It has notes on this project.)' : '';
     }
     async queue({ text, files }) {
       const reply = await this.ask('queue', { text: String(text || ''), files: files || [] });
@@ -417,12 +428,13 @@ function createCliService(deps) {
       if (!tab || !this.opened) return;
       if (this.wasQueued && !tab.queued && this.turn) this.turn.idle = Date.now() + 5000; // on its way
       this.wasQueued = Boolean(tab.queued);
-      const state = { title: tab.title || '', switches: tab.switches || [], usage: tab.usage || null, queued: tab.queued ? tab.queued.text : '' };
-      const json = JSON.stringify(state) + tab.url;
+      const state = { title: tab.title || '', switches: tab.switches || [], usage: tab.usage || null, queued: tab.queued ? tab.queued.text : '', url: /\/a\/chat\/s\/|\/app\/\w/.test(tab.url || '') ? tab.url : '',
+        apps: apps.filter((a) => a.key === tab.key).map((a) => ({ id: a.id, command: String(a.command || '').slice(0, 300), startedAt: a.startedAt })) };
+      const json = JSON.stringify(state);
       if (json === this.sent && !force) return;
       this.sent = json;
       this.send({ type: 'state', ...state });
-      if (/\/a\/chat\/s\/|\/app\/\w/.test(tab.url || '')) noteChat({ url: tab.url, title: tab.title || '', cwd: this.cwd, agentic: this.agentic, at: Date.now() });
+      if (state.url) noteChat({ url: tab.url, title: tab.title || '', task: this.task || '', cwd: this.cwd, agentic: this.agentic, at: Date.now() });
     }
 
     close() {
@@ -468,6 +480,8 @@ function createCliService(deps) {
         case 'stop': guard(() => chat.stop()); break;
         case 'run': guard(() => chat.run(msg)); break;
         case 'switch': guard(() => chat.flip(String(msg.id || ''), msg.on === true)); break;
+        // Only what this chat started.
+        case 'stopapp': { const tab = chat.tab(); if (tab && apps.some((a) => a.id === msg.id && a.key === tab.key)) getBridge().send({ type: 'app.stop', id: msg.id, reqId: 'cli_stop' }); break; }
         case 'chats': chat.send({ type: 'chats', chats: chatsIn(String(msg.cwd || '')) }); break;
         default: break;
       }

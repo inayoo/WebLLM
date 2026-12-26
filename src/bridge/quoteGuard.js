@@ -204,7 +204,8 @@ function formatQuoteWarning(info, script) {
   const lines = [
     '[LLM2Shell] Refusing to run: unterminated ' + info.quote + ' starting at line ' +
       info.line + ', column ' + info.column + '.',
-    'The block looks truncated or malformed, so only part of the command would execute.'
+    'The block looks truncated or malformed, so only part of the command would execute.',
+    'If the command writes a file that has a line starting with three backticks, the block ended there: open and close the block with four backticks instead.'
   ];
   const text = info.text || (script ? lineAt(String(script), info.line) : '');
   if (text) lines.push('  > ' + text);

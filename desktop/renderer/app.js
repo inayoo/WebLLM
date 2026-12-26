@@ -4308,7 +4308,7 @@
       state.pendingNew = null;
       renderAll();
       if (!p.text.trim() && !p.files.length) return;
-      return sendMessage(key, p.text, p.files);
+      return sendMessage(key, p.text, p.files, true);
     }).catch(function (error) {
       state.pendingNew = null;
       toast(error.message, true);
@@ -4446,7 +4446,8 @@
     if (s.sandboxNote && note.indexOf(s.sandboxNote) !== -1) s.sandboxNote = '';
   }
 
-  function sendMessage(key, text, files) {
+  // first: a new chat's first message, right after the AI answered the briefing.
+  function sendMessage(key, text, files, first) {
     state.sending = true;
     session(key).sendingAt = Date.now();
     renderComposer();
@@ -4454,7 +4455,9 @@
     return Promise.all(files.map(function (f) {
       return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
     })).then(function (payloadFiles) {
-      return req(key, 'send', { text: out.text, files: payloadFiles }, files.length ? 150000 : 30000);
+      var payload = { text: out.text, files: payloadFiles };
+      if (first) payload.wait = true;
+      return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
     }).then(function (reply) {
       if (!reply.ok) {
         toast(reply.message || ai() + ' did not take the message.', true);

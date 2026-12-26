@@ -151,6 +151,26 @@ describe('bridge token from the toolbar popup', () => {
     expect(worker.messages.at(-1)).toMatchObject({ type: 'pair' });
   });
 
+  it('still signs in on its own port when another WebLLM on 8765 refuses the token', async () => {
+    const worker = coldWorker({ bridgeToken: 'fake-token-own' });
+    await status(worker);
+    const drop = async (socket) => { socket.readyState = 3; socket.onclose(); worker.flush(); await settle(); };
+    const last = () => worker.sockets.at(-1);
+    last().open();
+    last().receive({ type: 'auth.error', message: 'invalid token' });
+    await drop(last());
+    // Same port again: it asks to pair, and is told no.
+    last().open();
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'pair' });
+    last().receive({ type: 'pair.denied' });
+    await drop(last());
+    // The next port is this app's own bridge: it gets the token.
+    last().open();
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'hello', token: 'fake-token-own' });
+    last().receive({ type: 'hello.ok', allowAnyCommand: true, desktops: 1 });
+    expect(await status(worker)).toMatchObject({ connected: true });
+  });
+
   it('finds the bridge on another port when 8765 is taken, and remembers it', async () => {
     const worker = coldWorker({ bridgeToken: 'fake-token-port' });
     await status(worker);

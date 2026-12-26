@@ -122,6 +122,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
       ? '- A reply with no tool call ends the loop and hands control back to me. Use that only to ask me something, to report that you are blocked, or to finish.'
       : '- A reply with no code block ends the loop and hands control back to me. Use that only to ask me something, to report that you are blocked, or to finish.',
     '- Commands must finish on their own: no interactive prompts, editors, pagers, password prompts, or servers left in the foreground. Use non-interactive flags. Anything long-running (servers, apps, games, watchers) always goes through ' + (local ? '`start_app`' : '`llm2shell start <command>`') + '.',
+    '- I am using this computer while you work. Unless I ask for it, never press keys, move the mouse, or bring a window to the front (`SendKeys`, `AppActivate`, `SetForegroundWindow`): it would land in what I am doing.' + (local ? '' : ' To see a web page, run Chrome or Edge with `--headless=new --screenshot=<file>` and attach the picture with `llm2shell attach`.'),
     '- ' + editFiles,
     '- ' + filters,
     '- Never invent output, file contents, or results. Only report what a command actually returned.',

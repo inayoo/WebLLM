@@ -121,6 +121,30 @@ describe('Bridge server (WebSocket integration)', () => {
     }
   }, 45000);
 
+  it('moves to a folder and then runs an llm2shell tool written after it', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'llm2shell-cd-tool-'));
+    fs.mkdirSync(path.join(base, 'app'));
+    const store = new SessionStore({ cwd: base });
+    const local = await createBridgeServer({ host: '127.0.0.1', port: 0, token: 'cd-tool-token', sessions: store });
+    try {
+      const ws = await open(`ws://127.0.0.1:${local.port}`);
+      ws.send(JSON.stringify({ type: 'hello', token: 'cd-tool-token' }));
+      await nextMessage(ws, (m) => m.type === 'hello.ok');
+      for (const [i, command] of ['cd app; llm2shell stop 7', 'Set-Location "' + path.join(base, 'app') + '"\nllm2shell stop 7'].entries()) {
+        store.list()[0].cwd = base;
+        store.get(store.list()[0].id).cwd = base;
+        ws.send(JSON.stringify({ type: 'run', reqId: 'ct-' + i, command }));
+        const res = await nextMessage(ws, (m) => m.type === 'result' && m.reqId === 'ct-' + i);
+        expect(res.stderr).toContain('No background app 7 is running.');
+        expect(store.resolveCwd(store.list()[0].id)).toBe(path.join(base, 'app'));
+      }
+      ws.close();
+    } finally {
+      await local.close();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('reports a non-zero exit code', async () => {
     const ws = await open(`ws://127.0.0.1:${bridge.port}`);
     ws.send(JSON.stringify({ type: 'hello', token: 'test-token' }));

@@ -15,7 +15,7 @@ const { splitBlocks, renderBlock } = require('./markdown');
 const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys } = require('./editor');
-const { connect, trusted, trust, history, remember } = require('./client');
+const { OLD, connect, trusted, trust, history, remember } = require('./client');
 const { fileList, mentioned, readFiles, isMedia } = require('./files');
 const { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
@@ -176,6 +176,7 @@ class Tui {
     if (!this.linking) {
       this.linking = connect().then((connection) => {
         this.connection = connection;
+        if (connection.old) this.script.note(OLD);
         connection.on('message', (msg) => { if (connection === this.connection) { this.onMessage(msg); this.draw(); } });
         connection.on('close', () => {
           if (connection !== this.connection || this.left) return;

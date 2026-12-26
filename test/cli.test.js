@@ -16,7 +16,8 @@ const { steps, changed, compare, follow } = require('../cli/actions.js');
 const { COMMANDS, PROMPTS, command, matching, folders, diff } = require('../cli/commands.js');
 const { Screen } = require('../cli/screen.js');
 const { find, mentioned, readFiles } = require('../cli/files.js');
-const { inside } = require('../cli/client.js');
+const { inside, connect } = require('../cli/client.js');
+const { buildStamp } = require('../desktop/buildStamp.js');
 const { parseArgs } = require('../cli/webllm.js');
 const { pipePath, readMessages, writeMessage } = require('../cli/pipe.js');
 const { createCliService } = require('../desktop/cliService.js');
@@ -616,6 +617,7 @@ describe('the app’s side of the command', () => {
       close: (id) => { log.closed.push(id); pages.delete(id); }
     };
     const pipe = pipePath({ home: 'test' + process.pid + '-' + (seq++) + '-' + Math.random() });
+    const stale = { on: false, renew: () => {} };
     const accounts = [{ id: 'one', site: 'deepseek', email: 'a@example.com', secret: 'x', usedAt: 1 }];
     const service = createCliService({
       accounts: { saving: () => true, list: () => accounts, remove: (id) => { accounts.splice(accounts.findIndex((a) => a.id === id), 1); } },
@@ -623,6 +625,7 @@ describe('the app’s side of the command', () => {
       startBridge: async () => { log.started = true; setTimeout(up, 5); return { ok: true }; },
       restartBridge: async () => { log.restarts++; bridge.status = { state: 'offline' }; allowAny = true; setTimeout(up, 150); return { ok: true }; },
       sandbox: () => ({ enabled: false, defaultRoot: 'D:\\w' }), saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
+      outdated: () => stale.on, renew: () => { log.renewed = true; stale.renew(); },
       times: { tick: 10, settle: 60, command: 400, need: 30, needOver: 30, answer: 500, problem: 100, idle: 40, open: 1500, online: 50 }
     });
     const server = service.start();
@@ -640,7 +643,7 @@ describe('the app’s side of the command', () => {
       };
       return { got, until, socket, send: (m) => writeMessage(socket, m) };
     };
-    return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir, saved, accounts };
+    return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir, saved, accounts, pipe, stale };
   }
 
   it('starts the bridge, opens a chat in the folder with commands allowed, and answers', async () => {
@@ -762,6 +765,54 @@ describe('the app’s side of the command', () => {
     expect(t.log.requests.at(-1)).toEqual(['run', { command: 'Remove-Item C:\\Windows\\x', lang: 'powershell' }]);
   });
 
+  it('starts again when its files are newer, and the terminal goes on with the new one', async () => {
+    const t = await setup();
+    t.stale.on = true;
+    // The new one takes a moment to come up at the same pipe.
+    let next = null;
+    t.stale.renew = () => { t.service.stop(); setTimeout(() => { next = net.createServer((s) => readMessages(s, () => writeMessage(s, { type: 'hello', version: '2', old: false }))); next.listen(t.pipe); }, 300); };
+    let launched = 0;
+    const connection = await connect({ pipe: t.pipe, launch: () => { launched++; } });
+    expect(t.log.renewed).toBe(true);
+    expect(connection.hello.version).toBe('2');
+    expect(connection.old).toBe(false);
+    expect(launched).toBe(0); // two at once would shut each other out
+    connection.end();
+    next.close();
+  });
+
+  it('does not start again under another terminal or a window, but says that it is old', async () => {
+    const t = await setup();
+    const other = await t.client();
+    other.send({ type: 'hello' });
+    expect(await other.until('hello')).toMatchObject({ old: false });
+    t.stale.on = true;
+    const connection = await connect({ pipe: t.pipe, launch: () => {} });
+    expect(connection.old).toBe(true);
+    connection.end();
+    expect(t.log.renewed).toBeUndefined();
+    // One from before it could tell: old too.
+    const pipe = t.pipe + '-before';
+    const before = net.createServer((s) => readMessages(s, () => writeMessage(s, { type: 'hello', version: '1' })));
+    await new Promise((r) => before.listen(pipe, r));
+    const second = await connect({ pipe });
+    expect(second.old).toBe(true);
+    second.end();
+    before.close();
+  });
+
+  it('knows when a file of the app changed', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-stamp-'));
+    fs.mkdirSync(path.join(root, 'desktop', 'renderer'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'desktop', 'renderer', 'app.js'), 'one');
+    const first = buildStamp(root);
+    fs.writeFileSync(path.join(root, 'notes.txt'), 'not part of it');
+    expect(buildStamp(root)).toBe(first);
+    fs.writeFileSync(path.join(root, 'desktop', 'renderer', 'app.js'), 'two!');
+    expect(buildStamp(root)).not.toBe(first);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it('tells the terminal the emails of the saved accounts, never a password', async () => {
     const t = await setup();
     const c = await t.client();
@@ -814,7 +865,7 @@ describe('the app’s side of the command', () => {
     expect(await c.until('done')).toMatchObject({ ok: true, text: 'New.' });
     there = false;
     c.send({ type: 'open', cwd: t.dir, resume: url });
-    expect((await c.until('error')).message).toMatch('did not load that chat');
+    expect((await c.until('error')).message).toMatch('does not have that chat, and WebLLM has no copy');
   });
 
   it('points DeepSeek to the project’s notes, also in a chat that starts to run commands later', async () => {
@@ -954,7 +1005,7 @@ describe('the app’s side of the command', () => {
       t.tab.missing = true;
       const c = await t.client();
       c.send({ type: 'open', cwd: t.dir, resume: 'last' });
-      expect((await c.until('error')).message).toMatch('did not load that chat');
+      expect((await c.until('error')).message).toMatch('does not have that chat, and WebLLM has no copy');
     });
   });
 

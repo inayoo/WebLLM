@@ -51,6 +51,10 @@ webllm -p --chat "explain this error" -f error.log
 - In most terminals shift+enter sends. Use ctrl+j for a new line.
 - A long chat makes DeepSeek forget its start. `/compact` goes on in a new
   chat with a summary.
+- Only chats that were open in a WebLLM that saves them have a copy. An older
+  one goes on in another account after you open it once in its own.
+- After an update, a `webllm` that is still open keeps the older version running,
+  also for new terminals. They say so; close them all and start again.
 - A chat that goes on in another DeepSeek account starts with a summary and the
   last messages, not all of it. Files you attached do not go along.
 

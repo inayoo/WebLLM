@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const tty = require('tty');
 const { styles, clean } = require('./text');
-const { connect, trusted, trust } = require('./client');
+const { OLD, connect, trusted, trust } = require('./client');
 const { readFiles } = require('./files');
 const { Tui } = require('./tui');
 
@@ -135,6 +135,7 @@ async function print(o, cwd) {
   // Nobody watches: another program or an agent runs this.
   if (!watch && !o.quiet) say(NOTES);
   const connection = await connect({ onStart: () => { if (watch) say(st.dim('Starting WebLLM…')); } });
+  if (connection.old && !o.quiet) say(st.dim(OLD));
   const commands = [];
   let running = null;
   let halted = false;

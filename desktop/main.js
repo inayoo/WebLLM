@@ -24,6 +24,7 @@ const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 const { createSavedChats } = require('./savedChats');
 const { createAccounts } = require('./accounts');
+const { buildStamp } = require('./buildStamp');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
@@ -53,13 +54,26 @@ let bridgeChild = null; // a bridge this app started; stopped when the app quits
 // command's work, and quits once it has not been used for a while. Opening
 // WebLLM meanwhile shows its window.
 const BACKGROUND = process.argv.includes('--background');
+// The app's files as they were when it started: it may run on while they get newer.
+const BUILD = buildStamp();
+const outdated = () => buildStamp() !== BUILD;
+function startAgain(args) {
+  app.relaunch({ args });
+  app.quit();
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
     if (argv.includes('--background')) return;
-    if (!win) { if (app.isReady() && bridge) openWindow(); return; }
+    if (!win) {
+      // Out of sight for the `webllm` command, and older than its files: the
+      // window opens in the new version, unless a terminal is still using this one.
+      if (outdated() && !cli.busy()) startAgain(process.argv.slice(1).filter((a) => a !== '--background'));
+      else if (app.isReady() && bridge) openWindow();
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.focus();
   });
@@ -366,7 +380,9 @@ const cli = createCliService({
   chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
   version: app.getVersion(),
   packaged: PACKAGED,
-  onIdle: () => { if (!win) app.quit(); }
+  onIdle: () => { if (!win) app.quit(); },
+  outdated,
+  renew: () => startAgain(process.argv.slice(1))
 });
 
 // Paths the renderer may open: files in the media folder only.

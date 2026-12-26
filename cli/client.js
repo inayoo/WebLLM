@@ -16,6 +16,9 @@ const path = require('path');
 const { pipePath, readMessages, writeMessage } = require('./pipe');
 
 const START_MS = 60000; // an app that is just updating or starting takes a while
+const RENEW_MS = 15000;
+// It cannot start again while something else uses it.
+const OLD = 'An older WebLLM is still running, so this terminal uses it too. Close WebLLM’s window and your other webllm terminals, then start webllm again.';
 
 // This file runs in the app's own program (ELECTRON_RUN_AS_NODE), or in Node
 // from the source folder.
@@ -68,25 +71,37 @@ class Connection extends EventEmitter {
   end() { this.socket.end(); }
 }
 
-async function connect({ onStart } = {}) {
+async function connect({ onStart, pipe, launch = startApp } = {}) {
   const app = program();
-  const at = process.env.WEBLLM_PIPE || pipePath({ packaged: app.packaged });
+  const at = pipe || process.env.WEBLLM_PIPE || pipePath({ packaged: app.packaged });
   let socket = await tryConnect(at);
-  if (!socket) {
-    if (onStart) onStart();
-    startApp(app);
-    const until = Date.now() + START_MS;
-    while (!socket && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      socket = await tryConnect(at);
+  for (let renewed = false; ; renewed = true) {
+    if (!socket) {
+      if (onStart) onStart();
+      // An app that starts again does so by itself. Ours is for when it does not.
+      let start = Date.now() + (renewed ? RENEW_MS : 0);
+      const until = Date.now() + START_MS;
+      while (!socket && Date.now() < until) {
+        if (Date.now() >= start) { launch(app); start = Infinity; }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        socket = await tryConnect(at);
+      }
+      if (!socket) throw new Error('WebLLM did not start. Open it once, then try again.');
     }
-    if (!socket) throw new Error('WebLLM did not start. Open it once, then try again.');
+    const connection = new Connection(socket);
+    const answer = connection.next('hello', 'renew');
+    connection.send({ type: 'hello' });
+    const hello = await answer;
+    if (hello.type === 'hello') {
+      // One from before it could tell does not say.
+      connection.hello = hello;
+      connection.old = hello.old !== false;
+      return connection;
+    }
+    connection.socket.destroy();
+    socket = null;
+    if (renewed) throw new Error('WebLLM is being updated. Try again in a moment.');
   }
-  const connection = new Connection(socket);
-  const answer = connection.next('hello');
-  connection.send({ type: 'hello' });
-  connection.hello = await answer;
-  return connection;
 }
 
 // ------------------------------------------------- what this command keeps
@@ -114,4 +129,4 @@ function trust(dir) {
 const history = () => readJson('cli-history.json', []).filter((t) => typeof t === 'string');
 function remember(list) { writeJson('cli-history.json', list.slice(-300)); }
 
-module.exports = { connect, program, trusted, trust, history, remember, inside };
+module.exports = { OLD, connect, program, trusted, trust, history, remember, inside };

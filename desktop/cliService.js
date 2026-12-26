@@ -59,6 +59,8 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
  * @param {object} [deps.accounts]  the saved sign-ins (accounts.js); the terminal gets their emails
  * @param {() => string} deps.chatsFile  where chats from before they were saved are listed
  * @param {() => void} deps.onIdle
+ * @param {() => boolean} [deps.outdated]  the app's files are newer than what runs
+ * @param {() => void} [deps.renew]  start the app again
  */
 function createCliService(deps) {
   const { appBrowser, getBridge, version, saved, times = {} } = deps;
@@ -303,7 +305,7 @@ function createCliService(deps) {
           history = [...(before ? before.messages.map(shown) : []), ...[...this.messages.values()].sort((a, b) => indexOf(a.id) - indexOf(b.id)).map((m) => ({ role: m.role, markdown: m.markdown }))];
         } else {
           const copy = this.savedId && saved.get(this.savedId);
-          if (!copy || !copy.messages.length) throw new Error(NAME + ' did not load that chat. It may be deleted, or in another account. Start a new one with webllm.');
+          if (!copy || !copy.messages.length) throw new Error('This ' + NAME + ' account does not have that chat, and WebLLM has no copy of it. Sign in to the account it is in and open it there once: that keeps a copy, and then it goes on in any account.');
           await this.move();
           moved = true;
           history = copy.messages.map(shown);
@@ -595,7 +597,18 @@ function createCliService(deps) {
     const guard = (work) => Promise.resolve().then(work).catch((error) => { if (!chat.closed) chat.fail(error.message, error.code); });
     readMessages(socket, (msg) => {
       switch (msg.type) {
-        case 'hello': chat.send({ type: 'hello', version, sandbox: deps.sandbox().enabled !== false }); break;
+        case 'hello': {
+          const old = Boolean(deps.outdated && deps.outdated());
+          // Only this terminal needs it: it starts again, and the command waits.
+          if (old && chats.size === 1 && chat.tabId == null && !chat.opening && !deps.hasWindow()) {
+            chat.send({ type: 'renew' });
+            server.close();
+            socket.end(() => deps.renew());
+            break;
+          }
+          chat.send({ type: 'hello', old, version, sandbox: deps.sandbox().enabled !== false });
+          break;
+        }
         case 'open':
           // A new or an earlier chat takes the place of this one.
           if (chat.tabId != null || chat.opening) { leave(); chat = new Chat((m) => writeMessage(socket, m)); chats.add(chat); }
@@ -623,7 +636,7 @@ function createCliService(deps) {
       }
     });
     socket.on('error', () => { /* close follows */ });
-    socket.on('close', () => { leave(); if (!chats.size) rest(); });
+    socket.on('close', () => { leave(); if (!chats.size && server.listening) rest(); });
   }
   function rest() {
     clearTimeout(idleTimer);

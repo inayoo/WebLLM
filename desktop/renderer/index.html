@@ -92,34 +92,18 @@
         <div class="load-note" id="load-note" role="status" hidden></div>
         <div class="pill" id="pill">
           <div class="attachments" id="composer-files"></div>
+          <textarea id="input" rows="1" placeholder="Ask Gemini" spellcheck="true"></textarea>
           <div class="pill-row">
             <button type="button" class="icon-btn" id="btn-attach" title="Add files or images">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
             </button>
-            <textarea id="input" rows="1" placeholder="Ask Gemini" spellcheck="true"></textarea>
             <div class="switches" id="switches" hidden></div>
-            <div class="model" id="model">
-              <button type="button" class="model-btn" id="btn-model" title="Models"><span id="model-name">Models</span>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
-              <div class="menu" id="model-menu" role="menu" hidden></div>
-            </div>
             <button type="submit" class="send" id="btn-send" title="Send (Enter)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
             </button>
           </div>
         </div>
-        <div class="modes" id="modes" role="radiogroup" aria-label="Mode">
-          <span class="mode-seg">
-            <button type="button" class="mode" data-mode="chat" role="radio">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18.5V7.5A2.5 2.5 0 0 1 7.5 5h9A2.5 2.5 0 0 1 19 7.5v6a2.5 2.5 0 0 1-2.5 2.5H9l-4 2.5z"/></svg>
-              <span>Chat</span>
-            </button>
-            <button type="button" class="mode" data-mode="agentic" role="radio">
-              <svg class="mode-bolt" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7.5L4 12l4.5 4.5"/><path d="M15.5 7.5L20 12l-4.5 4.5"/><path d="M13.5 5.5l-3 13"/></svg>
-              <svg class="mode-lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="11" width="13" height="9" rx="2.5"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg>
-              <span>Agentic</span>
-            </button>
-          </span>
+        <div class="modes" id="modes" aria-label="This chat">
           <span class="workspace" id="workspace" hidden>
             <button type="button" class="workspace-btn" id="btn-workspace">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>
@@ -135,6 +119,17 @@
           <button type="button" class="refresh-btn" id="btn-refresh" hidden title="Remind the AI of its WebLLM instructions">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 0 1 12.8-5.3L19.5 9"/><path d="M19.5 4.5V9H15"/><path d="M19.5 12a7.5 7.5 0 0 1-12.8 5.3L4.5 15"/><path d="M4.5 19.5V15H9"/></svg>
             <span>Refresh memory</span>
+          </button>
+          <span class="modes-space"></span>
+          <div class="model" id="model">
+            <button type="button" class="model-btn" id="btn-model" title="Models"><span id="model-name">Models</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></button>
+            <div class="menu" id="model-menu" role="menu" hidden></div>
+          </div>
+          <button type="button" class="agentic-switch" id="btn-agentic" role="switch">
+            <svg class="agentic-lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="11" width="13" height="9" rx="2.5"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg>
+            <span>Agentic</span>
+            <span class="agentic-track"></span>
           </button>
         </div>
         <input type="file" id="file-picker" multiple hidden>

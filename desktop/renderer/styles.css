@@ -316,25 +316,29 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 /* -------------------------------------------------------------- composer */
 .composer { padding: 8px 24px 14px; }
-.pill { position: relative; max-width: 760px; margin: 0 auto; background: var(--surface); border: 0; border-radius: 30px; padding: 7px 9px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45); transition: box-shadow 120ms; }
-.pill:focus-within { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
-.pill-row { display: flex; align-items: flex-end; gap: 4px; }
-.pill textarea { flex: 1; resize: none; border: 0; outline: none; background: transparent; color: var(--text); font: 16px/1.5 var(--font); padding: 8px 6px; max-height: 240px; min-height: 40px; }
+/* Your text on top, its buttons in a row below. */
+.pill { position: relative; max-width: 760px; margin: 0 auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: 18px; padding: 6px 9px 9px; transition: border-color 140ms; }
+.pill:focus-within { border-color: #55595d; }
+.pill-row { display: flex; align-items: center; gap: 6px; }
+.pill-row .send { margin-left: auto; }
+.pill textarea { display: block; width: 100%; resize: none; border: 0; outline: none; background: transparent; color: var(--text); font: 16px/1.5 var(--font); padding: 8px 10px; max-height: 240px; min-height: 40px; }
+.pill .icon-btn:hover:not(:disabled), .pill .switch-chip:hover:not(:disabled):not(.on), .pill .att { background: var(--surface-3); }
+.pill .att .a-icon { background: var(--surface-2); }
 .pill textarea::placeholder { color: var(--muted); }
 .model { position: relative; align-self: center; }
-.model-btn { display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 8px 0 14px; border-radius: 18px; font-size: 14.5px; color: var(--text-2); transition: background 140ms, color 140ms; }
+.model-btn { display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px 0 10px; border-radius: 10px; font-size: 13.5px; color: var(--text-2); transition: background 140ms, color 140ms; }
 .model-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
-.model-btn svg { width: 18px; height: 18px; color: var(--muted); transition: transform 160ms; }
+.model-btn svg { width: 16px; height: 16px; color: var(--muted); transition: transform 160ms; }
 .model-btn:hover:not(:disabled) svg { color: var(--text-2); transform: translateY(1px); }
 .model-btn.locked svg { display: none; }
 .model-btn.locked { padding-right: 14px; }
 /* ChatGPT: the model is only shown (changed in the browser), so it is a quiet tag, not a button. */
-.model-btn.readonly { height: 30px; margin-right: 4px; padding: 0 12px; border-radius: 15px; font-size: 13px; cursor: help; background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+.model-btn.readonly { padding: 0 10px; cursor: help; }
 .model-btn.readonly svg { display: none; }
-.model-btn.readonly:hover:not(:disabled) { background: rgba(255, 255, 255, 0.04); color: var(--text-2); }
-.send { width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-3); color: var(--muted); transition: background 160ms, box-shadow 160ms, transform 120ms; }
-.send.ready { background: var(--blue); color: #062e6f; box-shadow: 0 4px 14px -2px rgba(71, 150, 227, 0.45); }
-.send.ready:hover:not(:disabled) { background: #c2d7fb; }
+.model-btn.readonly:hover:not(:disabled) { background: none; color: var(--text-2); }
+.send { width: 36px; height: 36px; flex: none; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface-3); color: var(--muted); transition: background 160ms, box-shadow 160ms, transform 120ms; }
+.send.ready { background: #c9643f; color: #fff; }
+.send.ready:hover:not(:disabled) { background: #d6734e; }
 .send:active:not(:disabled) { transform: scale(0.94); }
 .send svg { width: 20px; height: 20px; stroke-width: 2.2; }
 
@@ -372,37 +376,26 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .send.stop { background: transparent; color: var(--text); box-shadow: none; }
 .send.stop svg { fill: currentColor; stroke: none; width: 22px; height: 22px; }
 .send.stop:hover:not(:disabled) { background: transparent; color: #fff; }
-.modes { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 12px; }
-.main:not(.empty) .modes { margin-top: 8px; }
-/* Chat / Agentic: a segmented control whose highlight slides to the active mode. */
-.mode-seg { position: relative; isolation: isolate; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 20px; background: var(--surface); border: 1px solid #2c2d2f; transition: opacity 160ms; }
-.mode-seg::before {
-  content: ''; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 17px;
-  border: 1px solid transparent;
-  background: linear-gradient(var(--surface-3), var(--surface-3)) padding-box, linear-gradient(rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02)) border-box;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  transition: transform 280ms cubic-bezier(0.3, 0.7, 0.2, 1), box-shadow 280ms;
-}
-.mode-seg:has(.mode[data-mode="agentic"].on)::before { transform: translateX(100%); }
-.mode-seg:has(.mode:disabled) { opacity: 0.45; }
-.mode { height: 34px; min-width: 112px; padding: 0 16px; border-radius: 17px; color: var(--text-2); font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: color 200ms; }
-.mode:disabled { opacity: 1; }
-.mode svg { width: 16px; height: 16px; stroke-width: 2; transition: filter 200ms; }
-.mode:hover:not(:disabled):not(.on) { color: var(--text); }
-.mode.on { color: var(--text); font-weight: 600; }
-.mode .mode-lock, .mode.na .mode-bolt { display: none; }
-.mode.na .mode-lock { display: block; }
-.mode.na:not(.on) { color: var(--muted); }
+/* Under the box: where the chat works on the left, what answers on the right. */
+.modes { max-width: 760px; margin: 8px auto 0; padding: 0 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.modes-space { flex: 1; }
+.modes > button, .workspace-btn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border-radius: 10px; color: var(--text-2); font-size: 13.5px; transition: background 140ms, color 140ms; }
+.modes > button[hidden] { display: none; }
+.modes > button:hover:not(:disabled), .workspace-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.agentic-track { position: relative; width: 30px; height: 16px; border-radius: 8px; background: #4a4d51; transition: background 180ms; }
+.agentic-track::before { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform 200ms cubic-bezier(0.3, 0.7, 0.2, 1); }
+.agentic-switch.on .agentic-track { background: var(--blue-strong); }
+.agentic-switch.on .agentic-track::before { transform: translateX(14px); }
+.agentic-switch:disabled { opacity: 0.5; }
+.agentic-switch .agentic-lock { display: none; width: 14px; height: 14px; }
+.agentic-switch.na .agentic-lock { display: block; }
+.agentic-switch.na:not(.on) { color: var(--muted); }
 /* The folder this chat's terminal works in. */
-.workspace { display: inline-flex; align-items: center; gap: 2px; padding-left: 12px; border-left: 1px solid var(--surface-3); min-width: 0; }
+.workspace { display: inline-flex; align-items: center; min-width: 0; }
 .workspace[hidden] { display: none; }
-.workspace-btn { height: 34px; max-width: 260px; padding: 0 14px 0 12px; border-radius: 17px; color: var(--text-2); font-size: 13.5px; display: inline-flex; align-items: center; gap: 7px; min-width: 0; background: rgba(255, 255, 255, 0.03); box-shadow: inset 0 0 0 1px #2c2d2f; transition: background 140ms, color 140ms; }
-.workspace-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.workspace-btn { max-width: 220px; min-width: 0; }
 .workspace-btn svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 .workspace-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.refresh-btn { height: 34px; padding: 0 14px 0 11px; border-radius: 17px; color: var(--text-2); font-size: 13.5px; display: inline-flex; align-items: center; gap: 7px; background: rgba(255, 255, 255, 0.03); box-shadow: inset 0 0 0 1px #2c2d2f; transition: background 140ms, color 140ms; }
-.refresh-btn[hidden] { display: none; }
-.refresh-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .refresh-btn svg { width: 16px; height: 16px; stroke-width: 1.9; transition: transform 500ms cubic-bezier(0.3, 0.7, 0.2, 1); }
 .refresh-btn:hover:not(:disabled) svg { transform: rotate(180deg); }
 .workspace-clear { width: 26px; height: 26px; border-radius: 13px; color: var(--text-3, var(--text-2)); font-size: 16px; line-height: 1; }
@@ -568,15 +561,12 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .tab-item.active + .tab-close { color: #a9c1ea; }
 
 /* ------------------------------------------------------------- sandbox */
-.sandbox-btn { height: 34px; padding: 0 14px 0 11px; border-radius: 17px; color: var(--muted); font-size: 13.5px; display: inline-flex; align-items: center; gap: 7px;
-  background: rgba(255, 255, 255, 0.03); box-shadow: inset 0 0 0 1px #2c2d2f; transition: background 160ms, color 160ms, box-shadow 160ms; }
 .sandbox-btn svg { width: 16px; height: 16px; stroke-width: 1.9; }
 .sandbox-btn .lock-shut, .sandbox-btn.on .lock-open { display: none; }
 .sandbox-btn.on .lock-shut { display: block; }
-.sandbox-btn:hover { color: var(--text-2); background: var(--surface-2); }
 /* On: a dim yellow, like a lamp turned low. */
-.sandbox-btn.on { color: #d9bf6a; background: rgba(217, 191, 106, 0.08); }
-.sandbox-btn.on:hover { color: #e6cd7a; background: rgba(217, 191, 106, 0.13); }
+.modes > .sandbox-btn.on { color: #d9bf6a; }
+.modes > .sandbox-btn.on:hover { color: #e6cd7a; }
 .sandbox-btn.on .lock-shut { animation: lock-in 320ms cubic-bezier(0.3, 0.7, 0.2, 1); }
 @keyframes lock-in { 0% { transform: translateY(-2px) scale(0.9); } 60% { transform: translateY(1px); } }
 
@@ -775,7 +765,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .code.shell.open .shell-ticker { display: none; }
 
 /* Agentic-only options come in gently when Agentic is switched on. */
-.sandbox-btn[hidden] { display: none; }
 .sandbox-btn:not([hidden]), .refresh-btn:not([hidden]) { animation: mode-opt-in 220ms cubic-bezier(0.3, 0.7, 0.2, 1); }
 @keyframes mode-opt-in { from { opacity: 0; transform: translateX(-6px); } }
 

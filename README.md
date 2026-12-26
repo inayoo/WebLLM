@@ -131,10 +131,10 @@ In Agentic mode, every shell block the AI writes **runs without asking**, and it
 result goes back to the AI as an attached file, so it keeps going until the
 task is done.
 
-- **In the desktop app:** pick **Agentic** under the message box (it asks once
-  to confirm), then type the task. For a new chat, choose the site (Gemini,
-  ChatGPT or Claude) above the greeting; WebLLM opens the tab, briefs the AI,
-  waits for "Ready." and sends your message.
+- **In the desktop app:** new chats start with the **Agentic** switch under the
+  message box on (it asks once to confirm); type the task. For a new chat, choose the AI under
+  **Models**; WebLLM opens the tab and sends your message, with the agent
+  briefing as its second part.
 - **In the browser panel:** turn on **Agentic**, click **Prompt**, send it, then
   give the task.
 
@@ -526,14 +526,14 @@ as soon as it runs.
   switch chats. A Windows notification appears when a reply finishes in a chat
   you are not looking at.
 - **New chat.** **New chat** (`Ctrl+N`) shows an empty screen. Choose the AI
-  under **Models**, next to the send button: it lists Gemini, ChatGPT and
+  under **Models**, below the message box: it lists Gemini, ChatGPT and
   Claude, then, for Gemini, its models. Choosing is required for every new
   chat: until you do, Send stays gray and pressing it opens the list. Your
   first message opens a tab on that site, switches it to the model you picked,
-  and, in **Agentic** mode, turns Agentic on, sends the agent briefing, waits
-  for the AI's "Ready.", and then sends your message. In **Chat** mode it just
-  sends the message. In Agentic mode the folder the chat will work in shows
-  next to the mode switch.
+  and sends your message. New chats start in **Agentic** mode: the message
+  then has two parts, your task and the agent briefing, and the app shows only
+  yours. In **Chat** mode it just sends the message. In Agentic mode the folder the chat will work in shows
+  under the message box.
 - **Messages.** Press Enter to send; Gemini's reply streams in as it is
   written. Add files with **+**, by dropping them on the window, or by pasting
   an image, which shows as a thumbnail (up to 10 files, 30 MB). The briefing
@@ -548,7 +548,7 @@ as soon as it runs.
   under it, and goes in front of the next result LLM2Shell sends back, so Gemini reads it
   with that step. If Gemini finishes without running anything else, the queued
   message is sent on its own once Gemini is idle.
-- **Workspace folder.** The folder chip next to the mode chips (or `Ctrl+O`)
+- **Workspace folder.** The folder under the message box (or `Ctrl+O`)
   picks a folder as the chat's workspace.
   The chat gets its own terminal session that starts in that folder, so the
   terminal, Run buttons, and Agentic commands all run there, and other chats
@@ -558,7 +558,7 @@ as soon as it runs.
   note about the new folder. On the New chat screen the chosen folder is
   remembered for new chats (× forgets it) and is opened before the briefing.
 - **DeepSeek.** DeepSeek chats show its **DeepThink** and **Search** switches
-  as chips next to the send button: they show the state in the tab and turn it
+  as chips next to **+**: they show the state in the tab and turn it
   on or off there. A new DeepSeek chat keeps your last choice and sets both once
   its tab opens. Agentic mode runs only code in DeepSeek's reply, never in its
   DeepThink reasoning, which the app leaves out of the chat.
@@ -592,9 +592,10 @@ as soon as it runs.
 - **Typing.** A reply the AI is writing appears word by word behind a caret,
   catching up with the text the site has sent.
 - **GitHub.** The icon next to the WebLLM name opens this repository.
-- **Chat / Agentic.** The two chips under the message box switch the chat's
-  mode. Turning on **Agentic** asks for confirmation the first time, turns it
-  on in the tab, and sends the agent briefing if the chat does not have it yet.
+- **Agentic.** The switch under the message box turns Agentic mode on or off
+  for the chat. Turning it on asks for confirmation the first time, turns it
+  on in the tab, and sends the agent briefing if the chat does not have it yet
+  (an empty chat gets it with your first message).
   If the bridge was started without Agentic mode and the app started it, the
   app offers to restart it with Agentic allowed.
 - **Gemini's images and live pages.** Images Gemini generates appear inside

@@ -210,9 +210,18 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
       messages.push({ files: [...cards.querySelectorAll('img')].map((i) => i.alt), text: page.sent.at(-1) });
       cards.innerHTML = '';
     });
+    await expect(page.request('send', { text: 'Go', brief: true })).resolves.toMatchObject({ ok: false, message: 'Agentic mode is not on in this chat.' });
     const reply = await page.request('send', { text: 'What is in this picture?', files: [{ name: 'shot.png', type: 'image/png', data: Buffer.from('png').toString('base64') }] });
     expect(reply).toMatchObject({ ok: true });
     expect(messages).toEqual([{ files: ['shot.png'], text: 'What is in this picture?' }]);
+  });
+
+  it('puts the Agentic instructions after your task in a new chat’s first message', async () => {
+    const page = setup();
+    await page.request('agentic', { on: true });
+    await expect(page.request('send', { text: 'Build a clock', brief: true, wait: true })).resolves.toMatchObject({ ok: true });
+    expect(page.sent).toHaveLength(1);
+    expect(page.sent[0]).toMatch(/^Task: Build a clock\n[\s\S]*\[Part 1: my task\]\n\nBuild a clock\n\n\[Part 2: system prompt\]\n\nLLM2Shell Agentic mode is active[\s\S]*Now start on Part 1, my task\.$/);
   });
 
   it('sends results as text when set in WebLLM, and a background app’s output when it stops', async () => {

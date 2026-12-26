@@ -4131,11 +4131,12 @@
   var APP_SITE_IDS = ['gemini', 'chatgpt', 'claude', 'deepseek'];
   // Said under an AI's switch in Settings.
   var APP_SITE_NOTES = { gemini: 'Google may refuse to sign in inside an app' };
-  // Off for every AI unless chosen. The earlier DeepSeek-only switch carries over.
+  // DeepSeek runs in the app unless you turned that off; the others only when
+  // chosen. The earlier DeepSeek-only switch carries over.
   function loadAppSites() {
     var saved = {};
     try { saved = JSON.parse(store.get('llm2shell.appSites') || '{}') || {}; } catch (e) { saved = {}; }
-    if (saved.deepseek == null && store.get('llm2shell.appChats') === 'on') saved.deepseek = true;
+    if (saved.deepseek == null) saved.deepseek = store.get('llm2shell.appChats') !== 'off';
     var out = {};
     ['gemini', 'chatgpt', 'claude', 'deepseek'].forEach(function (site) { out[site] = saved[site] === true; });
     return out;

@@ -584,7 +584,8 @@ as soon as it runs.
 - **Settings** (`Ctrl+,`): a card for this repository (stars, forks, open
   issues, version, and links to report a problem or read release notes), the
   **Sandbox** switch, the warnings switch, the **default folder** new chats
-  work in, the browsers with the extension connected plus **Add browser**
+  work in, which AIs run inside WebLLM (DeepSeek does unless you turn it
+  off), the browsers with the extension connected plus **Add browser**
   (the first-run setup steps for another browser), and the colour of **your
   chat bubble** (ChatGPT greens, blues, neutrals, warm and pastel shades, plus
   red, orange, yellow, lime, pink, rose, purple, indigo, brown and slate; the

@@ -124,6 +124,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
       entry.settled = null;
       if (wc.isDestroyed()) return;
       entry.signin = false;
+      save();
       const go = (e, page) => page.loadURL(e.home).catch(() => { /* reported through the page state */ });
       if (entry.home !== wc.getURL()) go(entry, wc);
       for (const other of views.values()) {
@@ -135,6 +136,14 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
         go(other, page);
       }
     }, SIGNED_IN_MS);
+  }
+  // The browser writes a sign-in to disk only some time later. Do it now: it
+  // must outlast a crash or a power cut.
+  function save() {
+    try {
+      ses.flushStorageData();
+      ses.cookies.flushStore().catch(() => { /* written later, as usual */ });
+    } catch (_) { /* the same */ }
   }
   // Reopens the chats that were open when the app last closed.
   async function restore() {

@@ -7,7 +7,7 @@ const { createAppBrowser, parkPosition, validBounds, PARK_SIZE, PARTITION, SITE_
 // A small stand-in for the parts of Electron the module uses.
 function fakeElectron() {
   let nextId = 1;
-  const log = { loaded: [], workers: [], external: [], windows: [], permission: null, check: null, partition: null };
+  const log = { saved: [], loaded: [], workers: [], external: [], windows: [], permission: null, check: null, partition: null };
   class View {
     constructor() { this.children = []; }
     addChildView(v) { this.removeChildView(v); this.children.push(v); v.parent = this; }
@@ -48,6 +48,8 @@ function fakeElectron() {
     loadFile(file, opts) { this.file = file; this.query = opts && opts.query; return Promise.resolve(); }
   }
   const ses = {
+    flushStorageData: () => { log.saved.push('storage'); },
+    cookies: { flushStore: () => { log.saved.push('cookies'); return Promise.resolve(); } },
     setPermissionRequestHandler: (fn) => { log.permission = fn; },
     setPermissionCheckHandler: (fn) => { log.check = fn; },
     extensions: { loadExtension: (dir) => { log.loaded.push(dir); return Promise.resolve({ id: 'abc', url: 'chrome-extension://abc/' }); } },
@@ -117,8 +119,10 @@ describe('the browser inside the app', () => {
     await wait(1300);
     expect(a.url).toBe('https://chat.deepseek.com/sign_in');
     expect(b.url).toBe('https://chat.deepseek.com/sign_in');
+    expect(t.log.saved).toEqual([]);
     go(a, 'https://chat.deepseek.com/');
     await wait(1300);
+    expect(t.log.saved).toEqual(['storage', 'cookies']); // on disk at once
     expect(a.url).toBe(chats[0].url);
     expect(b.url).toBe(chats[1].url);
     expect(c.url).toBe('https://claude.ai/login');

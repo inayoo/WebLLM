@@ -33,7 +33,7 @@ function boot(options = {}) {
   if (options.bridgeAuto) win.localStorage.setItem('llm2shell.bridgeAuto', options.bridgeAuto);
   if (options.appChats) win.localStorage.setItem('llm2shell.appChats', 'on'); // the earlier DeepSeek-only switch
   if (options.appSites) win.localStorage.setItem('llm2shell.appSites', JSON.stringify(options.appSites));
-  const listeners = { status: [], event: [], update: [], appBrowser: [], local: [] };
+  const listeners = { status: [], event: [], update: [], appBrowser: [], local: [], notifyOpen: [] };
   const localAnswers = [];
   const sent = [];
   const requests = [];
@@ -50,7 +50,8 @@ function boot(options = {}) {
     openMedia: () => Promise.resolve(''),
     showMedia: () => Promise.resolve(),
     openExternal: (url) => { requests.push({ type: 'openExternal', url }); return Promise.resolve(); },
-    notify: (title, body) => { notices.push({ title, body }); return Promise.resolve(true); },
+    notify: (title, body, options) => { notices.push({ title, body, ...(options || {}) }); return Promise.resolve(true); },
+    onNotifyOpen: (fn) => listeners.notifyOpen.push(fn),
     flash: () => Promise.resolve(),
     startBridge: (agentic) => { requests.push({ type: 'startBridge', agentic }); return Promise.resolve({ ok: true }); },
     restartBridge: (agentic) => { requests.push({ type: 'restartBridge', agentic }); return Promise.resolve({ ok: true }); },
@@ -136,6 +137,7 @@ function boot(options = {}) {
     update: (u) => listeners.update.forEach((fn) => fn(u)),
     event: (e) => listeners.event.forEach((fn) => fn(e)),
     page: (p) => listeners.appBrowser.forEach((fn) => fn(p)),
+    clickNotice: (key) => listeners.notifyOpen.forEach((fn) => fn(key)),
     local: (kind, data) => listeners.local.forEach((fn) => fn(kind, data)),
     localAnswers,
     $: (sel) => doc.querySelector(sel),
@@ -749,7 +751,26 @@ describe('desktop app renderer', () => {
         const before = app.notices.length;
         ids.forEach((tabId) => app.page({ ...PAGE, tabId, needs: 'signin' }));
         await app.until(() => app.notices.length > before);
-        expect(app.notices.slice(before).map((n) => n.body)).toEqual(['Sign in to DeepSeek.']);
+        expect(app.notices.slice(before).map((n) => n.body)).toEqual(['Sign in to DeepSeek to go on.']);
+        await new Promise((r) => setTimeout(r, 1000));
+        expect(app.notices).toHaveLength(before + 1);
+      });
+
+      it('notifies you of a human check, in any chat, and a click opens that chat', async () => {
+        const app = await start({ appViews: [PAGE] }, [APP_TAB, TABS[0]]);
+        const check = { needs: 'human', problem: 'DeepSeek asks…' };
+        app.event({ type: 'tabs', tabs: [{ ...APP_TAB, ...check }, TABS[0]] });
+        await app.until(() => app.notices.length === 1);
+        // Also the chat you are looking at, and while the app is in front.
+        expect(app.notices[0]).toEqual({ title: 'Build fix', body: 'DeepSeek needs you to confirm you are human.', always: true, key: '9:21' });
+        app.event({ type: 'tabs', tabs: [{ ...APP_TAB, ...check }, TABS[0]] });
+        await new Promise((r) => setTimeout(r, 1000));
+        expect(app.notices).toHaveLength(1);
+        app.event({ type: 'tabs', tabs: [APP_TAB, { ...TABS[0], needs: 'human', problem: 'Gemini asks…' }] });
+        await app.until(() => app.notices.length === 2);
+        expect(app.notices[1]).toMatchObject({ title: 'Fix login', body: 'Gemini needs you to confirm you are human.', key: '1:10' });
+        app.clickNotice('1:10');
+        expect(app.$('#top-title').textContent).toContain('Fix login');
       });
 
       it('can be put away, and the bar opens it again', async () => {

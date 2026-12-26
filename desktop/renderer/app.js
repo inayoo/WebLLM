@@ -1211,19 +1211,43 @@
   }
   // Every couple of seconds: update each chat's problem, mark its card,
   // tell the user once when one appears where they are not looking.
+  // A site that waits for you (a human check, a sign-in) tells you with a
+  // notification: a check always, a sign-in once for all chats of its AI.
+  var needWaits = {};  // page or chat -> { need, at, told }
   var signinTold = {}; // site -> when you were last told to sign in
+  function tellNeeds() {
+    var now = Date.now();
+    var ext = appExtension();
+    var list = [];
+    state.appViews.forEach(function (page, id) {
+      // Cloudflare's check often passes by itself within a few seconds.
+      list.push({ id: 'page:' + id, key: ext ? ext.clientId + ':' + id : '', need: id === state.looseView ? '' : pageNeed(id), site: page.site, hold: page.needs === 'human' ? 5000 : 800 });
+    });
+    state.tabs.forEach(function (tab, key) {
+      if (!inAppKey(key) && !isLocalKey(key)) list.push({ id: key, key: key, need: tab.needs === 'human' ? 'human' : '', site: siteOf(tab), hold: 800 });
+    });
+    var live = {};
+    list.sort(function (a, b) { return (b.key === state.active) - (a.key === state.active); }).forEach(function (n) {
+      if (!n.need) return;
+      live[n.id] = true;
+      var w = needWaits[n.id];
+      if (!w || w.need !== n.need) { needWaits[n.id] = { need: n.need, at: now, told: false }; setTimeout(tellNeeds, n.hold + 20); return; }
+      if (w.told || now - w.at < n.hold) return;
+      w.told = true;
+      var tab = n.key && state.tabs.get(n.key);
+      var name = SITES[n.site] ? SITES[n.site].name : ai();
+      if (n.need === 'signin') {
+        if (now - (signinTold[n.site] || 0) < 10 * 60000) return;
+        signinTold[n.site] = now;
+      }
+      api.notify((tab && tab.title) || name, n.need === 'human' ? name + ' needs you to confirm you are human.' : 'Sign in to ' + name + ' to go on.',
+        { always: n.need === 'human', key: n.key });
+    });
+    Object.keys(needWaits).forEach(function (id) { if (!live[id]) delete needWaits[id]; });
+  }
   function checkTabs() {
     var changed = false;
-    // One sign-in serves every chat of an AI: said once, not by each of them.
-    var signinSaid = function (key) {
-      var tab = state.tabs.get(key);
-      if (!tab || !inAppKey(key) || pageNeed(tab.tabId) !== 'signin') return false;
-      var site = siteOf(tab);
-      var said = Date.now() - (signinTold[site] || 0) < 10 * 60000;
-      signinTold[site] = Date.now();
-      return said;
-    };
-    if (!document.hidden) signinSaid(state.active);
+    tellNeeds();
     state.order.forEach(function (key) {
       var s = state.sessions.get(key);
       if (!s) return;
@@ -1232,8 +1256,9 @@
       var fresh = text && !s.problem;
       s.problem = text;
       changed = true;
-      if (fresh && (key !== state.active || document.hidden) && !signinSaid(key)) {
-        var tab = state.tabs.get(key);
+      var tab = state.tabs.get(key);
+      var asked = tab && (tab.needs === 'human' || (inAppKey(key) && pageNeed(tab.tabId))); // tellNeeds says it
+      if (fresh && !asked && (key !== state.active || document.hidden)) {
         api.notify((tab && tab.title) || ai(tab), text + (inAppKey(key) ? '' : ' Check the browser tab.'));
       }
     });
@@ -4357,6 +4382,7 @@
       state.appViews.set(page.tabId, page);
     }
     renderNeed();
+    tellNeeds();
     renderBrowserPanel();
   }
   function bindAppBrowser() {
@@ -5452,6 +5478,7 @@
     }
     maybeOnboard();
     bindAppBrowser();
+    if (api.onNotifyOpen) api.onNotifyOpen(function (key) { if (state.tabs.has(key)) { closeSettings(); state.needAway = null; selectSession(key); } });
     bindLocalAi();
   }
 

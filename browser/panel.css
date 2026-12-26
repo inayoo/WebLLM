@@ -23,6 +23,12 @@
   resize: none;
 }
 
+/* The desktop app shows a sign-in or human check in a window this narrow;
+   the panel would cover its buttons. */
+@media (max-width: 460px) {
+  #awt-panel { display: none; }
+}
+
 #awt-panel .awt-resize {
   position: absolute;
   left: 0;

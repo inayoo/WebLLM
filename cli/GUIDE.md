@@ -13,7 +13,7 @@ the answer:
 webllm -p --yes "fix the failing tests"
 webllm -p --json --yes "add a --version option"
 webllm -p -c "now write the README"
-webllm -p --chat "explain this error" -f error.log
+webllm -p --yes "explain this error" -f error.log
 ```
 
 - **Output.** The answer is on stdout. Notes and problems are on stderr;
@@ -25,7 +25,6 @@ webllm -p --chat "explain this error" -f error.log
   it in the background. Do not start it again while it runs.
 - **Permission.** `--yes` lets DeepSeek run commands in this folder from now
   on, without asking. Only use it when the person you work for wants that.
-  `--chat` runs no commands.
 - **Context.** Each call is a new chat; `-c` goes on with the last one in this
   folder. DeepSeek reads `AGENTS.md` (or `CLAUDE.md`) by itself.
 - **Check the work.** Read the changes and run the tests yourself.

@@ -3,8 +3,8 @@
 /**
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Files for a message: the ones to pick from after "@", and the ones that go
- * along with it.
+ * Files for a message: the ones to pick from after "@", which DeepSeek reads
+ * itself, and the ones that go along with it.
  */
 
 const cp = require('child_process');
@@ -73,16 +73,6 @@ function find(files, query, max) {
   return scored.sort((a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : 1)).slice(0, max).map((s) => s[2]);
 }
 
-// The files a message names with "@".
-function mentioned(text, root) {
-  const out = [];
-  for (const m of String(text).matchAll(/(?:^|\s)@(?:"([^"]+)"|(\S+))/g)) {
-    const file = path.resolve(root, m[1] || m[2]);
-    try { if (fs.statSync(file).isFile() && !out.includes(file)) out.push(file); } catch (_) { /* not a file: just words */ }
-  }
-  return out;
-}
-
 function readFiles(paths) {
   let total = 0;
   return paths.map((file) => {
@@ -101,4 +91,4 @@ function isMedia(file) {
   try { return fs.statSync(file).isFile(); } catch (_) { return false; }
 }
 
-module.exports = { fileList, find, mentioned, readFiles, isMedia, MAX_BYTES };
+module.exports = { fileList, find, readFiles, isMedia, MAX_BYTES };

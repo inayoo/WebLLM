@@ -15,7 +15,7 @@ const SEQUENCES = {
   '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', 'OA': 'up', 'OB': 'down', 'OC': 'right', 'OD': 'left',
   '[H': 'home', '[F': 'end', '[1~': 'home', '[4~': 'end', '[7~': 'home', '[8~': 'end', 'OH': 'home', 'OF': 'end',
   '[3~': 'delete', '[1;5D': 'wordleft', '[1;5C': 'wordright', '[1;3D': 'wordleft', '[1;3C': 'wordright', b: 'wordleft', f: 'wordright',
-  v: 'pasteimage', '\r': 'newline', '\n': 'newline', '[13;2u': 'newline', '[27;2;13~': 'newline', '\x7f': 'deleteword', '\b': 'deleteword', '[Z': 'backtab', '[3;5~': 'deletenext'
+  v: 'pasteimage', '\r': 'newline', '\n': 'newline', '[13;2u': 'newline', '[27;2;13~': 'newline', '\x7f': 'deleteword', '\b': 'deleteword', '[3;5~': 'deletenext'
 };
 const CONTROLS = {
   '\r': 'enter', '\n': 'newline', '\t': 'tab', '\x7f': 'backspace', '\b': 'backspace', '\x01': 'home', '\x05': 'end', '\x02': 'left', '\x06': 'right',

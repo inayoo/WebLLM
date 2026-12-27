@@ -16,7 +16,7 @@ const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
 const { OLD, connect, trusted, trust, history, remember } = require('./client');
-const { fileList, mentioned, readFiles, isMedia, MAX_BYTES } = require('./files');
+const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -27,7 +27,6 @@ const HELP = [
   ['@', 'pick a file of this folder'],
   ['ctrl+v', 'paste, also a picture; alt+v where the terminal does not pass that on'],
   ['!command', 'run a command yourself; DeepSeek sees it with your next message'],
-  ['shift+tab', 'let DeepSeek run commands, or only chat'],
   ['ctrl+o', 'show all output of the last command'],
   ['ctrl+l', 'draw the window again'],
   ['ctrl+c twice', 'leave']
@@ -46,6 +45,10 @@ const tilde = (dir) => {
   const home = os.homedir();
   return dir.toLowerCase() === home.toLowerCase() ? '~' : dir.toLowerCase().startsWith(home.toLowerCase() + path.sep) ? '~' + dir.slice(home.length) : dir;
 };
+function tokensLeft(used, max) {
+  const left = Math.max(0, max - used);
+  return count(left) + ' tokens left (' + Math.round(left / max * 100) + '%)';
+}
 const fileMark = (f) => (f.n ? imageMark(f.n) : '[' + f.name + ']');
 // A long folder keeps its end, which tells it apart.
 function short(dir, max) {
@@ -89,7 +92,6 @@ class Tui {
     this.screen = new Screen(output);
     this.out = output;
     this.script = new Transcript({ st, columns: () => this.screen.columns, print: (lines, again) => this.screen.print(lines, again) });
-    this.script.agentic = options.agentic;
     this.script.cwd = options.cwd;
     this.typed = history();
     this.editor = new Editor(this.typed);
@@ -164,12 +166,12 @@ class Tui {
       if (this.options.prompt) this.submit(this.options.prompt, this.options.files);
       return this.done;
     }
-    if (this.options.agentic && !trusted(this.cwd)) {
+    if (!trusted(this.cwd)) {
       const connection = await this.link();
       if (!connection) return this.done;
       const answer = await this.trustQuestion(this.cwd);
       if (answer === 'leave') { this.leave(); return this.done; }
-      if (answer === 'chat') this.options.agentic = this.script.agentic = false; else trust(this.cwd);
+      trust(this.cwd);
     }
     if (this.options.prompt) this.submit(this.options.prompt, this.options.files);
     this.open(this.options.resume === 'last' ? 'last' : null);
@@ -215,8 +217,7 @@ class Tui {
     this.status = 'Starting';
     const connection = await this.link();
     if (!connection) { this.opening = false; return; }
-    connection.send({ type: 'open', ...more, cwd: this.cwd, agentic: this.options.agentic, resume, think: this.want.deepthink, search: this.want.search, mode: this.changing === true });
-    this.changing = false;
+    connection.send({ type: 'open', ...more, cwd: this.cwd, agentic: true, resume, think: this.want.deepthink, search: this.want.search });
   }
 
   // ---------------------------------------------------------- from the app
@@ -229,7 +230,6 @@ class Tui {
         this.ready = true;
         this.opening = false;
         this.status = '';
-        script.agentic = msg.agentic;
         if (msg.history.length && !this.quiet) this.showHistory(msg);
         if (msg.moved) script.note(MOVED);
         this.quiet = false;
@@ -346,13 +346,15 @@ class Tui {
     clearTimeout(this.hintTimer);
     this.hintTimer = setTimeout(() => { this.hint = ''; this.draw(); }, 4000);
   }
+  // As WebLLM has it now; before the chat is open, as it was at the start.
+  sandboxed() { return (typeof this.state.sandbox === 'boolean' ? this.state.sandbox : !(this.connection && this.connection.hello.sandbox === false)); }
   trustQuestion(dir, start = true) {
-    const sandbox = this.connection.hello.sandbox !== false;
+    const sandbox = this.sandboxed();
     const whole = dir.toLowerCase() === os.homedir().toLowerCase() || path.dirname(dir) === dir;
     return this.ask([this.st.bold('Let DeepSeek work in ' + tilde(dir) + '?'),
       this.st.dim('It runs commands on this PC by itself, without asking each time.'),
       this.st[sandbox ? 'dim' : 'yellow'](sandbox ? 'They can write only inside this folder' + (whole ? ', which is a very big one: everything in it.' : '.') : 'The sandbox is off in WebLLM, so they can change any of your files.')],
-    [{ label: 'Yes, work here', value: 'yes' }, ...(start ? [{ label: 'No commands, only chat', value: 'chat' }, { label: 'Leave', value: 'leave' }] : [{ label: 'No', value: 'leave' }])]).then((v) => v || 'leave');
+    [{ label: 'Yes, work here', value: 'yes' }, { label: start ? 'Leave' : 'No', value: 'leave' }]).then((v) => v || 'leave');
   }
   // Asks once for a folder that has not been allowed yet.
   async allowed(dir) {
@@ -378,11 +380,7 @@ class Tui {
     const own = before + (this.ran.length ? this.ran.map((r) => 'I ran `' + r.command + '` in ' + this.cwd + ':\n```\n' + r.output + '\n```').join('\n\n') + '\n\n' : '');
     this.ran = [];
     this.chatted = true;
-    // DeepSeek reads the files you name itself; without commands they go along.
-    const named = this.script.agentic ? [] : mentioned(text, this.cwd);
-    let read = [];
-    try { read = readFiles(named); } catch (error) { this.script.note(error.message, 'yellow'); }
-    const message = { text: own + text, name: shown, files: [...(files || []), ...this.attached, ...read] };
+    const message = { text: own + text, name: shown, files: [...(files || []), ...this.attached] };
     this.images = Math.max(this.images, ...message.files.map((f) => f.n || 0));
     this.attached = [];
     this.again = { text, files: message.files, shown };
@@ -494,7 +492,7 @@ class Tui {
     this.again = null;
     this.chatted = this.chattedBefore = false;
     this.unanswered = false;
-    this.state = { title: '', switches: this.state.switches, usage: null, queued: '' };
+    this.state = { title: '', switches: this.state.switches, usage: null, queued: '', sandbox: this.state.sandbox, max: this.state.max };
     this.fresh(notes);
   }
   compacted(msg) {
@@ -512,7 +510,7 @@ class Tui {
     });
     if (!id) { this.open(null); return; }
     // The same chat goes on, in a new one on DeepSeek.
-    this.quiet = this.changing = true;
+    this.quiet = true;
     this.open(id, { fresh: true, summary: msg.text });
   }
   // Back to an earlier chat of any folder, and to that folder. False: you did not.
@@ -527,7 +525,7 @@ class Tui {
     let dir = this.cwd;
     let gone = '';
     if (chat.cwd) try { dir = fs.realpathSync.native(chat.cwd); if (!fs.statSync(dir).isDirectory()) throw new Error(); } catch (_) { dir = this.cwd; gone = chat.cwd; }
-    if (chat.agentic !== false && !await this.allowed(dir)) return false;
+    if (!await this.allowed(dir)) return false;
     this.cwd = this.script.cwd = dir;
     this.branch = gitBranch(dir);
     this.summary = '';
@@ -561,7 +559,6 @@ class Tui {
         return;
       case 'init': case 'review':
         if (later()) return;
-        if (!script.agentic) { script.note('DeepSeek has to run commands for that. /mode lets it.', 'yellow'); return; }
         this.submit(name === 'init' ? PROMPTS.init : PROMPTS.review(rest), [], '/' + name + (rest ? ' ' + rest : ''));
         return;
       case 'diff': {
@@ -579,22 +576,12 @@ class Tui {
         let dir = path.resolve(this.cwd, untilde(rest));
         try { dir = fs.realpathSync.native(dir); if (!fs.statSync(dir).isDirectory()) throw new Error(); } catch (_) { script.note('There is no folder ' + dir + '.', 'yellow'); return; }
         if (dir === this.cwd) { script.note('You are there already.'); return; }
-        if (script.agentic && !await this.allowed(dir)) { script.note('Still in ' + tilde(this.cwd) + '.'); return; }
+        if (!await this.allowed(dir)) { script.note('Still in ' + tilde(this.cwd) + '.'); return; }
         this.cwd = script.cwd = dir;
         this.branch = gitBranch(dir);
         this.summary = '';
         this.leaveChat();
         this.open(null);
-        return;
-      }
-      case 'mode': {
-        if (busy()) return;
-        const on = await this.choose('Commands', 'DeepSeek runs commands on this PC by itself, in this folder. Off: it only answers.', script.agentic, rest);
-        if (on === null || (on && !await this.allowed(this.cwd))) return;
-        this.options.agentic = script.agentic = on;
-        this.changing = this.quiet = true;
-        this.open(...this.here());
-        this.draw();
         return;
       }
       case 'retry':
@@ -633,9 +620,9 @@ class Tui {
         const s = this.state;
         const on = (id) => (this.isOn(id) ? 'on' : 'off');
         const rows = [['Chat', s.title && this.chatted ? s.title : 'New chat'], ['Folder', this.cwd + (this.branch ? ' (' + this.branch + ')' : '')],
-          ['Commands', !script.agentic ? 'off, only chat' : this.connection && this.connection.hello.sandbox === false ? 'on, the sandbox is off: they can write anywhere' : 'on, writing only in this folder'],
+          ['Sandbox', this.sandboxed() ? 'on, commands write only in this folder' : 'off, commands can write anywhere'],
           ['DeepThink', on('deepthink')], ['Search', on('search')],
-          ['Context', s.usage && s.usage.max ? count(s.usage.tokens) + ' of ' + count(s.usage.max) + ' tokens (' + Math.round(s.usage.tokens / s.usage.max * 100) + '%)' : 'empty'], ['WebLLM', this.version]];
+          ['Context', s.usage && s.usage.max ? count(s.usage.tokens) + ' of ' + count(s.usage.max) + ' tokens used, ' + tokensLeft(s.usage.tokens, s.usage.max) : 'empty'], ['WebLLM', this.version]];
         this.screen.print([...rows.map(([k, v]) => '  ' + this.st.dim(k.padEnd(11)) + clean(v)), '']);
         return;
       }
@@ -753,7 +740,6 @@ class Tui {
       this.connection.send({ type: 'unqueue' });
       return;
     }
-    if (key.name === 'backtab') { this.command('mode', this.script.agentic ? 'off' : 'on'); return; }
     // Terminals paste nothing when there is a picture on the clipboard.
     if (key.name === 'pasteimage' || (key.name === 'paste' && !key.text)) { this.pasteImage(); return; }
     // A picture or PDF dropped on the window arrives as its path.
@@ -867,28 +853,28 @@ class Tui {
     const tokens = this.script.tokens();
     return st.blue(pulse + ' ' + what + '…') + (this.working ? st.dim('  ' + seconds(Date.now() - this.working.at) + (tokens ? ' · ↓ ' + count(tokens) + ' tokens' : '') + ' · esc to stop') : this.own ? st.dim('  esc to stop') : '');
   }
-  // How things are set, and how full the chat is. A narrow window leaves out
+  // How things are set, and how much room the chat has. A narrow window leaves out
   // what matters least.
   footer() {
     const { st, state: s, script } = this;
     const room = this.screen.columns - 3;
     if (this.hint) return st.yellow(cut('  ' + this.hint, room));
-    const part = (keep, text, on) => ({ keep, text, on });
+    const part = (keep, text, color = 'dim') => ({ keep, text, color });
     const known = (id) => s.switches.some((x) => x.id === id) || typeof this.want[id] === 'boolean';
-    const set = (keep, id, name) => (known(id) ? [part(keep, name + (this.isOn(id) ? ' on' : ' off'), this.isOn(id))] : []);
+    const set = (keep, id, name) => (known(id) ? [part(keep, name + (this.isOn(id) ? ' on' : ' off'), this.isOn(id) ? 'blue' : 'dim')] : []);
     // DeepSeek counts when an answer is done; until then the rest is estimated.
     const more = this.working ? Math.max(0, script.tokens() - this.counted) : 0;
     const used = (s.usage ? s.usage.tokens : 0) + more;
-    const full = s.usage && s.usage.max ? Math.round(used / s.usage.max * 100) : 0;
+    const max = (s.usage && s.usage.max) || s.max || 0;
     const parts = [...set(5, 'deepthink', 'DeepThink'), ...set(4, 'search', 'Search'),
-      part(3, script.agentic ? 'commands on' : 'only chat', script.agentic),
+      this.sandboxed() ? part(3, 'sandbox on', 'yellow') : part(3, 'sandbox off'),
       ...(this.branch ? [part(1, this.branch)] : []),
       // A site that gives no count: then only what is coming in.
-      ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + count(used) + (s.usage && s.usage.max ? ' of ' + count(s.usage.max) : '') + ' tokens' + (full ? ' (' + full + '%)' : ''))]),
-      ...(full >= 80 ? [part(7, '/compact makes room')] : []),
+      ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + (max ? tokensLeft(used, max) : count(used) + ' tokens'))]),
+      ...(max && used / max >= 0.8 ? [part(7, '/compact makes room')] : []),
       ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
     while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
-    return '  ' + parts.map((p) => (p.on ? st.blue(p.text) : st.dim(p.text))).join(st.dim(' · '));
+    return '  ' + parts.map((p) => st[p.color](p.text)).join(st.dim(' · '));
   }
   draw() {
     if (this.left || this.resizing) return;

@@ -22,7 +22,6 @@ const COMMANDS = [
   { name: 'diff', detail: 'Show what changed in this folder' },
   { name: 'attach', detail: 'Send a file or picture with your next message', args: 'file', needs: true, also: ['file', 'image'] },
   { name: 'cd', detail: 'Work in another folder', args: 'folder', needs: true, also: ['folder'] },
-  { name: 'mode', detail: 'Let DeepSeek run commands, or only chat (shift+tab)', also: ['agentic', 'permissions'] },
   { name: 'think', detail: 'DeepThink, on or off', also: ['model'] },
   { name: 'search', detail: 'Web search, on or off', also: ['web'] },
   { name: 'apps', detail: 'What DeepSeek left running, and stop it', also: ['ps', 'tasks'] },

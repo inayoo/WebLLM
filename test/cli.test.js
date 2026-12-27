@@ -15,7 +15,7 @@ const { Transcript } = require('../cli/transcript.js');
 const { steps, changed, compare, follow } = require('../cli/actions.js');
 const { COMMANDS, PROMPTS, command, matching, folders, diff } = require('../cli/commands.js');
 const { Screen } = require('../cli/screen.js');
-const { find, mentioned, readFiles } = require('../cli/files.js');
+const { find, readFiles } = require('../cli/files.js');
 const { inside, connect } = require('../cli/client.js');
 const { buildStamp } = require('../desktop/buildStamp.js');
 const { parseArgs } = require('../cli/webllm.js');
@@ -347,14 +347,14 @@ describe('the chat’s window', () => {
     return { tui, sent, printed, say, key, lower, upper };
   }
 
-  it('asks on or off for /think, /search and /mode, and says nothing in the chat', async () => {
+  it('asks on or off for /think and /search, and says nothing in the chat', async () => {
     const t = chat();
     const before = t.printed.length;
     t.tui.command('think');
     expect(t.lower()).toMatch(/DeepThink\n.*better at hard tasks[\s\S]*› On[\s\S]*Off +now[\s\S]*↑↓ choose · enter to take it · esc to cancel/);
     await t.key('escape');
     expect(t.sent).toEqual([]);
-    expect(t.lower()).toContain('DeepThink off · Search on · commands on · main · 0 tokens');
+    expect(t.lower()).toContain('DeepThink off · Search on · sandbox on · main · 0 tokens');
     t.tui.command('think');
     await t.key('enter');
     expect(t.sent).toEqual([{ type: 'switch', id: 'deepthink', on: true }]);
@@ -365,10 +365,6 @@ describe('the chat’s window', () => {
     await t.key('up');
     await t.key('enter');
     expect(t.sent).toHaveLength(1);
-    t.tui.command('mode');
-    await t.key('enter');
-    expect(t.sent.at(-1)).toMatchObject({ type: 'open', agentic: false, mode: true });
-    expect(t.lower()).toContain('only chat');
     t.tui.command('think', 'off');
     await t.key('x');
     expect(t.printed.length).toBe(before);
@@ -386,15 +382,19 @@ describe('the chat’s window', () => {
 
   it('counts tokens as they come, and keeps the line within the window', () => {
     const t = chat({ state: { usage: { tokens: 12000, max: 1048576 } } });
-    expect(t.lower()).toContain('DeepThink off · Search on · commands on · main · 12K of 1M tokens (1%)');
+    expect(t.lower()).toContain('DeepThink off · Search on · sandbox on · main · 1M tokens left (99%)');
     t.tui.submit('hi');
     t.say({ type: 'sent' });
     t.say({ type: 'reply', id: 'm1', markdown: 'x'.repeat(4000), done: false, thinking: '' });
     expect(t.upper()).toMatch(/Writing….*↓ 1K tokens/);
-    expect(t.lower()).toContain('~13K of 1M tokens');
+    expect(t.lower()).toContain('~1M tokens left (99%)');
     // DeepSeek's own count takes the place of the estimate.
     t.say({ type: 'state', title: '', switches: [], usage: { tokens: 13100, max: 1048576 }, queued: '', url: '' });
-    expect(t.lower()).toContain(' 13.1K of 1M tokens');
+    expect(t.lower()).toContain(' 1M tokens left (99%)');
+    // A new chat has all of it. The sandbox shows as the window has it now.
+    t.say({ type: 'state', title: '', switches: [], usage: { tokens: 786432, max: 1048576 }, sandbox: false, queued: '', url: '' });
+    expect(t.lower()).toMatch(/sandbox off .* 262K tokens left \(25%\)/);
+    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox on · main · 1M tokens left (100%)');
     for (const columns of [120, 80, 60, 40, 24]) {
       const n = chat({ columns, state: { usage: { tokens: 900000, max: 1048576 } } });
       const line = n.lower().split('\n').at(-1);
@@ -451,7 +451,7 @@ describe('the chat’s window', () => {
     const here = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-here-'));
     const t = chat({ columns: 140 });
     const from = t.tui.cwd;
-    const list = [{ url: 'https://x/a', task: 'Build a board', cwd: here, agentic: false, at: Date.now() - 60 * 60000 * 3 }, { url: 'https://x/b', task: 'Old one', cwd: path.join(here, 'gone'), agentic: false, at: 1 }];
+    const list = [{ url: 'https://x/a', task: 'Build a board', cwd: here, at: Date.now() - 60 * 60000 * 3 }, { url: 'https://x/b', task: 'Old one', cwd: path.join(here, 'gone'), agentic: false, at: 1 }];
     const ask = async () => { t.tui.command('resume'); await t.key('x'); expect(t.sent.at(-1)).toEqual({ type: 'chats' }); t.say({ type: 'chats', chats: list }); await t.key('x'); };
     await ask();
     expect(t.lower()).toMatch(/› Build a board +\S*cli-here-\S* +3 h ago/);
@@ -574,8 +574,8 @@ describe('the chat’s window', () => {
 
 describe('the webllm command', () => {
   it('reads its options', () => {
-    expect(parseArgs(['fix', 'the', 'tests'])).toMatchObject({ prompt: 'fix the tests', agentic: true, print: false, resume: null });
-    expect(parseArgs(['-p', '--chat', '--think', '-f', 'a.txt', '--file=b.txt', 'why?'])).toMatchObject({ print: true, agentic: false, think: true, files: ['a.txt', 'b.txt'], prompt: 'why?' });
+    expect(parseArgs(['fix', 'the', 'tests'])).toMatchObject({ prompt: 'fix the tests', print: false, resume: null });
+    expect(parseArgs(['-p', '--think', '-f', 'a.txt', '--file=b.txt', 'why?'])).toMatchObject({ print: true, think: true, files: ['a.txt', 'b.txt'], prompt: 'why?' });
     expect(parseArgs(['--json', '-c', '-C', 'x', '--', '-v'])).toMatchObject({ json: true, print: true, resume: 'last', cwd: 'x', prompt: '-v' });
     expect(parseArgs(['LOGIN'])).toMatchObject({ login: true, prompt: '' });
     expect(parseArgs(['Logout'])).toMatchObject({ logout: true, prompt: '' });
@@ -596,7 +596,6 @@ describe('the webllm command', () => {
     expect(find(files, 'src\\m', 9)).toEqual(['src/map.js']);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-'));
     fs.writeFileSync(path.join(dir, 'a b.txt'), 'hi');
-    expect(mentioned('look at @"a b.txt" and @none, me@a.b', dir)).toEqual([path.join(dir, 'a b.txt')]);
     expect(readFiles([path.join(dir, 'a b.txt')])).toEqual([{ name: 'a b.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') }]);
     expect(() => readFiles([path.join(dir, 'gone')])).toThrow('no file');
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1011,10 +1010,8 @@ describe('the app’s side of the command', () => {
     const sent = () => t.log.requests.filter((r) => r[0] === 'send').at(-1)[1];
     const c = await t.client();
     c.send({ type: 'open', cwd: t.dir, resume: 'last' });
-    expect(await c.until('opened')).toMatchObject({ agentic: false, task: 'my words' });
-    // As /mode does it: the same chat again, on the same connection.
-    c.send({ type: 'open', cwd: t.dir, resume: url, agentic: true, mode: true });
-    await c.until((m) => m.type === 'opened' && m.agentic);
+    // It was only a chat before: now it is told how commands work.
+    expect(await c.until('opened')).toMatchObject({ agentic: true, task: 'my words' });
     c.send({ type: 'send', text: 'go' });
     await new Promise((r) => setTimeout(r, 100));
     expect(sent()).toMatchObject({ brief: true });

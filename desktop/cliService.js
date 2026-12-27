@@ -29,6 +29,7 @@ const { pipePath, readMessages, writeMessage } = require('../cli/pipe');
 // without sending DeepSeek anything.
 const SITE = process.env.WEBLLM_CLI_SITE === 'gemini' ? 'gemini' : 'deepseek';
 const NAME = SITE === 'gemini' ? 'Gemini' : 'DeepSeek';
+const CONTEXT_MAX = SITE === 'gemini' ? 0 : 1048576; // for a chat that has no count yet
 const APP_BROWSER = 'WebLLM'; // what the app's own extension calls its browser
 const IDLE_MS = 10 * 60 * 1000; // an app without a window stays this long after the last command
 const TICK_MS = 250;
@@ -275,7 +276,7 @@ function createCliService(deps) {
 
     // `fresh`: an earlier chat goes on in a new one right away; `summary` is
     // what DeepSeek wrote about it for that.
-    async open({ cwd, agentic, resume, fresh, summary, think, search, mode: wanted }) {
+    async open({ cwd, agentic, resume, fresh, summary, think, search }) {
       let from = null;
       if (resume) {
         from = resume === 'last' ? earlier(cwd)[0] : earlier().find((c) => c.url === resume || c.id === resume);
@@ -283,7 +284,7 @@ function createCliService(deps) {
         if ([...chats].some((c) => c !== this && c.page() && ((from.url && c.page().url === from.url) || (from.id && c.savedId === from.id)))) throw new Error('That chat is open in another terminal.');
       }
       this.cwd = cwd;
-      this.agentic = from && !wanted ? from.agentic !== false : agentic !== false;
+      this.agentic = agentic !== false;
       // A chat that was only a chat has not been told how commands work.
       this.task = from ? from.task : '';
       this.untold = Boolean(from) && from.agentic === false && this.agentic;
@@ -564,7 +565,7 @@ function createCliService(deps) {
         apps: apps.filter((a) => a.key === tab.key).map((a) => ({ id: a.id, command: String(a.command || '').slice(0, 300), startedAt: a.startedAt })) };
       if (state.url && !this.losing && !this.wants()) this.url = state.url;
       this.keep();
-      Object.assign(state, { saved: this.savedId, carried: Boolean(this.carry) });
+      Object.assign(state, { saved: this.savedId, carried: Boolean(this.carry), sandbox: deps.sandbox().enabled !== false, max: CONTEXT_MAX });
       const json = JSON.stringify(state);
       if (json === this.sent && !force) return;
       this.sent = json;
@@ -675,7 +676,8 @@ function createCliService(deps) {
     if (server) server.close();
   }
 
-  return { start, stop, busy: () => chats.size > 0 };
+  // refresh: the sandbox was turned on or off.
+  return { start, stop, busy: () => chats.size > 0, refresh: () => { for (const chat of chats) chat.report(); } };
 }
 
 module.exports = { createCliService };

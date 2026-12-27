@@ -285,7 +285,7 @@ said scrolls up as usual.
 
 DeepSeek runs commands by itself in the folder you are in; the first time in a
 folder, `webllm` asks if that is all right. It writes only inside that folder,
-unless the sandbox is off in WebLLM. `--chat` runs no commands at all.
+unless the sandbox is off in WebLLM.
 
 If DeepSeek wants you to sign in or to confirm you are human, a small window
 opens. WebLLM itself does not have to be open.
@@ -310,13 +310,12 @@ Some of the commands:
 | `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |
 | `/review`, `/diff` | Looks for mistakes in your changes, or shows them |
 | `/attach`, `/cd` | Sends a file or picture along, works in another folder |
-| `/mode` | Lets DeepSeek run commands, or only chat (shift+tab) |
 | `/apps` | What DeepSeek left running, to stop it |
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
 | `/docs`, `/help` | The guide with known issues, and the keys |
 
-The line under the message box shows DeepThink, Search, whether commands run, the
-folder's git branch and how full the chat is. While a command runs you can go on
+The line under the message box shows DeepThink, Search, whether the sandbox is on
+(yellow), the folder's git branch and how many tokens the chat has left. While a command runs you can go on
 writing: DeepSeek answers, and the command's result follows.
 
 **Saved chats.** WebLLM keeps your DeepSeek chats on this PC, in

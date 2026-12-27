@@ -400,6 +400,7 @@ ipcMain.handle('bridge:send', (_event, msg) => {
   if (!bridge || !msg || typeof msg.type !== 'string') return false;
   if (msg.type === 'sandbox.set') {
     try { fs.writeFileSync(sandboxFile(), JSON.stringify({ enabled: msg.enabled !== false, defaultRoot: String(msg.defaultRoot || '') })); } catch (_) { /* on, as it starts */ }
+    cli.refresh();
   }
   return Boolean(bridge.send(msg));
 });

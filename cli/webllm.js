@@ -38,7 +38,6 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   -q, --quiet                with -p: no notes on stderr
   -c, --continue             the last chat in this folder
   -r, --resume               choose from the earlier chats
-      --chat                 only chat: DeepSeek runs no commands
   -f, --file <path>          send a file along (can be repeated)
       --think, --no-think    DeepThink on or off
       --search, --no-search  web search on or off
@@ -57,7 +56,7 @@ const NOTES = `webllm ${VERSION}: DeepSeek works on this now. It can take many m
 - Known issues, exit codes and JSON: webllm docs. --quiet hides these notes.`;
 
 function parseArgs(argv) {
-  const o = { words: [], files: [], agentic: true, print: false, json: false, resume: null, yes: false, cwd: '' };
+  const o = { words: [], files: [], print: false, json: false, resume: null, yes: false, cwd: '' };
   const args = argv.slice();
   const value = (flag) => { if (!args.length) throw new Error(flag + ' needs a value.'); return args.shift(); };
   while (args.length) {
@@ -71,7 +70,6 @@ function parseArgs(argv) {
       case '-q': case '--quiet': o.quiet = true; break;
       case '-c': case '--continue': o.resume = 'last'; break;
       case '-r': case '--resume': o.resume = 'pick'; break;
-      case '--chat': o.agentic = false; break;
       case '-f': case '--file': o.files.push(value(arg)); break;
       case '--think': o.think = true; break;
       case '--no-think': o.think = false; break;
@@ -165,7 +163,7 @@ async function print(o, cwd) {
         default: break;
       }
     });
-    connection.send({ type: 'open', cwd, agentic: o.agentic, resume: o.resume === 'last' ? 'last' : null, think: o.think, search: o.search });
+    connection.send({ type: 'open', cwd, agentic: true, resume: o.resume === 'last' ? 'last' : null, think: o.think, search: o.search });
   });
   const text = result.text || '';
   if (o.json) {
@@ -217,20 +215,18 @@ async function main(argv) {
   let cwd = path.resolve(o.cwd || '.');
   try { cwd = fs.realpathSync.native(cwd); if (!fs.statSync(cwd).isDirectory()) throw new Error(); } catch (_) { throw new Error('There is no folder ' + cwd + '.'); }
   o.attached = readFiles(o.files.map((f) => path.resolve(f)));
-  if (o.yes && o.agentic) trust(cwd);
+  if (o.yes) trust(cwd);
   const keys = o.print ? null : keyboard();
   const extra = keys && process.stdin && process.stdin.isTTY ? '' : (await piped(!o.prompt && !keys)).trim();
   if (extra) o.prompt = o.prompt ? o.prompt + '\n\n' + extra : extra;
   if (o.print || extra || !keys || !process.stdout.isTTY) {
     if (!o.prompt && !o.files.length) throw new Error('Say what to ask: webllm -p "...". See webllm --help.');
     if (o.resume === 'pick') throw new Error('-r needs a terminal. Use -c for the last chat.');
-    if (o.agentic && !trusted(cwd)) {
-      throw new Error('DeepSeek may not run commands in ' + cwd + ' yet. Add --yes to allow it, or --chat for an answer only.');
-    }
+    if (!trusted(cwd)) throw new Error('DeepSeek may not run commands in ' + cwd + ' yet. Add --yes to allow it.');
     return print(o, cwd);
   }
   const tui = new Tui({ input: keys, output: process.stdout, st: look(process.stdout), version: VERSION,
-    options: { cwd, agentic: o.agentic, resume: o.resume, think: o.think, search: o.search, prompt: o.prompt, files: o.attached } });
+    options: { cwd, resume: o.resume, think: o.think, search: o.search, prompt: o.prompt, files: o.attached } });
   const undo = () => { try { process.stdout.write('\x1b[?25h\x1b[?2004l'); } catch (_) { /* gone */ } };
   process.on('exit', undo);
   return tui.start();

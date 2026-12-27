@@ -38,6 +38,7 @@ webllm -p --yes "explain this error" -f error.log
   the background instead.
 - Commands run in Windows PowerShell 5.1 and cannot ask for input.
 - The sandbox checks what a command writes, not what a script it starts does.
+  `/sandbox` turns it off and on, for all chats.
   Reading is not limited. Keep your work in git.
 - DeepSeek can say that something works when it does not.
 - DeepSeek's own limits apply. After many messages it can be busy, slow, or

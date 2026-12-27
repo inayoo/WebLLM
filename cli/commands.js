@@ -25,6 +25,7 @@ const COMMANDS = [
   { name: 'pwd', detail: 'Show the folder you are in', also: ['where'] },
   { name: 'think', detail: 'DeepThink, on or off', also: ['model'] },
   { name: 'search', detail: 'Web search, on or off', also: ['web'] },
+  { name: 'sandbox', detail: 'Whether commands can write outside this folder' },
   { name: 'apps', detail: 'What DeepSeek left running, and stop it', also: ['ps', 'tasks'] },
   { name: 'retry', detail: 'Send your last message again' },
   { name: 'copy', detail: 'Copy the last answer' },

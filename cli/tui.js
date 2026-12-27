@@ -242,6 +242,7 @@ class Tui {
     const script = this.script;
     switch (msg.type) {
       case 'status': this.status = msg.text; break;
+      case 'sandbox': this.state.sandbox = msg.on; this.flash(msg.on ? 'Sandbox on: commands write only in this folder' : 'Sandbox off: commands can write anywhere'); break;
       case 'need': this.need = msg.need ? msg.title : ''; break;
       case 'opened':
         this.ready = true;
@@ -660,6 +661,21 @@ class Tui {
         if (now) now.on = on; // the page says so in a moment
         if (this.ready) this.connection.send({ type: 'switch', id, on });
         this.draw();
+        return;
+      }
+      // For all chats, so also while DeepSeek works: its next command heeds it.
+      case 'sandbox': {
+        const on = this.sandboxed();
+        let next = /^(on|off)$/i.test(rest) ? /^on$/i.test(rest) : null;
+        if (next === null) {
+          const max = Math.min(this.screen.columns - 1, 100) - 4;
+          next = await this.ask([this.st.bold('Sandbox'), ...wrap(this.st.dim(on ? 'DeepSeek’s commands can write only in this folder and the temp folder. Without the sandbox they can change or delete any file you can, in every chat. What would harm Windows itself is still held for you.'
+            : 'DeepSeek’s commands can change or delete any file you can, in every chat. With the sandbox they can write only in the chat’s folder and the temp folder.'), max)],
+          on ? [{ label: 'Keep it on', value: true }, { label: 'Turn it off', value: false }] : [{ label: 'Turn it on', value: true }, { label: 'Leave it off', value: false }]);
+        }
+        if (next === null || next === on) return;
+        const connection = await this.link();
+        if (connection) connection.send({ type: 'sandbox', on: next });
         return;
       }
       case 'copy': {

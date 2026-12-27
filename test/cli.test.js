@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
@@ -17,7 +17,7 @@ const { steps, changed, compare, follow } = require('../cli/actions.js');
 const { COMMANDS, PROMPTS, command, matching, folders, diff } = require('../cli/commands.js');
 const { Screen } = require('../cli/screen.js');
 const { find, readFiles } = require('../cli/files.js');
-const { inside, connect } = require('../cli/client.js');
+const { inside, connect, trust } = require('../cli/client.js');
 const { buildStamp } = require('../desktop/buildStamp.js');
 const { parseArgs } = require('../cli/webllm.js');
 const { pipePath, readMessages, writeMessage } = require('../cli/pipe.js');
@@ -26,6 +26,10 @@ const { createCliService } = require('../desktop/cliService.js');
 const { createSavedChats } = require('../desktop/savedChats.js');
 const { Tui } = require('../cli/tui.js');
 const { stream } = require('../cli/stream.js');
+
+// What the command keeps goes in a folder of its own, not in yours.
+process.env.WEBLLM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-home-'));
+afterAll(() => { fs.rmSync(process.env.WEBLLM_HOME, { recursive: true, force: true }); });
 
 const plain = styles({ color: false });
 const color = styles();
@@ -578,6 +582,14 @@ describe('the chat’s window', () => {
     expect(t.lower()).toContain('gone');
     await t.key('escape');
     expect(t.tui.cwd).toBe(from);
+    // A folder you have not allowed yet: it asks first, and stays when you say no.
+    await ask();
+    await t.key('enter');
+    expect(t.lower()).toContain('cli-here-');
+    expect(t.sent.some((m) => m.type === 'open')).toBe(false);
+    await t.key('escape');
+    expect(t.tui.cwd).toBe(from);
+    trust(fs.realpathSync.native(here));
     await ask();
     await t.key('enter');
     expect(t.tui.cwd).toBe(fs.realpathSync.native(here));

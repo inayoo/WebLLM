@@ -297,6 +297,11 @@ in. The passwords are encrypted by Windows for your user, stay on this PC, and
 are never shown again. **Settings → Accounts** or `/accounts` removes one. This
 is for DeepSeek's email sign-in, not Google's or Apple's.
 
+**From your phone.** **Settings → Accounts → Sign in from your phone** turns on an
+API with which a phone app can do the sign-ins and human checks that wait in
+WebLLM. It is off by default, and there is no such app yet: see
+[Phone API](docs/REMOTE_API.md).
+
 Type `/` for the commands, `@` to add a file and `!` to run a command yourself.
 Paste a picture with ctrl+v (alt+v where the terminal does not pass that on): it
 shows as `[image 1]` in your message, and goes along with it.

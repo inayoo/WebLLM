@@ -24,6 +24,7 @@ const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 const { createSavedChats } = require('./savedChats');
 const { createAccounts } = require('./accounts');
+const { createRemoteAccess } = require('./remoteAccess');
 const { buildStamp } = require('./buildStamp');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
@@ -113,6 +114,23 @@ const appBrowser = createAppBrowser({
     write: (list) => fs.writeFileSync(path.join(app.getPath('userData'), 'app-chats.json'), JSON.stringify(list))
   }
 });
+// Signing in from your phone (docs/REMOTE_API.md). Off until you turn it on.
+let bridgeTabs = [];
+const remote = createRemoteAccess({
+  file: path.join(app.getPath('userData'), 'remote.json'),
+  crypt: safeStorage,
+  appBrowser,
+  accounts,
+  getTabs: () => bridgeTabs.filter((t) => t.browser === 'WebLLM'),
+  version: app.getVersion(),
+  host: process.env.WEBLLM_REMOTE_HOST || undefined,
+  port: Number(process.env.WEBLLM_REMOTE_PORT) || undefined,
+  onChange: () => toRenderer('remote:changed', remote.state())
+});
+ipcMain.handle('remote:get', () => remote.state());
+ipcMain.handle('remote:set', (_event, on) => remote.set(on === true));
+ipcMain.handle('remote:pair', () => remote.pairing());
+ipcMain.handle('remote:remove', (_event, id) => remote.removeDevice(String(id || '')));
 // DeepSeek chats are kept in ~/.WebLLM/chats as they happen (savedChats.js).
 const savedChats = createSavedChats({
   dir: path.join(process.env.WEBLLM_HOME || webllmHome.homeDir(), 'chats'),
@@ -354,13 +372,13 @@ function startBridge() {
     }
   });
   bridge.on('status', (status) => {
-    if (status.state === 'online' && bridge.hello) { mediaDir = bridge.hello.mediaDir || mediaDir; savedChats.tabs(bridge.hello.tabs); }
+    if (status.state === 'online' && bridge.hello) { mediaDir = bridge.hello.mediaDir || mediaDir; savedChats.tabs(bridge.hello.tabs); bridgeTabs = bridge.hello.tabs || []; } else bridgeTabs = [];
     toRenderer('bridge:status', { ...status, hello: bridge.hello });
   });
   bridge.on('message', (msg) => {
     // Keep the connected browsers current, for a window that reloads.
     if (msg.type === 'extensions' && bridge.hello && Array.isArray(msg.extensions)) bridge.hello.extensions = msg.extensions;
-    if (msg.type === 'tabs') savedChats.tabs(msg.tabs);
+    if (msg.type === 'tabs') { savedChats.tabs(msg.tabs); bridgeTabs = msg.tabs || []; }
     else if (msg.type === 'chat.update') savedChats.update(msg);
     toRenderer('bridge:event', msg);
   });
@@ -896,6 +914,7 @@ ipcMain.handle('update:install', () => {
 
 app.on('will-quit', () => {
   cli.stop();
+  remote.stop();
   if (bridge) bridge.stop();
   savedChats.close();
   if (bridgeChild) endBridge(bridgeChild);
@@ -993,6 +1012,7 @@ function openWindow() {
 }
 
 app.whenReady().then(() => {
+  remote.start().catch(() => { /* the setting says so */ });
   // An update brings a new extension too: refresh its folder on every start.
   if (PACKAGED) { try { syncExtension(); } catch (_) { /* set up later */ } }
   if (BACKGROUND) launch(null);

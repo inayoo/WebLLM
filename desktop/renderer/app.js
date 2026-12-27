@@ -2731,7 +2731,45 @@
       });
     };
     box.appendChild(settingRow('DeepSeek in WebLLM', 'Sign out to use another account.', out));
+    if (api.remote) settingsPhone(box);
     panel.appendChild(box);
+  }
+
+  // The API for a phone (desktop/remoteAccess.js).
+  var remote = { on: false, problem: '', addresses: [], devices: [] };
+  function setRemote(now) {
+    remote = now || remote;
+    if (settingsOpen() && state.settingsSection === 'accounts') renderSettings();
+  }
+  if (api.remote) { api.remote().then(setRemote, function () { /* stays off */ }); api.onRemote(setRemote); }
+  function settingsPhone(box) {
+    var flip = settingSwitch(remote.on, 'Sign in from your phone', function (on) {
+      if (!on) { api.remoteSet(false); return; }
+      confirmDialog('Sign in from your phone?', [
+        'WebLLM then listens on your network, so a phone you pair can do sign-ins and human checks. It cannot see your chats.',
+        'Windows may ask to let WebLLM through the firewall. Allow private networks only.'
+      ], 'Turn on', 'Cancel').then(function (yes) {
+        if (!yes) { renderSettings(); return; }
+        api.remoteSet(true).then(function (now) { if (now.problem) toast(now.problem, true); setRemote(now); });
+      });
+    });
+    box.appendChild(settingRow('Sign in from your phone', remote.on ? 'On at ' + (remote.addresses.join(', ') || 'this PC') + ', port ' + remote.port + '.' : 'For a phone app that uses WebLLM’s API.', flip));
+    if (!remote.on) return;
+    remote.devices.forEach(function (d) {
+      var remove = button('Remove', 'btn small', 'This phone can no longer connect');
+      remove.onclick = function () { api.remoteRemove(d.id); };
+      box.appendChild(settingRow(d.name, 'Paired ' + new Date(d.addedAt).toLocaleDateString(), remove));
+    });
+    var add = button('Pair a phone', 'btn small');
+    add.onclick = function () {
+      api.remotePair().then(function (p) {
+        if (!p) return;
+        confirmDialog('Pair a phone', ['Code: ' + p.code.slice(0, 4) + ' ' + p.code.slice(4), 'Address: ' + p.addresses.join(' or ') + ', port ' + p.port, 'It works once, for 5 minutes. The link has all of it, for your phone app.'], 'Copy link', 'Close').then(function (yes) {
+          if (yes) api.copyText(p.link).then(function () { toast('Link copied'); });
+        });
+      });
+    };
+    box.appendChild(settingRow('Another phone', '', add));
   }
 
   function settingsReplies(panel) {

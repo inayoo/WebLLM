@@ -100,6 +100,7 @@ function boot(options = {}) {
       savedChatRemove: (id) => { requests.push({ type: 'savedChatRemove', id }); options.saved = options.saved.filter((c) => c.id !== id); return Promise.resolve(true); }
     });
   }
+  Object.assign(win.llm2shell, options.api || {});
   win.eval(markdownSrc);
   win.eval(localSrc);
   win.eval(promptSrc);
@@ -1626,6 +1627,33 @@ describe('desktop app renderer', () => {
     att.querySelector('.remove').click();
     expect(app.$('#composer-files').children).toHaveLength(0);
     expect(app.$('#input').value).toBe('');
+  });
+
+  it('turns the phone API on only after asking, and shows the code to pair', async () => {
+    const now = { on: false, problem: '', port: 8799, addresses: ['192.168.1.20'], devices: [{ id: 'p', name: 'My phone', addedAt: 1 }] };
+    const calls = [];
+    const app = boot({ api: {
+      accounts: () => Promise.resolve({ available: true, saving: false, list: [] }), onAccounts: () => {},
+      remote: () => Promise.resolve({ ...now }), onRemote: () => {}, remoteSet: (on) => { calls.push(on); now.on = on; return Promise.resolve({ ...now }); },
+      remotePair: () => Promise.resolve({ code: '12345678', port: 8799, addresses: now.addresses, link: 'webllm-pair://x' }), remoteRemove: (id) => { calls.push(id); return Promise.resolve(true); }
+    } });
+    online(app);
+    await app.flush();
+    app.$('#btn-settings').click();
+    [...app.$$('button')].find((b) => b.textContent === 'Accounts').click();
+    const flip = () => app.$('[aria-label="Sign in from your phone"]');
+    flip().click();
+    expect(app.$('#modal').textContent).toContain('It cannot see your chats.');
+    expect(calls).toEqual([]);
+    app.dialogButton('Turn on').click();
+    await app.until(() => flip().getAttribute('aria-checked') === 'true');
+    expect(app.doc.body.textContent).toContain('On at 192.168.1.20, port 8799.');
+    [...app.$$('button')].find((b) => b.textContent === 'Pair a phone').click();
+    await app.until(() => /1234 5678/.test(app.$('#modal').textContent));
+    app.dialogButton('Copy link').click();
+    await app.until(() => app.requests.some((r) => r.type === 'copyText' && r.text === 'webllm-pair://x'));
+    app.$('[title="This phone can no longer connect"]').click();
+    expect(calls).toEqual([true, 'p']);
   });
 
   it('puts a pasted picture in the text as [image 1], and sends it under that name', async () => {

@@ -188,8 +188,15 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     if (!wc || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) return { ok: false, message: 'The sign-in page is not open.' };
     const account = accounts && accounts.open(id);
     if (!account || account.site !== entry.site) return { ok: false, message: 'That account could not be read. Sign in yourself, and save it again.' };
+    return signIn(tabId, account.email, account.password);
+  }
+  // The same with an email and a password you typed on your phone.
+  async function signIn(tabId, email, password) {
+    const entry = views.get(tabId);
+    const wc = entry && entry.view.webContents;
+    if (!wc || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) return { ok: false, message: 'The sign-in page is not open.' };
     let done = false;
-    try { done = await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: fillScript(new URL(SITE_URLS[entry.site]).hostname, account.email, account.password) }]); } catch (_) { /* said below */ }
+    try { done = await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: fillScript(new URL(SITE_URLS[entry.site]).hostname, email, password) }]); } catch (_) { /* said below */ }
     if (done !== true) return { ok: false, message: 'The page does not show its email and password fields.' };
     wc.focus();
     return { ok: true };
@@ -301,7 +308,19 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     if (main && !main.isDestroyed()) { try { main.contentView.removeChildView(entry.view); } catch (_) {} }
     const h = parking();
     h.contentView.addChildView(entry.view);
-    entry.view.setBounds({ x: 0, y: 0, width: PARK_SIZE.width, height: PARK_SIZE.height });
+    entry.view.setBounds({ x: 0, y: 0, ...(entry.fit || PARK_SIZE) });
+  }
+
+  // ------------------------------------- for a phone (remoteAccess.js)
+  const contents = (tabId) => (views.has(tabId) ? views.get(tabId).view.webContents : null);
+  const size = (tabId) => { const { width, height } = views.has(tabId) ? views.get(tabId).view.getBounds() : PARK_SIZE; return { width, height }; };
+  // A page that is out of sight takes the size of the phone's screen, and with
+  // null its own again. One you look at here stays as it is.
+  function fit(tabId, to) {
+    const entry = views.get(tabId);
+    if (!entry) return;
+    entry.fit = to;
+    if (shown !== tabId && !entry.popup && !entry.view.webContents.isDestroyed()) entry.view.setBounds({ x: 0, y: 0, ...(to || PARK_SIZE) });
   }
 
   function report(tabId, extra) {
@@ -333,7 +352,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     const wc = view.webContents;
     const tabId = wc.id;
     if (!own) kept = true;
-    views.set(tabId, { view, site, home: url, signin: false, settled: null, until: Date.now() + LOST_MS, lost: '', own, popup: null, watch: null, typed: null });
+    views.set(tabId, { view, site, home: url, signin: false, settled: null, until: Date.now() + LOST_MS, lost: '', own, popup: null, watch: null, typed: null, fit: null });
     // Links that open a new window go to the user's browser.
     wc.setWindowOpenHandler(({ url: target }) => {
       if (/^https?:\/\//i.test(target)) shell.openExternal(target);
@@ -492,7 +511,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     host = null;
   }
 
-  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, accountsChanged, signOut, has: (tabId) => views.has(tabId) };
+  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, signIn, accountsChanged, signOut, contents, size, fit, has: (tabId) => views.has(tabId) };
 }
 
 module.exports = { createAppBrowser, sameSite, signInForm, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

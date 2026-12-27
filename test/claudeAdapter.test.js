@@ -95,7 +95,7 @@ function setup({ url = 'https://claude.ai/chat/917306c0-c6fe' } = {}) {
     main.appendChild(reply);
     return reply;
   };
-  return { win, doc, composer, input, send, sent, calls, tick, updates, state, request, stopButton, addTurn };
+  return { win, doc, composer, input, send, sent, calls, tick, updates, state, request, stopButton, addTurn, message: (msg) => listeners[0](msg, {}, () => {}) };
 }
 
 const block = (lang, code) => `<div data-not-prose=""><div role="group" aria-label="${lang} code"><div data-find-omitted="">${lang}</div>` +
@@ -176,6 +176,20 @@ describe('Claude profile on claude.ai markup', () => {
     const runs = page.calls.filter((c) => c.type === 'awt:run.any');
     expect(runs.map((c) => c.command)).toEqual(['Get-Date\nGet-Location']);
     expect(runs[0]).toMatchObject({ lang: 'powershell' });
+  });
+
+  it('sends a result as text into an editor that reads back two line breaks for one', async () => {
+    const page = setup();
+    Object.defineProperty(page.input, 'innerText', { get: () => page.input.textContent.replace(/\n/g, '\n\n'), configurable: true });
+    await page.request('agentic', { on: true });
+    await page.request('prefs', { resultsAsText: true });
+    page.addTurn('List files', block('powershell', 'Get-ChildItem'));
+    for (let i = 0; i < 4; i++) page.tick();
+    const run = page.calls.find((c) => c.type === 'awt:run.any');
+    expect(run).toBeTruthy();
+    page.message({ type: 'awt:result', payload: { reqId: 'r' + (page.calls.indexOf(run) + 1), command: 'Get-ChildItem', exitCode: 0, status: 'success', stdout: 'a.txt\nb.txt\n', stderr: '' } });
+    expect(page.sent).toHaveLength(1);
+    expect(page.sent[0]).toContain('a.txt\nb.txt');
   });
 
   it('keeps Agentic on when a new chat moves from /new to /chat/<id>', async () => {

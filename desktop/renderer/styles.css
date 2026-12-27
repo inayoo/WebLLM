@@ -311,6 +311,29 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .btn.primary:hover:not(:disabled) { background: #c2d7fb; }
 .btn.warn { color: var(--amber); }
 
+/* New chat: DeepSeek chats kept on this PC, to go on with. */
+.saved { width: min(760px, calc(100% - 48px)); margin: 6px auto 0; min-height: 0; display: flex; flex-direction: column; }
+.saved[hidden] { display: none; }
+.main.empty.has-saved .composer { margin-bottom: 0; }
+.main.empty.has-saved .saved { margin-bottom: auto; padding-bottom: 20px; }
+.saved-head { padding: 6px 14px; font-size: 13px; color: var(--muted); }
+.saved-rows { min-height: 0; overflow: auto; }
+.saved-row { position: relative; display: flex; align-items: center; border-radius: 10px; }
+.saved-row:hover, .saved-row:focus-within { background: var(--surface-2); }
+.saved-open { flex: 1; min-width: 0; height: auto; display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-radius: 10px; background: none; text-align: left; font-size: 14px; color: var(--text-2); }
+.saved-open:hover { background: none; color: var(--text); }
+.saved-open .site-icon { width: 16px; height: 16px; }
+.saved-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.saved-more { flex: none; max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--muted); }
+.saved-remove { flex: none; width: 28px; height: 28px; margin-right: 6px; border-radius: 8px; font-size: 17px; color: var(--muted); opacity: 0; }
+.saved-row:hover .saved-remove, .saved-remove:focus-visible { opacity: 1; }
+.saved-remove:hover { background: var(--surface-3); color: var(--text); }
+.saved-all { align-self: flex-start; height: auto; padding: 6px 14px; background: none; font-size: 13px; color: var(--blue); }
+/* The part of a chat from before it went on in a new one. */
+.past { display: contents; }
+.past-line { align-self: stretch; display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
+.past-line::before, .past-line::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
 .jump { position: absolute; left: 50%; bottom: 150px; transform: translateX(-50%); width: 36px; height: 36px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); display: flex; align-items: center; justify-content: center; z-index: 3; }
 .jump[hidden] { display: none; }
 
@@ -360,6 +383,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .att { position: relative; display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 30px 0 8px; border-radius: 14px; background: var(--surface-2); max-width: 240px; font-size: 13px; color: var(--text-2); }
 .att.image { width: 56px; padding: 0; overflow: hidden; }
 .att.image img { width: 100%; height: 100%; object-fit: cover; }
+.att .a-mark { position: absolute; left: 0; right: 0; bottom: 0; padding: 1px 0 2px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 10px; line-height: 13px; text-align: center; }
 .att .a-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att .a-icon { width: 36px; height: 40px; border-radius: 8px; background: var(--surface-3); display: flex; align-items: center; justify-content: center; font-size: 10.5px; color: var(--blue); text-transform: uppercase; flex: none; }
 .att .remove { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 13px; line-height: 20px; text-align: center; }
@@ -865,8 +889,10 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 
 /* DeepSeek's DeepThink reasoning above a reply, as DeepSeek shows it. */
 .think { margin: 0 0 12px; }
-.think-head { display: inline-flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; font-weight: 500; color: var(--muted); }
+.think-head { display: inline-flex; align-items: center; gap: 8px; margin-left: -10px; padding: 5px 10px; border-radius: 10px; font-size: 14px; font-weight: 500; color: var(--muted); }
+.think-head:hover { background: var(--surface-2); }
 .think-head:hover, .think.live .think-head { color: var(--text-2); }
+.think-act { color: var(--blue); font-weight: 400; }
 .think-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .think-chev { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform 120ms; }
 .think.closed .think-chev { transform: rotate(-90deg); }
@@ -900,6 +926,13 @@ button:active:not(:disabled), [role="button"]:active { scale: 0.94; }
 .need-close { width: 30px; height: 30px; flex: none; }
 .need-close:hover:not(:disabled) { background: var(--surface-3); }
 .need-close svg { width: 16px; height: 16px; }
+/* Over a sign-in form: the saved accounts, and whether this one is kept. */
+.need-accounts { padding: 0 6px 0 10px; }
+.need-accounts[hidden] { display: none; }
+.need-list { display: flex; align-items: center; gap: 8px; height: 40px; overflow-x: auto; scrollbar-width: none; }
+.need-list > button { flex: none; max-width: 240px; height: 30px; padding: 0 12px; border-radius: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--blue); background: rgba(168, 199, 250, 0.1); }
+.need-list > button:hover { background: rgba(168, 199, 250, 0.18); }
+.need-save { display: flex; align-items: center; justify-content: space-between; height: 40px; font-size: 13.5px; color: var(--text-2); }
 .need-page { flex: 1; min-height: 0; border-radius: 12px; background: #ffffff; }
 @keyframes need-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .need { animation: none; } }

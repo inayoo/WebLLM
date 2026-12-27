@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'">
+<title>WebLLM</title>
+<style>
+  /* The head of the small window a page opens in when it needs you; the page
+     itself lies over the rest (desktop/appBrowser.js). Same look as .need. */
+  html, body { height: 100%; margin: 0; }
+  body { background: #282a2c; color: #e3e3e3; font: 400 15px/1.3 'Google Sans Text', 'Google Sans', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; overflow: hidden; user-select: none; }
+  header { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 12px 0 18px; box-sizing: border-box; -webkit-app-region: drag; }
+  .words { flex: 1; min-width: 0; }
+  h1 { margin: 0; font-size: 15px; font-weight: 500; }
+  p { margin: 0; font-size: 12.5px; color: #8e918f; }
+  button { width: 30px; height: 30px; padding: 7px; border: 0; border-radius: 50%; background: none; color: #c4c7c5; cursor: pointer; -webkit-app-region: no-drag; }
+  button:hover { background: #333537; }
+  button:focus-visible { outline: 2px solid #a8c7fa; }
+  #accounts { padding: 0 14px 0 18px; }
+  #accounts[hidden], #list[hidden] { display: none; }
+  #list { display: flex; align-items: center; gap: 8px; height: 40px; overflow-x: auto; scrollbar-width: none; }
+  #list button { flex: none; width: auto; max-width: 240px; padding: 0 12px; border-radius: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; font-size: 13px; color: #a8c7fa; background: rgba(168, 199, 250, 0.1); }
+  #list button:hover { background: rgba(168, 199, 250, 0.18); }
+  .save { display: flex; align-items: center; justify-content: space-between; height: 40px; font-size: 13.5px; color: #c4c7c5; }
+  #save { position: relative; width: 40px; height: 24px; box-sizing: border-box; padding: 0; border-radius: 12px; background: #3a3c3f; border: 1px solid #4a4d51; }
+  #save::before { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #8e918f; transition: transform 200ms; }
+  #save[aria-checked=true] { background: rgba(217, 191, 106, 0.22); border-color: rgba(217, 191, 106, 0.55); }
+  #save[aria-checked=true]::before { transform: translateX(16px); background: #d9bf6a; }
+  svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+</style>
+</head>
+<body>
+<header>
+  <div class="words"><h1 id="title"></h1><p id="host"></p></div>
+  <button type="button" id="close" title="Not now" aria-label="Not now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10"/><path d="M17 7L7 17"/></svg></button>
+</header>
+<div id="accounts" hidden>
+  <div id="list" hidden></div>
+  <div class="save"><span>Save email and password</span><button type="button" id="save" role="switch" aria-label="Save email and password"></button></div>
+</div>
+<script src="need.js"></script>
+</body>
+</html>

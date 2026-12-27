@@ -35,6 +35,8 @@
   var APPS_REMINDER_RE = /\s*\(WebLLM: (background apps still running:|this chat is near)[^)]*\)/g;
   // Notes WebLLM passes to the AI out of your view (a branch switch).
   var HIDDEN_NOTE_RE = /\s*\(WebLLM note: [^)]*\)/g;
+  // What WebLLM saved of an earlier chat, sent along with your message.
+  var EARLIER_CHAT_RE = /\s*\\?\[Earlier chat\\?\][\s\S]*?\\?\[End of earlier chat\\?\]/;
   function withoutNotes(text) { return String(text || '').replace(HIDDEN_NOTE_RE, '').replace(APPS_REMINDER_RE, '').replace(SHELL_REMINDER_RE, ''); }
   function readResultsText() {
     try { return JSON.parse(store.get('llm2shell.resultsText') || '{}') || {}; } catch (e) { return {}; }
@@ -78,6 +80,7 @@
     lostView: null,        // { key, tabId } of the open chat whose page went off to sign in
     pinned: true,
     composerFiles: [],
+    takenImages: [],         // pictures whose mark you took out of the text: undo brings them back
     sending: false,
     sandbox: store.get('llm2shell.sandbox') !== 'off', // the AI may write only in its folder and temp
     bubble: store.get('llm2shell.bubble') || '',      // your chat bubble colour ('' = default)
@@ -416,7 +419,7 @@
     var s = state.sessions.get(key);
     if (s) return s;
     s = {
-      key: key, chatId: null, messages: new Map(), cards: [], messageMedia: new Map(), unread: 0, busy: false, historyAsked: false,
+      key: key, chatId: null, messages: new Map(), cards: [], messageMedia: new Map(), unread: 0, busy: false, historyAsked: false, thinkShown: new Map(),
       runs: new Map(), termHistory: [], termIndex: 0, lastCwd: '',
       chatEl: el('div', 'chat-view'), termEl: el('div', 'term-view'), mediaEl: el('div', 'media-view'),
       termPinned: true, termScroll: 0 // the terminal follows new output until scrolled up
@@ -440,9 +443,17 @@
   // The two parts of a new chat's first message (LLM2ShellFirstMessage in
   // browser/content/prompt.js), or null for any other message.
   var FIRST_MESSAGE = /^\s*Task: [\s\S]*?This message has two parts\.[\s\S]*?\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2: system prompt\\?\]\s*(LLM2Shell Agentic mode is active[\s\S]*)$/;
-  function firstMessage(text) {
-    var m = FIRST_MESSAGE.exec(String(text || ''));
-    return m ? { task: m[1] === 'See the attached files.' ? '' : m[1], prompt: m[2] } : null;
+  function firstMessage(text, sent) {
+    text = String(text || '');
+    var m = FIRST_MESSAGE.exec(text);
+    if (m) return { task: m[1] === 'See the attached files.' ? '' : m[1], prompt: m[2] };
+    // A page can draw this long message in pieces, or cut off, before all of it
+    // is there. The instructions are never a part of what you wrote.
+    if (sent == null && !/^\s*Task: [\s\S]*?This message has two parts/.test(text)) return null;
+    if (!/^\s*Task: |This message has two parts|LLM2Shell Agentic mode is active/.test(text)) return null;
+    var part = /\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2/.exec(text);
+    var gist = /^\s*Task: ([\s\S]*?)\s*(?:This message has two parts|$)/.exec(text);
+    return { task: sent != null ? sent : part ? part[1] : gist ? gist[1] : '', prompt: '' };
   }
   // A chat with no messages yet gets its instructions with your first one:
   // sent alone, they would name the chat after the AI's answer, "Ready".
@@ -522,6 +533,7 @@
     if (!state.active && !state.picked && !state.pendingNew && state.order.length) { selectSession(sidebarOrder()[0]); return; }
     advanceNewChat();
     checkTabs();
+    checkLost();
     state.sessions.forEach(function (s) { renderWaiting(s); });
     renderAll();
   }
@@ -795,8 +807,9 @@
     var main = $('main');
     var s = activeSession();
     var tab = activeTab();
-    var empty = !s || (!s.messages.size && !(tab && tab.queued));
+    var empty = !s || (!s.messages.size && !s.past && !(tab && tab.queued));
     main.classList.toggle('empty', empty);
+    renderSaved();
     var title = $('welcome-title');
     var note = $('welcome-note');
     var actions = $('welcome-actions');
@@ -865,7 +878,7 @@
     send.classList.toggle('ready', mode === 'send' && !send.disabled && Boolean(tab || state.newSitePicked));
     send.classList.toggle('queue', mode === 'queue' && !send.disabled);
     send.classList.toggle('stop', mode === 'stop');
-    send.title = mode === 'stop' ? 'Stop ' + ai() : mode === 'queue' ? 'Queue: sent with ' + ai() + '’s next step (Enter)' : 'Send (Enter)';
+    send.title = mode === 'stop' ? 'Stop ' + ai() : mode === 'queue' ? (tab.busy ? 'Queue: sent with ' + ai() + '’s next step (Enter)' : 'Send while the command runs (Enter)') : 'Send (Enter)';
     send.setAttribute('aria-label', mode === 'stop' ? 'Stop' : mode === 'queue' ? 'Queue' : 'Send');
     if (send.dataset.icon !== mode) {
       send.dataset.icon = mode;
@@ -875,7 +888,8 @@
           ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11"/><path d="M4 12h11"/><path d="M4 17h7"/><path d="M17 14l3 3-3 3"/></svg>'
           : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>';
     }
-    input.placeholder = queueing ? ai() + ' is working. Your message will go with its next step'
+    input.placeholder = queueing && !tab.busy && !isLocalKey(tab.key) ? 'A command is running. You can still write to ' + ai()
+      : queueing ? ai() + ' is working. Your message will go with its next step'
       : !tab && !state.newSitePicked ? 'Ask anything' : 'Ask ' + ai();
     renderQueued(tab);
     renderLoadNote(tab);
@@ -1073,11 +1087,11 @@
     var node;
     if (m.role === 'user') {
       var note = autoNote(m.markdown);
-      var first = firstMessage(m.markdown);
+      var first = firstMessage(m.markdown, messageIndex(m.id) === 0 ? s.firstSent : null);
       if (first) {
         node = el('div', 'msg-group');
         node.appendChild(userBubble(m, first.task, m.files));
-        node.appendChild(sysLine('Agent briefing sent', '', first.prompt));
+        if (first.prompt) node.appendChild(sysLine('Agent briefing sent', '', first.prompt));
       } else if (AGENT_PROMPT.test(m.markdown || '')) {
         node = el('div', 'sys');
         node.appendChild(el('span', 'tag', 'Agent briefing sent'));
@@ -1473,7 +1487,7 @@
     node.classList.toggle('streaming', !m.done);
     var body = node.querySelector('.msg-body');
     var text = body.querySelector(':scope > .md');
-    paintThinking(m, body, text);
+    paintThinking(s, m, body, text);
     var typing = !m.done && !m.markdown;
     if (typing) {
       if (shown.typing !== true) {
@@ -1506,7 +1520,10 @@
   }
 
   // DeepThink's reasoning above the reply, as DeepSeek shows it: "Thinking…"
-  // while it reasons, then "Thought for N seconds". The header folds it away.
+  // while it reasons, then "Thought for N seconds". It is open while DeepSeek
+  // thinks and folds away with the answer; the header shows and hides it. What
+  // you choose for a reply stays, also when the chat is read again, and hiding
+  // the thinking as it comes hides it for the next replies too.
   function thinkTime(secs) {
     var n = Math.max(0, Math.round(secs));
     if (n < 60) return n + (n === 1 ? ' second' : ' seconds');
@@ -1514,7 +1531,11 @@
     var rest = n % 60;
     return min + (min === 1 ? ' minute' : ' minutes') + (rest ? ' ' + rest + (rest === 1 ? ' second' : ' seconds') : '');
   }
-  function paintThinking(m, body, text) {
+  function thinkOpen(s, m) {
+    if (s.thinkShown.has(m.id)) return s.thinkShown.get(m.id);
+    return !m.thinkDone && store.get('llm2shell.liveThinking') !== 'hide';
+  }
+  function paintThinking(s, m, body, text) {
     var box = body.querySelector(':scope > .think');
     if (m.thinking == null || (!m.thinking && m.thinkDone)) { if (box) box.remove(); return; }
     var key = m.thinking + '\u0000' + m.thinkDone + '\u0000' + m.thinkSecs;
@@ -1522,21 +1543,27 @@
     if (!box) {
       box = el('div', 'think');
       var head = button('', 'think-head');
-      head.setAttribute('aria-expanded', 'true');
-      head.innerHTML = SWITCH_ICONS.deepthink.replace('<svg ', '<svg class="think-icon" ') + '<span class="think-label"></span>' +
+      head.innerHTML = SWITCH_ICONS.deepthink.replace('<svg ', '<svg class="think-icon" ') + '<span class="think-label"></span><span class="think-act"></span>' +
         '<svg class="think-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>';
       head.onclick = function () {
-        var closed = box.classList.toggle('closed');
-        m.thinkClosed = closed;
-        head.setAttribute('aria-expanded', closed ? 'false' : 'true');
+        var open = !thinkOpen(s, m);
+        s.thinkShown.set(m.id, open);
+        if (!m.thinkDone) store.set('llm2shell.liveThinking', open ? 'show' : 'hide');
+        fold();
       };
       box.appendChild(head);
       box.appendChild(el('div', 'md think-body'));
-      if (m.thinkClosed) { box.classList.add('closed'); head.setAttribute('aria-expanded', 'false'); }
       body.insertBefore(box, text);
+    }
+    function fold() {
+      var open = thinkOpen(s, m);
+      box.classList.toggle('closed', !open);
+      box.querySelector('.think-head').setAttribute('aria-expanded', String(open));
+      box.querySelector('.think-act').textContent = open ? 'Hide' : 'Show';
     }
     box.dataset.key = key;
     box.classList.toggle('live', !m.thinkDone);
+    fold();
     box.querySelector('.think-label').textContent = !m.thinkDone ? 'Thinking…' : m.thinkSecs != null ? 'Thought for ' + thinkTime(m.thinkSecs) : 'Thought';
     var thought = box.querySelector('.think-body');
     thought.innerHTML = m.thinking ? md.render(m.thinking) : '';
@@ -1572,6 +1599,9 @@
       s.messages = new Map();
       if (changedChat) {
         s.cards.forEach(function (c) { if (c.el) c.el.remove(); });
+        if (s.chatId && s.chatId !== 'new') s.thinkShown = new Map();
+        if (s.chatId && s.chatId !== 'new') s.firstSent = null;
+        keepPast(s, s.chatId, msg.chatId);
         s.chatId = msg.chatId;
         s.cards = loadCards(msg.chatId);
         s.messageMedia = loadMessageMedia(msg.chatId);
@@ -1584,7 +1614,7 @@
       var m = s.messages.get(incoming.id);
       var wasStreaming = m && !m.done;
       if (!m) { m = { id: incoming.id, role: incoming.role }; s.messages.set(incoming.id, m); }
-      m.markdown = incoming.markdown || '';
+      m.markdown = incoming.role === 'user' ? String(incoming.markdown || '').replace(EARLIER_CHAT_RE, '') : incoming.markdown || '';
       m.files = incoming.files || [];
       m.done = incoming.done !== false;
       // DeepSeek's DeepThink: its reasoning, and whether it has finished.
@@ -2639,6 +2669,7 @@
     { id: 'general', label: 'General' },
     { id: 'replies', label: 'Replies' },
     { id: 'browsers', label: 'Browsers' },
+    { id: 'accounts', label: 'Accounts' },
     { id: 'local', label: 'Local AI' },
     { id: 'appearance', label: 'Appearance' },
     { id: 'about', label: 'About' }
@@ -2653,7 +2684,7 @@
     var panel = el('div', 'set-panel');
     var nav = el('nav', 'set-nav');
     nav.appendChild(el('h2', '', 'Settings'));
-    SETTINGS_SECTIONS.filter(function (sec) { return sec.id !== 'local' || Boolean(api.localAiCheck); }).forEach(function (sec) {
+    SETTINGS_SECTIONS.filter(function (sec) { return sec.id === 'local' ? Boolean(api.localAiCheck) : sec.id === 'accounts' ? Boolean(api.accounts) : true; }).forEach(function (sec) {
       var item = button(sec.label, 'set-nav-item' + (state.settingsSection === sec.id ? ' on' : ''));
       item.onclick = function () { state.settingsSection = sec.id; renderSettings(); layer.querySelector('.set-body').scrollTop = 0; };
       nav.appendChild(item);
@@ -2671,12 +2702,74 @@
     if (section === 'general') settingsGeneral(main);
     else if (section === 'replies') settingsReplies(main);
     else if (section === 'browsers') settingsBrowsers(main);
+    else if (section === 'accounts') settingsAccounts(main);
     else if (section === 'local') settingsLocal(main);
     else if (section === 'appearance') settingsAppearance(main);
     else main.appendChild(githubCard());
     panel.appendChild(main);
     layer.appendChild(panel);
     main.scrollTop = scrollTop;
+  }
+
+  function settingsAccounts(panel) {
+    var box = el('section', 'set-section');
+    box.appendChild(el('p', 'set-lead', accounts.available ? 'DeepSeek’s sign-in page in the app and in webllm offers these accounts, and fills in the one you pick.'
+      : 'This computer does not offer encryption, so WebLLM keeps no passwords.'));
+    if (accounts.available) {
+      box.appendChild(settingRow('Save email and password', 'When you sign in to DeepSeek. Encrypted by Windows for your user.',
+        settingSwitch(accounts.saving, 'Save email and password', function (on) { api.accountsSaving(on); })));
+      accounts.list.forEach(function (a) {
+        var remove = button('Remove', 'btn small', 'Forget this account');
+        remove.onclick = function () { api.accountRemove(a.id); };
+        box.appendChild(settingRow(a.email, SITES[a.site] ? SITES[a.site].name : '', remove));
+      });
+    }
+    var out = button('Sign out', 'btn small');
+    out.onclick = function () {
+      confirmDialog('Sign out of DeepSeek?', ['All DeepSeek chats in WebLLM then ask you to sign in, also those in a terminal. Saved chats and accounts stay.'], 'Sign out', 'Cancel').then(function (yes) {
+        if (yes) api.accountSignOut().then(function (r) { toast(r.ok ? 'Signed out of DeepSeek' : r.message, !r.ok); });
+      });
+    };
+    box.appendChild(settingRow('DeepSeek in WebLLM', 'Sign out to use another account.', out));
+    if (api.remote) settingsPhone(box);
+    panel.appendChild(box);
+  }
+
+  // The API for a phone (desktop/remoteAccess.js).
+  var remote = { on: false, problem: '', addresses: [], devices: [] };
+  function setRemote(now) {
+    remote = now || remote;
+    if (settingsOpen() && state.settingsSection === 'accounts') renderSettings();
+  }
+  if (api.remote) { api.remote().then(setRemote, function () { /* stays off */ }); api.onRemote(setRemote); }
+  function settingsPhone(box) {
+    var flip = settingSwitch(remote.on, 'Sign in from your phone', function (on) {
+      if (!on) { api.remoteSet(false); return; }
+      confirmDialog('Sign in from your phone?', [
+        'WebLLM then listens on your network, so a phone you pair can do sign-ins and human checks. It cannot see your chats.',
+        'Windows may ask to let WebLLM through the firewall. Allow private networks only.'
+      ], 'Turn on', 'Cancel').then(function (yes) {
+        if (!yes) { renderSettings(); return; }
+        api.remoteSet(true).then(function (now) { if (now.problem) toast(now.problem, true); setRemote(now); });
+      });
+    });
+    box.appendChild(settingRow('Sign in from your phone', remote.on ? 'On at ' + (remote.addresses.join(', ') || 'this PC') + ', port ' + remote.port + '.' : 'For a phone app that uses WebLLM’s API.', flip));
+    if (!remote.on) return;
+    remote.devices.forEach(function (d) {
+      var remove = button('Remove', 'btn small', 'This phone can no longer connect');
+      remove.onclick = function () { api.remoteRemove(d.id); };
+      box.appendChild(settingRow(d.name, 'Paired ' + new Date(d.addedAt).toLocaleDateString(), remove));
+    });
+    var add = button('Pair a phone', 'btn small');
+    add.onclick = function () {
+      api.remotePair().then(function (p) {
+        if (!p) return;
+        confirmDialog('Pair a phone', ['Code: ' + p.code.slice(0, 4) + ' ' + p.code.slice(4), 'Address: ' + p.addresses.join(' or ') + ', port ' + p.port, 'It works once, for 5 minutes. The link has all of it, for your phone app.'], 'Copy link', 'Close').then(function (yes) {
+          if (yes) api.copyText(p.link).then(function () { toast('Link copied'); });
+        });
+      });
+    };
+    box.appendChild(settingRow('Another phone', '', add));
   }
 
   function settingsReplies(panel) {
@@ -4183,11 +4276,11 @@
     if (!state.appViews.has(tabId)) state.appViews.set(tabId, { tabId: tabId, site: site, url: '' });
   }
   // The page opens first: it wakes the extension, which then connects.
-  function openInAppChat(site) {
+  function openInAppChat(site, url) {
     var opened;
     return startAppBrowser().then(function (r) {
       if (!r.ok) throw new Error(r.message || 'Could not start the browser inside the app.');
-      return api.appBrowserOpen(site);
+      return api.appBrowserOpen(site, url);
     }).then(function (reply) {
       if (!reply || !reply.ok) return reply || { ok: false };
       opened = reply;
@@ -4195,6 +4288,165 @@
       return ensureAppBrowser().then(function (ext) { return { ok: true, tabId: opened.tabId, clientId: ext.clientId }; });
     });
   }
+  // ---------------------------------------------------------- saved chats
+  // DeepSeek chats are kept on this PC as they happen (desktop/savedChats.js).
+  // One opens at its address on DeepSeek. When the account you are signed in
+  // to does not have it, the saved messages show, and your next message takes
+  // what was saved along to a new chat.
+  var SAVED_ROWS = 5;
+  var PAST_SHOWN = 80;
+  var saved = { list: [], at: 0, all: false, asking: false };
+  function askSaved() {
+    if (!api.savedChats || saved.asking) return;
+    saved.asking = true;
+    api.savedChats().then(function (list) { saved.list = list || []; }, function () { /* as it was */ }).then(function () {
+      saved.asking = false;
+      saved.at = Date.now();
+      renderSaved();
+    });
+  }
+  function ago(at) {
+    var mins = Math.round((Date.now() - at) / 60000);
+    return mins < 2 ? 'just now' : mins < 60 ? mins + ' min ago' : mins < 1440 ? Math.round(mins / 60) + ' h ago' : mins < 2880 ? 'yesterday' : Math.round(mins / 1440) + ' days ago';
+  }
+  function renderSaved() {
+    var box = $('saved');
+    var fresh = !state.active && !state.pendingNew && online() && Boolean(api.savedChats);
+    if (fresh && Date.now() - saved.at > 5000) askSaved();
+    var show = fresh && saved.list.length > 0;
+    box.hidden = !show;
+    $('main').classList.toggle('has-saved', show);
+    var list = saved.all ? saved.list : saved.list.slice(0, SAVED_ROWS);
+    var sig = show ? JSON.stringify([list.map(function (c) { return [c.id, c.task, c.cwd, ago(c.at)]; }), saved.list.length]) : '';
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.innerHTML = '';
+    if (!show) return;
+    box.appendChild(el('div', 'saved-head', 'Saved DeepSeek chats'));
+    var rows = el('div', 'saved-rows');
+    list.forEach(function (c) {
+      var name = c.task || c.title || 'Untitled chat';
+      var row = el('div', 'saved-row');
+      var open = button('', 'saved-open', name);
+      open.appendChild(siteIcon(c.site));
+      open.appendChild(el('span', 'saved-title', name));
+      if (c.cwd) open.appendChild(el('span', 'saved-more', folderName(c.cwd)));
+      open.appendChild(el('span', 'saved-more', ago(c.at)));
+      open.onclick = function () { openSaved(c); };
+      var remove = button('×', 'saved-remove', 'Delete the copy on this PC');
+      remove.setAttribute('aria-label', 'Delete the saved copy of ' + name);
+      remove.onclick = function () {
+        confirmDialog('Delete the saved copy?', ['WebLLM deletes what it saved of “' + name + '” on this PC. The chat stays in your DeepSeek account.'], 'Delete', 'Cancel').then(function (yes) {
+          if (yes) api.savedChatRemove(c.id).then(askSaved);
+        });
+      };
+      row.appendChild(open);
+      row.appendChild(remove);
+      rows.appendChild(row);
+    });
+    box.appendChild(rows);
+    if (saved.list.length > SAVED_ROWS) {
+      var more = button(saved.all ? 'Show fewer' : 'Show all ' + saved.list.length, 'saved-all');
+      more.onclick = function () { saved.all = !saved.all; renderSaved(); };
+      box.appendChild(more);
+    }
+  }
+  function openSaved(c) {
+    var there = null;
+    state.tabs.forEach(function (tab, key) { if (c.url && tab.url === c.url) there = key; });
+    if (there) { selectSession(there); return; }
+    var pending = { text: '', files: [], saved: c, site: c.site, tabId: null, clientId: null, key: null, started: Date.now(), stageText: 'Opening the chat…', settingUp: true };
+    state.pendingNew = pending;
+    renderAll();
+    openInAppChat(c.site, c.url || undefined).then(function (reply) {
+      if (!reply || !reply.ok) throw new Error((reply && reply.message) || 'Could not open the chat.');
+      pending.tabId = reply.tabId;
+      pending.clientId = reply.clientId || null;
+      advanceNewChat();
+      return waitFor(function () { return pending.key || state.pendingNew !== pending; }, NEW_TAB_TIMEOUT, function () { return newChatNeeds(pending); });
+    }).then(function (found) {
+      if (!found) throw new Error('The chat’s page did not connect. Try again.');
+      // Saved without an address: it can only go on in a new chat.
+      if (!c.url && pending.key) return carryOn(pending.key, c.id, false);
+      return null;
+    }).catch(function (error) { toast(error.message, true); }).then(function () {
+      if (state.pendingNew === pending) state.pendingNew = null;
+      renderAll();
+    });
+  }
+  // Pages whose chat this account does not have.
+  function checkLost() {
+    if (!api.savedChatAt) return;
+    state.tabs.forEach(function (tab, key) {
+      if (siteOf(tab) !== 'deepseek' || !inAppKey(key) || pageNeed(tab.tabId)) return;
+      var page = state.appViews.get(tab.tabId);
+      if (page && page.own) return; // a terminal's, which does this itself
+      var dead = Boolean(tab.missing); // the page stays there, empty
+      var url = (page && page.lost) || (dead ? tab.url : '');
+      var s = session(key);
+      if (!url || s.carry || s.lostUrl === url) return;
+      s.lostUrl = url;
+      api.savedChatAt(siteOf(tab), url).then(function (id) { if (id) carryOn(key, id, dead); });
+    });
+  }
+  function carryOn(key, id, dead) {
+    var s = session(key);
+    s.carry = id;
+    s.preparing = api.savedChat(id).then(function (chat) {
+      if (!chat) { s.carry = null; return null; }
+      showPast(s, chat.messages, 'This ' + SITES[chat.site].name + ' account does not have the chat above. It goes on in a new one.');
+      var tab = state.tabs.get(key);
+      if (dead && tab) api.appBrowserNav(tab.tabId, 'new');
+      renderAll();
+      scrollToBottom(true);
+      return waitFor(function () { var t = state.tabs.get(key); return Boolean(t && t.ready !== false && !t.missing && (!t.chatId || t.chatId === 'new')); }, 20000).then(function (ready) {
+        // As it was: in its folder, running commands if you allowed that before.
+        if (!ready || !chat.agentic || !(state.hello && state.hello.allowAnyCommand) || store.get('llm2shell.agenticWarning') !== 'hidden') return null;
+        return (chat.cwd ? useWorkspace(key, chat.cwd).catch(function () { /* the folder is gone */ }) : Promise.resolve()).then(function () { return reqRetry(key, 'agentic', { on: true }); });
+      });
+    }).then(function () { s.preparing = null; }, function () { s.preparing = null; });
+    return s.preparing;
+  }
+  // The messages from before, above this chat's own.
+  function showPast(s, messages, line) {
+    dropPast(s);
+    var box = el('div', 'past');
+    if (messages.length > PAST_SHOWN) box.appendChild(sysLine((messages.length - PAST_SHOWN) + ' earlier messages are saved in ~/.WebLLM/chats'));
+    messages.slice(-PAST_SHOWN).forEach(function (m) {
+      if (m.role === 'user') {
+        if (m.kind !== 'result') { box.appendChild(userBubble(null, m.text, [])); return; }
+        if (m.mine) box.appendChild(userBubble(null, m.mine, []));
+        box.appendChild(sysLine('Result sent to ' + ai(state.tabs.get(s.key)), '', m.text));
+        return;
+      }
+      var node = el('div', 'msg-model');
+      node.appendChild(avatarFor(s));
+      var body = el('div', 'msg-body');
+      var text = el('div', 'md');
+      text.innerHTML = md.render(m.text);
+      body.appendChild(text);
+      node.appendChild(body);
+      box.appendChild(node);
+    });
+    box.appendChild(el('div', 'past-line', line));
+    s.chatEl.insertBefore(box, s.chatEl.firstChild);
+    s.past = box;
+  }
+  function dropPast(s) { if (s.past) s.past.remove(); s.past = null; }
+  // Another chat in this tab: its own earlier part, if it has one.
+  function keepPast(s, was, now) {
+    if (s.carry || (s.past && (!was || was === 'new'))) return;
+    dropPast(s);
+    var tab = state.tabs.get(s.key);
+    if (!api.savedChatPast || !tab || siteOf(tab) !== 'deepseek' || !now || now === 'new') return;
+    api.savedChatPast('deepseek', now).then(function (r) {
+      if (!r || !r.messages.length || s.chatId !== now || s.past) return;
+      showPast(s, r.messages, 'The chat went on in a new one here.');
+      renderWelcome();
+      if (s === activeSession()) scrollToBottom();
+    });
+  }
+
   // "Open <AI> here": a page in the panel, to sign in or start a chat.
   function openInAppPage(site) {
     startAppBrowser().then(function (r) {
@@ -4233,7 +4485,7 @@
   // The app sees where the page is; the extension sees a check on the page.
   function pageNeed(tabId) {
     var page = state.appViews.get(tabId);
-    if (!page) return '';
+    if (!page || page.popup) return ''; // it has a window of its own
     if (page.needs) return page.needs;
     var ext = appExtension();
     var tab = ext && state.tabs.get(ext.clientId + ':' + tabId);
@@ -4283,6 +4535,7 @@
       $('need-title').textContent = needText(need, page.site);
       $('need-host').textContent = splitUrl(page.url).host;
     }
+    renderNeedAccounts(show);
     if (show === needShown) return;
     needShown = show;
     $('need').hidden = show == null;
@@ -4291,6 +4544,45 @@
     renderTabCheck();
     renderBrowserPanel();
     if (show == null) $('input').focus();
+  }
+  // Sign-ins the app keeps for you (desktop/accounts.js). Only their emails
+  // come here: the app itself puts a password into the page.
+  var accounts = { available: false, saving: false, list: [] };
+  function setAccounts(now) {
+    accounts = now || accounts;
+    renderNeedAccounts(needShown);
+    if (settingsOpen() && state.settingsSection === 'accounts') renderSettings();
+  }
+  if (api.accounts) { api.accounts().then(setAccounts, function () { /* none to offer */ }); api.onAccounts(setAccounts); }
+  function renderNeedAccounts(id) {
+    var box = $('need-accounts');
+    var page = id != null ? state.appViews.get(id) : null;
+    var offer = Boolean(page && page.form && accounts.available);
+    var list = offer ? accounts.list.filter(function (a) { return a.site === page.site; }) : [];
+    var sig = offer ? JSON.stringify([id, accounts.saving, list.map(function (a) { return a.id; })]) : '';
+    if ((box.dataset.sig || '') === sig) return;
+    box.dataset.sig = sig;
+    box.hidden = !offer;
+    box.innerHTML = '';
+    if (offer) {
+      if (list.length) {
+        var row = el('div', 'need-list');
+        list.forEach(function (a) {
+          var pick = button(a.email, '', 'Fill in this account');
+          pick.onclick = function () { api.accountFill(id, a.id).then(function (r) { if (!r.ok) toast(r.message, true); }); };
+          row.appendChild(pick);
+        });
+        box.appendChild(row);
+      }
+      box.appendChild(savingRow('need-save'));
+    }
+    syncAppView();
+  }
+  function savingRow(cls) {
+    var row = el('div', cls);
+    row.appendChild(el('span', '', 'Save email and password'));
+    row.appendChild(settingSwitch(accounts.saving, 'Save email and password', function (on) { api.accountsSaving(on); }));
+    return row;
   }
   // Not now: the bar above the message box opens the window again. A new chat
   // that has not started is called off, with its message back in the box.
@@ -4385,6 +4677,7 @@
     renderNeed();
     tellNeeds();
     renderBrowserPanel();
+    checkLost();
   }
   function bindAppBrowser() {
     if (!api.appBrowserOpen) return;
@@ -4535,6 +4828,7 @@
     if (!input.value) input.value = text;
     if (!state.composerFiles.length && files.length) {
       state.composerFiles = files.map(function (f) { return f.file; }).filter(Boolean);
+      state.composerFiles.forEach(function (f) { if (f.n && input.value.indexOf(imageMark(f)) === -1) input.value += ' ' + imageMark(f); });
       renderComposerFiles();
     }
     autosize();
@@ -4547,6 +4841,48 @@
     renderComposer();
   }
 
+  // A picture stands in the text as [image 1], and above it as a thumbnail.
+  // Taking out one takes out the other.
+  function imageMark(file) { return '[image ' + file.n + ']'; }
+  function nextImage() {
+    var n = 0;
+    var s = state.sessions.get(state.active);
+    var tab = activeTab();
+    var texts = [(tab && tab.queued && tab.queued.text) || ''];
+    if (s) s.messages.forEach(function (m) { if (m.role === 'user') texts.push(m.markdown || ''); });
+    texts.forEach(function (t) {
+      (t.match(/\[image \d{1,4}\\?\]/g) || []).forEach(function (mark) { n = Math.max(n, parseInt(mark.slice(7), 10)); });
+    });
+    state.composerFiles.forEach(function (f) { n = Math.max(n, f.n || 0); });
+    return n + 1;
+  }
+  function insertMark(file) {
+    var input = $('input');
+    var before = input.value.slice(0, input.selectionStart);
+    var text = (before && !/\s$/.test(before) ? ' ' : '') + imageMark(file) + ' ';
+    input.focus();
+    // This way ctrl+z takes it back.
+    var typed = false;
+    try { typed = document.execCommand('insertText', false, text); } catch (e) { /* set below */ }
+    if (!typed) input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+  }
+  function syncImages() {
+    var text = $('input').value;
+    var named = function (f) { return !f.n || text.indexOf(imageMark(f)) !== -1; };
+    var gone = state.composerFiles.filter(function (f) { return !named(f); });
+    var back = state.takenImages.filter(named);
+    if (!gone.length && !back.length) return;
+    state.takenImages = state.takenImages.filter(function (f) { return !named(f); }).concat(gone);
+    state.composerFiles = state.composerFiles.filter(named).concat(back);
+    renderComposerFiles();
+  }
+  // Backspace after a mark takes out all of it.
+  function selectMark(input) {
+    if (input.selectionStart !== input.selectionEnd) return;
+    var mark = /\[image (\d+)\]$/.exec(input.value.slice(0, input.selectionStart));
+    if (mark && state.composerFiles.some(function (f) { return String(f.n) === mark[1]; })) input.selectionStart -= mark[0].length;
+  }
+
   function renderComposerFiles() {
     var box = $('composer-files');
     box.querySelectorAll('img').forEach(function (img) { try { URL.revokeObjectURL(img.src); } catch (e) {} });
@@ -4554,18 +4890,24 @@
     state.composerFiles.forEach(function (file, i) {
       var image = isImage(file.type);
       var att = el('div', 'att' + (image ? ' image' : ''));
-      att.title = file.name + ' · ' + formatBytes(file.size);
+      att.title = (file.n ? imageMark(file) : file.name) + ' · ' + formatBytes(file.size);
       if (image) {
         var img = el('img');
         img.alt = file.name;
         try { img.src = URL.createObjectURL(file); } catch (e) { /* tests */ }
         att.appendChild(img);
+        if (file.n) att.appendChild(el('span', 'a-mark', 'image ' + file.n));
       } else {
         att.appendChild(el('span', 'a-icon', (file.name.split('.').pop() || 'file').slice(0, 4)));
         att.appendChild(el('span', 'a-name', file.name));
       }
       var remove = button('×', 'remove', 'Remove');
-      remove.onclick = function () { state.composerFiles.splice(i, 1); renderComposerFiles(); renderComposer(); };
+      remove.onclick = function () {
+        state.composerFiles.splice(i, 1);
+        if (file.n) $('input').value = $('input').value.split(imageMark(file) + ' ').join('').split(imageMark(file)).join('');
+        renderComposerFiles();
+        autosize();
+      };
       att.appendChild(remove);
       box.appendChild(att);
     });
@@ -4577,15 +4919,19 @@
       if (state.composerFiles.length >= 10) { toast('Add at most 10 files.', true); return; }
       if (total + file.size > MAX_SEND_BYTES) { toast(file.name + ' would go over the 30 MB limit.', true); return; }
       total += file.size;
-      // Pasted screenshots arrive as "image.png"; give them a unique name.
-      if (/^image\.(png|jpe?g|gif|webp)$/i.test(file.name) && window.File) {
-        var ext = file.name.split('.').pop();
-        try { file = new window.File([file], 'pasted-' + Date.now().toString(36) + '.' + ext, { type: file.type }); } catch (e) {}
+      // The name says which one the text means.
+      if (isImage(file.type) && window.File) {
+        var n = nextImage();
+        try {
+          file = new window.File([file], 'image-' + n + '.' + (/\.(\w+)$/.exec(file.name) || [0, 'png'])[1], { type: file.type });
+          file.n = n;
+        } catch (e) { /* goes under its own name */ }
       }
       state.composerFiles.push(file);
+      if (file.n) insertMark(file);
     });
     renderComposerFiles();
-    renderComposer();
+    autosize();
   }
 
   function readBase64(file) {
@@ -4648,19 +4994,31 @@
     state.sending = true;
     session(key).sendingAt = Date.now();
     renderComposer();
+    var s = session(key);
     var out = withNote(key, text);
-    return Promise.all(files.map(function (f) {
-      return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
-    })).then(function (payloadFiles) {
-      var payload = { text: out.text, files: payloadFiles };
+    var earlier = '';
+    // A saved chat that goes on here: what was saved of it goes along.
+    return Promise.resolve(s.preparing).then(function () {
+      if (!s.carry) return '';
+      var t = state.tabs.get(key) || here;
+      if (t && t.agentic && briefsFirst(key)) brief = true;
+      return api.savedChatCarry(s.carry, t.tabId, Boolean(t.agentic));
+    }).then(function (block) {
+      earlier = block || '';
+      return Promise.all(files.map(function (f) {
+        return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
+      }));
+    }).then(function (payloadFiles) {
+      var payload = { text: out.text + earlier, files: payloadFiles };
       if (first) payload.wait = true;
-      if (brief) payload.brief = true;
+      if (brief) { payload.brief = true; session(key).firstSent = text; }
       return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
     }).then(function (reply) {
       if (!reply.ok) {
         toast(reply.message || ai() + ' did not take the message.', true);
         restoreDraft(text, files);
       } else {
+        if (earlier) s.carry = null;
         noteDelivered(key, out.note);
         if (reply.message) toast(reply.message);
       }
@@ -4750,6 +5108,7 @@
     if (tab && shouldQueue(tab)) {
       input.value = '';
       state.composerFiles = [];
+      state.takenImages = [];
       renderComposerFiles();
       autosize();
       queueMessage(state.active, text, files);
@@ -4757,6 +5116,7 @@
     }
     input.value = '';
     state.composerFiles = [];
+    state.takenImages = [];
     renderComposerFiles();
     autosize();
     if (!tab) { startNewChat(text, files); return; }
@@ -5276,8 +5636,9 @@
     });
     $('input').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+      if (e.key === 'Backspace') selectMark(this);
     });
-    $('input').addEventListener('input', autosize);
+    $('input').addEventListener('input', function () { syncImages(); autosize(); });
     // Paste images (screenshots, copied pictures) straight into the message.
     $('input').addEventListener('paste', function (e) {
       var files = e.clipboardData && e.clipboardData.files;

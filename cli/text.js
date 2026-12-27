@@ -1,0 +1,157 @@
+'use strict';
+
+/**
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Text in a terminal: colours, how many columns a string takes, wrapping.
+ */
+
+const ESC = '\x1b[';
+const COLORS = { blue: '38;2;123;147;255', green: '38;2;129;201;149', red: '38;2;242;139;130', yellow: '38;2;253;214;99', dim: '38;2;142;145;143' };
+const PLAIN = { blue: '94', green: '92', red: '91', yellow: '93', dim: '90' };
+
+// The styles, for a terminal that shows them (NO_COLOR: https://no-color.org).
+function styles({ color = true, truecolor = true } = {}) {
+  const wrap = (on, off) => (color ? (s) => (s === '' ? '' : ESC + on + 'm' + s + ESC + off + 'm') : (s) => String(s));
+  const set = truecolor ? COLORS : PLAIN;
+  const out = { bold: wrap('1', '22'), italic: wrap('3', '23'), underline: wrap('4', '24') };
+  for (const name of Object.keys(set)) out[name] = wrap(set[name], '39');
+  if (color && truecolor) out.rgb = (c, s) => ESC + '38;2;' + c.join(';') + 'm' + s + ESC + '39m';
+  return out;
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+const strip = (s) => String(s).replace(ANSI, '');
+// A command's output as plain lines: no colours, no control characters, and
+// of a line rewritten in place (a progress bar) only its last state.
+function clean(s) {
+  return strip(s).replace(/\r\n/g, '\n').split('\n')
+    .map((line) => line.replace(/\r+$/, '').split('\r').pop().replace(/\t/g, '    ').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''))
+    .join('\n');
+}
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const graphemes = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
+const WIDE = [[0x1100, 0x115f], [0x2e80, 0x303e], [0x3041, 0x33ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xa000, 0xa4cf], [0xac00, 0xd7a3],
+  [0xf900, 0xfaff], [0xfe30, 0xfe6f], [0xff00, 0xff60], [0xffe0, 0xffe6], [0x20000, 0x3fffd]];
+function charWidth(g) {
+  const c = g.codePointAt(0);
+  if (c < 32 || (c >= 0x7f && c < 0xa0)) return 0;
+  if (c < 0x300) return 1;
+  if (/^[\p{Mn}\p{Me}\u200b-\u200f\ufeff]+$/u.test(g)) return 0;
+  if (/\p{Emoji_Presentation}/u.test(g) || g.includes('\ufe0f')) return 2;
+  return WIDE.some(([a, b]) => c >= a && c <= b) ? 2 : 1;
+}
+function width(s) {
+  const text = strip(s);
+  if (/^[\x20-\x7e]*$/.test(text)) return text.length;
+  return graphemes(text).reduce((n, g) => n + charWidth(g), 0);
+}
+
+// Cuts a string to a number of columns, keeping its styles.
+function cut(s, max, more = '…') {
+  if (width(s) <= max) return s;
+  const room = Math.max(0, max - width(more));
+  let used = 0;
+  let out = '';
+  for (const part of String(s).split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith('\x1b[')) { out += part; continue; }
+    if (used >= room) continue;
+    for (const g of graphemes(part)) {
+      const w = charWidth(g);
+      if (used + w > room) { used = room; break; }
+      out += g;
+      used += w;
+    }
+  }
+  return out + more;
+}
+
+// Wraps one styled line at spaces, words longer than the line anywhere.
+// Styles that are on at a break are closed there and opened again.
+function wrap(s, max, { first = '', rest = '' } = {}) {
+  const lines = [];
+  let on = [];
+  let line = '';
+  let used = 0;
+  let blank = '';
+  const prefix = () => (lines.length ? rest : first);
+  const room = () => Math.max(4, max - width(prefix()));
+  const push = () => {
+    lines.push(prefix() + line + (on.length ? '\x1b[0m' : ''));
+    line = on.join('');
+    used = 0;
+    blank = '';
+  };
+  const style = (code) => {
+    line += code;
+    const n = code.slice(2, -1);
+    if (n === '0') on = [];
+    else if (/^(22|23|24|39)$/.test(n)) {
+      const same = { 22: /^1$/, 23: /^3$/, 24: /^4$/, 39: /^(38;|9\d)/ }[n];
+      on = on.filter((c) => !same.test(c.slice(2, -1)));
+    } else on.push(code);
+  };
+  // A word is all up to the next space, also when its style changes inside.
+  for (const token of String(s).match(/ +|(?:\x1b\[[0-9;]*m|[^ ])+/g) || []) {
+    if (token[0] === ' ') { blank += token; continue; }
+    const w = width(token);
+    if (used && w && used + blank.length + w > room()) push();
+    else if (blank && w) { line += blank; used += blank.length; blank = ''; }
+    for (const part of token.split(/(\x1b\[[0-9;]*m)/)) {
+      if (part.startsWith('\x1b[')) { style(part); continue; }
+      if (used + width(part) <= room()) { line += part; used += width(part); continue; }
+      for (const g of graphemes(part)) {
+        const n = charWidth(g);
+        if (used && used + n > room()) push();
+        line += g;
+        used += n;
+      }
+    }
+  }
+  lines.push(prefix() + line + (on.length ? '\x1b[0m' : ''));
+  return lines;
+}
+
+// ------------------------------------------- parts of a line, by its columns
+// What takes the columns from `from` up to, not with, `to`.
+function slice(s, from, to) {
+  let col = 0;
+  let out = '';
+  for (const g of graphemes(strip(s))) {
+    const w = charWidth(g);
+    if (col < to && col + w > from) out += g;
+    col += w;
+  }
+  return out;
+}
+// The same part, shown as selected. A style that ends in it does not end that.
+function mark(s, from, to) {
+  let col = 0;
+  let out = '';
+  let on = false;
+  for (const part of String(s).split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith('\x1b[')) { out += part + (on ? '\x1b[7m' : ''); continue; }
+    for (const g of graphemes(part)) {
+      const w = charWidth(g);
+      const within = col < to && col + w > from;
+      if (within !== on) { out += within ? '\x1b[7m' : '\x1b[27m'; on = within; }
+      out += g;
+      col += w;
+    }
+  }
+  return out + (on ? '\x1b[27m' : '');
+}
+// The word at a column, up to the next spaces.
+function wordAt(s, at) {
+  let col = 0;
+  for (const [text] of strip(s).matchAll(/\s+|\S+/g)) {
+    const to = col + width(text);
+    if (at < to) return text.trim() ? { from: col, to, text } : null;
+    col = to;
+  }
+  return null;
+}
+
+module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap, slice, mark, wordAt };

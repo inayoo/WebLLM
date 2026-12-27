@@ -18,12 +18,18 @@ const fs = require('fs');
 const cp = require('child_process');
 const os = require('os');
 const net = require('net');
-const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, ClipboardItem, dialog, screen, safeStorage } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
+const { createSavedChats } = require('./savedChats');
+const { createAccounts } = require('./accounts');
+const { createRemoteAccess } = require('./remoteAccess');
+const { buildStamp } = require('./buildStamp');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
+const { createCliService } = require('./cliService');
+const { readClipboard, writeImage } = require('./clipboard');
 
 // Chats inside the app wait in a window off the screen; Windows would report
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
@@ -46,12 +52,30 @@ let win = null;
 let bridge = null;
 let mediaDir = '';
 let bridgeChild = null; // a bridge this app started; stopped when the app quits
+// Started by the `webllm` command (cli/) with no window: the app only does the
+// command's work, and quits once it has not been used for a while. Opening
+// WebLLM meanwhile shows its window.
+const BACKGROUND = process.argv.includes('--background');
+// The app's files as they were when it started: it may run on while they get newer.
+const BUILD = buildStamp();
+const outdated = () => buildStamp() !== BUILD;
+function startAgain(args) {
+  app.relaunch({ args });
+  app.quit();
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!win) return;
+  app.on('second-instance', (_event, argv) => {
+    if (argv.includes('--background')) return;
+    if (!win) {
+      // Out of sight for the `webllm` command, and older than its files: the
+      // window opens in the new version, unless a terminal is still using this one.
+      if (outdated() && !cli.busy()) startAgain(process.argv.slice(1).filter((a) => a !== '--background'));
+      else if (app.isReady() && bridge) openWindow();
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.focus();
   });
@@ -63,12 +87,26 @@ function toRenderer(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+// Sign-ins you let the app keep. Their passwords never go to the window.
+const accounts = createAccounts({
+  file: path.join(app.getPath('userData'), 'accounts.json'),
+  crypt: safeStorage,
+  onChange: () => { appBrowser.accountsChanged(); toRenderer('accounts:changed', accountsNow()); }
+});
+const accountsNow = () => ({ available: accounts.available(), saving: accounts.saving(), list: accounts.list() });
+ipcMain.handle('accounts:get', () => accountsNow());
+ipcMain.handle('accounts:saving', (_event, on) => accounts.setSaving(on === true));
+ipcMain.handle('accounts:remove', (_event, id) => accounts.remove(String(id || '')));
+ipcMain.handle('accounts:signOut', () => appBrowser.signOut('deepseek'));
+ipcMain.handle('accounts:fill', (_event, tabId, id) => appBrowser.fill(tabIdOf(tabId), String(id || '')));
 // The browser inside the app (the Browser panel). The extension loads from the
 // app's own files: the app is not packed into an archive.
 const appBrowser = createAppBrowser({
+  accounts,
   electron: { session, WebContentsView, BrowserWindow, screen, shell },
   extensionDir: path.join(__dirname, '..', 'browser'),
   getWindow: () => win,
+  icon: ICON,
   emit: (state) => toRenderer('appBrowser:state', state),
   // Chats inside the app come back after a restart.
   store: {
@@ -76,9 +114,37 @@ const appBrowser = createAppBrowser({
     write: (list) => fs.writeFileSync(path.join(app.getPath('userData'), 'app-chats.json'), JSON.stringify(list))
   }
 });
+// Signing in from your phone (docs/REMOTE_API.md). Off until you turn it on.
+let bridgeTabs = [];
+const remote = createRemoteAccess({
+  file: path.join(app.getPath('userData'), 'remote.json'),
+  crypt: safeStorage,
+  appBrowser,
+  accounts,
+  getTabs: () => bridgeTabs.filter((t) => t.browser === 'WebLLM'),
+  version: app.getVersion(),
+  host: process.env.WEBLLM_REMOTE_HOST || undefined,
+  port: Number(process.env.WEBLLM_REMOTE_PORT) || undefined,
+  onChange: () => toRenderer('remote:changed', remote.state())
+});
+ipcMain.handle('remote:get', () => remote.state());
+ipcMain.handle('remote:set', (_event, on) => remote.set(on === true));
+ipcMain.handle('remote:pair', () => remote.pairing());
+ipcMain.handle('remote:remove', (_event, id) => remote.removeDevice(String(id || '')));
+// DeepSeek chats are kept in ~/.WebLLM/chats as they happen (savedChats.js).
+const savedChats = createSavedChats({
+  dir: path.join(process.env.WEBLLM_HOME || webllmHome.homeDir(), 'chats'),
+  sites: process.env.WEBLLM_CLI_SITE === 'gemini' ? ['deepseek', 'gemini'] : ['deepseek'] // Gemini only to test the command
+});
+ipcMain.handle('savedChats:list', () => savedChats.list());
+ipcMain.handle('savedChats:get', (_event, id) => savedChats.get(String(id || '')));
+ipcMain.handle('savedChats:byUrl', (_event, site, url) => savedChats.byUrl(String(site || ''), url));
+ipcMain.handle('savedChats:past', (_event, site, chatId) => savedChats.past(String(site || ''), String(chatId || '')));
+ipcMain.handle('savedChats:carry', (_event, id, tabId, reads) => savedChats.carry(String(id || ''), tabIdOf(tabId), reads === true));
+ipcMain.handle('savedChats:remove', (_event, id) => savedChats.remove(String(id || '')));
 const tabIdOf = (value) => (Number.isInteger(value) && value > 0 ? value : null);
 ipcMain.handle('appBrowser:start', () => appBrowser.start());
-ipcMain.handle('appBrowser:open', (_event, site) => appBrowser.open(String(site || '')));
+ipcMain.handle('appBrowser:open', (_event, site, url) => appBrowser.open(String(site || ''), url ? String(url) : undefined));
 ipcMain.handle('appBrowser:show', (_event, tabId, bounds) => appBrowser.show(tabIdOf(tabId), bounds));
 ipcMain.handle('appBrowser:nav', (_event, tabId, action) => appBrowser.navigate(tabIdOf(tabId), String(action || '')));
 ipcMain.handle('appBrowser:close', (_event, tabId) => appBrowser.close(tabIdOf(tabId)));
@@ -306,16 +372,39 @@ function startBridge() {
     }
   });
   bridge.on('status', (status) => {
-    if (status.state === 'online' && bridge.hello) mediaDir = bridge.hello.mediaDir || mediaDir;
+    if (status.state === 'online' && bridge.hello) { mediaDir = bridge.hello.mediaDir || mediaDir; savedChats.tabs(bridge.hello.tabs); bridgeTabs = bridge.hello.tabs || []; } else bridgeTabs = [];
     toRenderer('bridge:status', { ...status, hello: bridge.hello });
   });
   bridge.on('message', (msg) => {
     // Keep the connected browsers current, for a window that reloads.
     if (msg.type === 'extensions' && bridge.hello && Array.isArray(msg.extensions)) bridge.hello.extensions = msg.extensions;
+    if (msg.type === 'tabs') { savedChats.tabs(msg.tabs); bridgeTabs = msg.tabs || []; }
+    else if (msg.type === 'chat.update') savedChats.update(msg);
     toRenderer('bridge:event', msg);
   });
   bridge.start();
 }
+
+// The `webllm` command in a terminal (cli/webllm.js) reaches the app here.
+const sandboxFile = () => path.join(app.getPath('userData'), 'sandbox.json');
+const cli = createCliService({
+  appBrowser,
+  getBridge: () => bridge,
+  startBridge: () => startBridgeChild(true),
+  restartBridge: () => restartBridgeChild(true),
+  hasWindow: () => Boolean(win),
+  // The sandbox as the window last set it, for a bridge started without one.
+  sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
+  saved: savedChats,
+  accounts,
+  clipboard: () => readClipboard(clipboard),
+  chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
+  version: app.getVersion(),
+  packaged: PACKAGED,
+  onIdle: () => { if (!win) app.quit(); },
+  outdated,
+  renew: () => startAgain(process.argv.slice(1))
+});
 
 // Paths the renderer may open: files in the media folder only.
 function insideMedia(file) {
@@ -325,7 +414,14 @@ function insideMedia(file) {
 }
 
 ipcMain.handle('bridge:status', () => ({ ...(bridge ? bridge.status : { state: 'connecting' }), hello: bridge && bridge.hello }));
-ipcMain.handle('bridge:send', (_event, msg) => Boolean(bridge && msg && typeof msg.type === 'string' && bridge.send(msg)));
+ipcMain.handle('bridge:send', (_event, msg) => {
+  if (!bridge || !msg || typeof msg.type !== 'string') return false;
+  if (msg.type === 'sandbox.set') {
+    try { fs.writeFileSync(sandboxFile(), JSON.stringify({ enabled: msg.enabled !== false, defaultRoot: String(msg.defaultRoot || '') })); } catch (_) { /* on, as it starts */ }
+    cli.refresh();
+  }
+  return Boolean(bridge.send(msg));
+});
 ipcMain.handle('bridge:request', (_event, msg, timeoutMs) => {
   if (!bridge || !msg || !/^(tab|browser)\.request$/.test(msg.type)) return { ok: false, message: 'Not a request.' };
   return bridge.request(msg, Math.min(Number(timeoutMs) || 30000, 180000));
@@ -410,7 +506,7 @@ ipcMain.handle('app:imageMenu', (_event, file) => {
       label: 'Copy image',
       click: () => {
         const image = nativeImage.createFromPath(file);
-        if (!image.isEmpty()) clipboard.writeImage(image);
+        if (!image.isEmpty()) writeImage({ clipboard, ClipboardItem }, image.toPNG()).catch(() => { /* the clipboard is in use */ });
       }
     },
     {
@@ -482,7 +578,8 @@ ipcMain.handle('app:copyToken', () => {
 });
 
 // Restart a bridge this app started, for example to allow Agentic mode.
-ipcMain.handle('app:restartBridge', async (_event, { agentic } = {}) => {
+ipcMain.handle('app:restartBridge', (_event, { agentic } = {}) => restartBridgeChild(agentic === true));
+async function restartBridgeChild(agentic) {
   if (!bridgeChild) return { ok: false, message: 'This app did not start the bridge, so it cannot restart it.' };
   const child = bridgeChild;
   child.stoppedByApp = true;
@@ -494,7 +591,7 @@ ipcMain.handle('app:restartBridge', async (_event, { agentic } = {}) => {
   // Give the port a moment to close before the new bridge binds it.
   await new Promise((resolve) => setTimeout(resolve, 300));
   return startBridgeChild(agentic === true, true);
-});
+}
 
 // Port 8765 can be taken by another program (AnkiConnect uses it) or reserved
 // by Windows (Hyper-V, WSL and Docker reserve port ranges), so the bridge
@@ -816,6 +913,10 @@ ipcMain.handle('update:install', () => {
 });
 
 app.on('will-quit', () => {
+  cli.stop();
+  remote.stop();
+  if (bridge) bridge.stop();
+  savedChats.close();
   if (bridgeChild) endBridge(bridgeChild);
 });
 
@@ -888,8 +989,14 @@ function startupUpdate() {
 function launch(splash) {
   // ~/.WebLLM: where chats start, with the skills, examples and preferences.
   try { webllmHome.setupHome({ source: path.join(__dirname, '..', 'webllm-home') }); } catch (_) { /* set up next start */ }
+  if (BACKGROUND) {
+    startBridge();
+    cli.start();
+    return;
+  }
   createWindow();
   startBridge();
+  cli.start();
   appBrowser.restore().catch(() => { /* opened again by hand */ });
   setupUpdates();
   // The main window first, then the check window goes: with no window at all
@@ -897,14 +1004,24 @@ function launch(splash) {
   if (splash && !splash.isDestroyed()) win.once('ready-to-show', () => { if (!splash.isDestroyed()) splash.destroy(); });
 }
 
+// The window, in an app the `webllm` command had started without one.
+function openWindow() {
+  createWindow();
+  appBrowser.restore().catch(() => { /* opened again by hand */ });
+  if (!checkForUpdates) setupUpdates();
+}
+
 app.whenReady().then(() => {
+  remote.start().catch(() => { /* the setting says so */ });
   // An update brings a new extension too: refresh its folder on every start.
   if (PACKAGED) { try { syncExtension(); } catch (_) { /* set up later */ } }
-  startupUpdate().then(launch, () => launch(null));
+  if (BACKGROUND) launch(null);
+  else startupUpdate().then(launch, () => launch(null));
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 
 app.on('window-all-closed', () => {
+  if (cli.busy()) return; // a `webllm` in a terminal still works; it quits after that
   if (bridge) bridge.stop();
   app.quit();
 });

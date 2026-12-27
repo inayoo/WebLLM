@@ -174,7 +174,7 @@ window.LLM2ShellAutoRunAnyPrompt = function (target) {
 window.LLM2ShellFirstMessage = function (task, fileNames, prompt) {
   task = String(task || '').trim();
   var names = (fileNames || []).join(', ');
-  var gist = (task.replace(/\s*\(WebLLM[^)]*\)/g, '') || 'Look at ' + names).replace(/\s+/g, ' ').trim();
+  var gist = (task.replace(/\s*\[Earlier chat\][\s\S]*/, '').replace(/\s*\(WebLLM[^)]*\)/g, '') || 'Look at ' + names).replace(/\s+/g, ' ').trim();
   if (gist.length > 90) gist = gist.slice(0, 90).replace(/\s+\S*$/, '') + '…';
   return [
     'Task: ' + gist,

@@ -35,6 +35,10 @@ and hard to trip accidentally — not to make arbitrary commands safe.
   See `docs/KNOWN_ISSUES.md`.
 - **Network exposure.** The Bridge is loopback-only by design. Do not change it
   to bind `0.0.0.0` or put it behind a proxy.
+  The phone API is separate and off by default (see `docs/REMOTE_API.md`): it
+  listens on your network once you turn it on, over TLS with a pinned
+  certificate, for paired phones on private addresses. It shows only pages that
+  wait for a sign-in or a human check, and cannot run commands.
 
 ## Hardening checklist for users
 

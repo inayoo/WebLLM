@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require('events');
 const cp = require('child_process');
+const { commandEnv } = require('./ownPrograms');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -63,7 +64,7 @@ class CommandExecutor extends EventEmitter {
 
       const spawnOpts = {
         cwd: cwd || process.cwd(),
-        env: process.env,
+        env: commandEnv(),
         windowsHide: true
       };
 

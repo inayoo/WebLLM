@@ -343,6 +343,119 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
       expect(page.sent[0]).toMatch(/five[\s\S]*Background app 1 exited[\s\S]*crashed/);
     });
 
+    describe('a message of yours while a command runs', () => {
+      const ask = async (page, text) => { await page.request('queue', { text }); page.tick(); };
+
+      it('goes to DeepSeek right away, and the result follows once that is answered', async () => {
+        const { page, step, result, settle } = await agentic();
+        const id = step('npm test');
+        settle();
+        await ask(page, 'Which port will it use?');
+        expect(page.sent).toHaveLength(1);
+        expect(page.sent[0]).toMatch(/^Which port will it use\?\n+\(WebLLM note: your last command is still running, [^)]*\)$/);
+        page.tick();
+        expect(page.state()).toMatchObject({ queued: null, working: true });
+        // The command ends while DeepSeek answers: its result waits, and is not lost.
+        page.answering(true);
+        result(id, 'all passed\n');
+        settle();
+        expect(page.sent).toHaveLength(1);
+        page.addTurn('Which port will it use?', '<p>Port 3000.</p>');
+        page.answering(false);
+        settle();
+        expect(page.sent).toHaveLength(2);
+        expect(page.sent[1]).toContain('all passed');
+        expect(page.calls.filter((c) => c.type === 'awt:run.any')).toHaveLength(1);
+        expect(page.calls.filter((c) => c.type === 'awt:notice')).toEqual([]);
+        settle();
+        expect(page.state()).toMatchObject({ working: false });
+      });
+
+      it('goes along with the result of a quick command, and never over a draft of yours', async () => {
+        const { page, step, result, settle } = await agentic();
+        const id = step('Get-Date');
+        await ask(page, 'And then?');
+        expect(page.sent).toEqual([]);
+        result(id, 'today\n');
+        expect(page.sent).toHaveLength(1);
+        expect(page.sent[0]).toMatch(/^And then\?[\s\S]*today/);
+        settle();
+        const next = step('npm test');
+        settle();
+        page.input.value = 'my draft';
+        await ask(page, 'Not over it');
+        settle();
+        expect(page.sent).toHaveLength(1);
+        expect(page.input.value).toBe('my draft');
+        page.input.value = '';
+        settle();
+        expect(page.sent).toHaveLength(2);
+        expect(next).toBeTruthy();
+      });
+
+      it('runs a command DeepSeek answers with only after the one that runs, and holds what you write until then', async () => {
+        const { page, step, result, settle } = await agentic();
+        const id = step('npm test');
+        settle();
+        await ask(page, 'Also list the files');
+        page.addTurn('Also list the files', block('powershell', 'Get-ChildItem'));
+        settle();
+        const runs = () => page.calls.filter((c) => c.type === 'awt:run.any').map((c) => c.command);
+        expect(runs()).toEqual(['npm test']);
+        await ask(page, 'One more thing');
+        expect(page.sent).toHaveLength(1);
+        result(id, 'all passed\n');
+        for (let i = 0; i < 4; i++) page.tick();
+        expect(runs()).toEqual(['npm test', 'Get-ChildItem']);
+        const second = 'r' + (page.calls.indexOf(page.calls.findLast((c) => c.type === 'awt:run.any')) + 1);
+        result(second, 'a.txt\n');
+        settle();
+        const all = page.sent.slice(1).join('\n');
+        expect(all).toContain('One more thing');
+        expect(all.match(/all passed/g)).toHaveLength(1);
+        expect(all.match(/a\.txt/g)).toHaveLength(1);
+      });
+
+      it('waits for the message to go out when the command ends at that moment', async () => {
+        const { page, step, result, settle, lock } = await agentic();
+        const id = step('npm test');
+        settle();
+        lock(true);
+        page.win.setTimeout = (fn) => setTimeout(fn, 5); // the page takes its time
+        await ask(page, 'How long will it take?');
+        page.tick();
+        expect(page.state()).toMatchObject({ queued: { text: 'How long will it take?' } });
+        result(id, 'all passed\n');
+        page.tick();
+        expect(page.sent).toEqual([]);
+        expect(page.input.value).toContain('How long will it take?');
+        expect(page.input.value).not.toContain('all passed');
+        lock(false);
+        for (let i = 0; i < 20 && page.sent.length < 2; i++) { await new Promise((r) => setTimeout(r, 60)); settle(); }
+        expect(page.sent).toHaveLength(2);
+        expect(page.sent[0]).toContain('How long will it take?');
+        expect(page.sent[1]).toContain('all passed');
+      });
+
+      it('goes along with the result after all when DeepSeek does not take it in time', async () => {
+        const { page, step, result, settle, lock } = await agentic();
+        const id = step('npm test');
+        settle();
+        lock(true);
+        await ask(page, 'How long will it take?');
+        for (let i = 0; i < 60 && page.input.value; i++) { await new Promise((r) => setTimeout(r, 60)); settle(); }
+        expect(page.input.value).toBe('');
+        lock(false);
+        settle();
+        expect(page.sent).toEqual([]);
+        expect(page.state().queued).toMatchObject({ text: 'How long will it take?' });
+        result(id, 'all passed\n');
+        settle();
+        expect(page.sent).toHaveLength(1);
+        expect(page.sent[0]).toMatch(/^How long will it take\?[\s\S]*all passed/);
+      });
+    });
+
     // The page loads again, and Agentic comes back by itself.
     async function restart(store) {
       const page = setup({ store });
@@ -515,6 +628,25 @@ describe('DeepSeek profile on chat.deepseek.com markup', () => {
       await expect(reply).resolves.toMatchObject({ ok: true });
       expect(page.sent).toEqual(['Build it']);
     });
+  });
+
+  it('says when this account does not have the chat, but not when it is only signed out', async () => {
+    const check = async (answer) => {
+      const page = setup();
+      page.doc.querySelectorAll('[data-virtual-list-item-key]').forEach((n) => n.remove());
+      page.win.localStorage.setItem('userToken', JSON.stringify({ value: 'test-session' }));
+      let asked = 0;
+      page.win.fetch = () => { asked++; return Promise.resolve({ json: () => Promise.resolve(answer) }); };
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      for (let i = 0; i < 6; i++) { now += 9000; page.tick(); await new Promise((r) => setTimeout(r, 5)); }
+      page.tick();
+      clock.mockRestore();
+      expect(asked).toBeGreaterThan(1);
+      return page.state().missing;
+    };
+    expect(await check({ code: 0, data: { biz_code: 1, biz_msg: 'chat session not found', biz_data: null } })).toBe(true);
+    expect(await check({ code: 40003, msg: 'Authorization Failed', data: null })).toBe(false);
   });
 
   it('reads a background chat from DeepSeek’s own data: mirror, title and Agentic', async () => {

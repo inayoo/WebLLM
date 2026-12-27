@@ -80,7 +80,7 @@ function boot(options = {}) {
   if (options.appBrowser) {
     Object.assign(win.llm2shell, {
       appBrowserStart: () => { requests.push({ type: 'appBrowserStart' }); return Promise.resolve({ ok: true }); },
-      appBrowserOpen: (site) => { requests.push({ type: 'appBrowserOpen', site }); return Promise.resolve({ ok: true, tabId: 21 }); },
+      appBrowserOpen: (site, url) => { requests.push({ type: 'appBrowserOpen', site, ...(url ? { url } : {}) }); return Promise.resolve({ ok: true, tabId: 21 }); },
       appBrowserShow: (tabId, bounds) => { requests.push({ type: 'appBrowserShow', tabId, bounds }); return Promise.resolve({ ok: true }); },
       appBrowserNav: (tabId, action) => { requests.push({ type: 'appBrowserNav', tabId, action }); return Promise.resolve({ ok: true }); },
       appBrowserClose: (tabId) => { requests.push({ type: 'appBrowserClose', tabId }); return Promise.resolve({ ok: true }); },
@@ -88,6 +88,19 @@ function boot(options = {}) {
       onAppBrowser: (fn) => listeners.appBrowser.push(fn)
     });
   }
+  // DeepSeek chats kept on this PC.
+  if (options.saved) {
+    const find = (id) => options.saved.find((c) => c.id === id) || null;
+    Object.assign(win.llm2shell, {
+      savedChats: () => Promise.resolve(options.saved.map(({ messages, ...c }) => c)),
+      savedChat: (id) => Promise.resolve(find(id)),
+      savedChatAt: (site, url) => Promise.resolve((options.saved.find((c) => c.url === url) || {}).id || null),
+      savedChatPast: (site, chatId) => { requests.push({ type: 'savedChatPast', chatId }); return Promise.resolve(options.past || null); },
+      savedChatCarry: (id, tabId, reads) => { requests.push({ type: 'savedChatCarry', id, tabId, reads }); return Promise.resolve('\n\n[Earlier chat]\nWhat was saved.\n[End of earlier chat]'); },
+      savedChatRemove: (id) => { requests.push({ type: 'savedChatRemove', id }); options.saved = options.saved.filter((c) => c.id !== id); return Promise.resolve(true); }
+    });
+  }
+  Object.assign(win.llm2shell, options.api || {});
   win.eval(markdownSrc);
   win.eval(localSrc);
   win.eval(promptSrc);
@@ -1609,10 +1622,72 @@ describe('desktop app renderer', () => {
     const att = app.$('#composer-files .att.image');
     expect(att).not.toBeNull();
     expect(att.querySelector('img').getAttribute('src')).toBe('blob:preview');
-    expect(att.title).toMatch(/^pasted-.*\.png/);
+    expect(att.title).toMatch(/^\[image 1\] · /);
     expect(app.$('#btn-send').classList.contains('ready')).toBe(true);
     att.querySelector('.remove').click();
     expect(app.$('#composer-files').children).toHaveLength(0);
+    expect(app.$('#input').value).toBe('');
+  });
+
+  it('turns the phone API on only after asking, and shows the code to pair', async () => {
+    const now = { on: false, problem: '', port: 8799, addresses: ['192.168.1.20'], devices: [{ id: 'p', name: 'My phone', addedAt: 1 }] };
+    const calls = [];
+    const app = boot({ api: {
+      accounts: () => Promise.resolve({ available: true, saving: false, list: [] }), onAccounts: () => {},
+      remote: () => Promise.resolve({ ...now }), onRemote: () => {}, remoteSet: (on) => { calls.push(on); now.on = on; return Promise.resolve({ ...now }); },
+      remotePair: () => Promise.resolve({ code: '12345678', port: 8799, addresses: now.addresses, link: 'webllm-pair://x' }), remoteRemove: (id) => { calls.push(id); return Promise.resolve(true); }
+    } });
+    online(app);
+    await app.flush();
+    app.$('#btn-settings').click();
+    [...app.$$('button')].find((b) => b.textContent === 'Accounts').click();
+    const flip = () => app.$('[aria-label="Sign in from your phone"]');
+    flip().click();
+    expect(app.$('#modal').textContent).toContain('It cannot see your chats.');
+    expect(calls).toEqual([]);
+    app.dialogButton('Turn on').click();
+    await app.until(() => flip().getAttribute('aria-checked') === 'true');
+    expect(app.doc.body.textContent).toContain('On at 192.168.1.20, port 8799.');
+    [...app.$$('button')].find((b) => b.textContent === 'Pair a phone').click();
+    await app.until(() => /1234 5678/.test(app.$('#modal').textContent));
+    app.dialogButton('Copy link').click();
+    await app.until(() => app.requests.some((r) => r.type === 'copyText' && r.text === 'webllm-pair://x'));
+    app.$('[title="This phone can no longer connect"]').click();
+    expect(calls).toEqual([true, 'p']);
+  });
+
+  it('puts a pasted picture in the text as [image 1], and sends it under that name', async () => {
+    const app = boot();
+    online(app);
+    const input = app.$('#input');
+    const paste = () => {
+      const e = new app.win.Event('paste', { bubbles: true, cancelable: true });
+      e.clipboardData = { files: [new app.win.File(['png'], 'image.png', { type: 'image/png' })] };
+      input.dispatchEvent(e);
+    };
+    const type = (value) => { input.value = value; input.dispatchEvent(new app.win.Event('input', { bubbles: true })); };
+    const shown = () => [...app.$$('#composer-files .a-mark')].map((e) => e.textContent);
+    type('Compare');
+    paste();
+    paste();
+    expect(input.value).toBe('Compare [image 1] [image 2] ');
+    expect(shown()).toEqual(['image 1', 'image 2']);
+    // Backspace takes out a whole mark, and its picture with it.
+    type('Compare [image 1] [image 2]');
+    input.setSelectionRange(27, 27);
+    input.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    expect([input.selectionStart, input.selectionEnd]).toEqual([18, 27]);
+    type('Compare [image 1] ');
+    expect(shown()).toEqual(['image 1']);
+    // Undo brings both back.
+    type('Compare [image 1] [image 2]');
+    expect(shown()).toEqual(['image 1', 'image 2']);
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.actions('send').length === 1);
+    const { payload } = app.actions('send')[0];
+    expect(payload.text).toContain('Compare [image 1] [image 2]');
+    expect(payload.files.map((f) => f.name)).toEqual(['image-1.png', 'image-2.png']);
+    expect(shown()).toEqual([]);
   });
 
   it('opens the side panel on Environment by default and toggles it, remembering the choice', () => {
@@ -1767,6 +1842,33 @@ describe('desktop app renderer', () => {
     expect(app.$('.ctx-of').textContent).toBe('of 100K · 3%');
   });
 
+  it('never shows the instructions as a part of your first message, also while the page still draws it', async () => {
+    const app = boot();
+    online(app, [Object.assign({}, TABS[0], { agentic: true, briefs: true, chatId: 'new' }), TABS[1]]);
+    const task = 'Build a kanban board.\n\nThree columns.';
+    const whole = app.win.LLM2ShellFirstMessage(task, [], app.win.LLM2ShellAutoRunAnyPrompt('C:\\work', { task: true }));
+    app.$('#input').value = task;
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+    await app.until(() => app.actions('send').length === 1);
+    expect(app.actions('send')[0].payload).toMatchObject({ text: task, brief: true });
+    const words = () => app.$$('.chat-view:not([hidden]) .msg-user').map((n) => n.textContent.replace(/\s+/g, ''));
+    const steps = [];
+    for (let n = 7; n < whole.length; n += Math.max(9, Math.floor(whole.length / 90))) steps.push(whole.slice(0, n));
+    // From the start, only a later piece, on one line, and at last all of it.
+    for (const text of [...steps, whole.slice(140), whole.replace(/\s+/g, ' '), whole]) {
+      app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: true, messages: [{ id: 'u0', role: 'user', markdown: text, files: [], done: true }] });
+      expect(words()).toEqual(['Buildakanbanboard.Threecolumns.']);
+    }
+    expect(app.$('.sys .tag').textContent).toBe('Agent briefing sent');
+    // A chat opened later, cut off: not what this window sent, but still no instructions.
+    app.event({ type: 'chat.update', key: '1:11', chatId: 'c11', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: whole.slice(0, whole.indexOf('[Part 2') + 12), files: [], done: true }] });
+    app.$$('.tab-item').find((t) => t.textContent.includes('Trip ideas')).click();
+    expect(words()).toEqual(['Buildakanbanboard.Threecolumns.']);
+    // Your own message that only looks a little like it stays yours.
+    app.event({ type: 'chat.update', key: '1:11', chatId: 'c12', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Task: buy milk', files: [], done: true }] });
+    expect(words()).toEqual(['Task:buymilk']);
+  });
+
   it('shows DeepThink’s reasoning above the reply, and folds it away', () => {
     const app = boot();
     online(app);
@@ -1775,6 +1877,7 @@ describe('desktop app renderer', () => {
       { id: 'u0', role: 'user', markdown: 'Fix the dial', files: [], done: true }, reply()] });
     const think = () => app.$('.msg-model .think');
     expect(think().classList.contains('live')).toBe(true);
+    expect(think().classList.contains('closed')).toBe(false);
     expect(think().querySelector('.think-label').textContent).toBe('Thinking…');
     expect(think().querySelector('.think-body strong').textContent).toBe('too subtle');
     // It sits above the answer, which streams in under it.
@@ -1782,12 +1885,123 @@ describe('desktop app renderer', () => {
     expect(think().classList.contains('live')).toBe(false);
     expect(think().querySelector('.think-label').textContent).toBe('Thought for 12 seconds');
     expect(think().nextElementSibling.classList.contains('md')).toBe(true);
+    // With the answer it folded away by itself.
+    const open = () => [!think().classList.contains('closed'), think().querySelector('.think-act').textContent, think().querySelector('.think-head').getAttribute('aria-expanded')];
+    expect(open()).toEqual([false, 'Show', 'false']);
     think().querySelector('.think-head').click();
-    expect(think().classList.contains('closed')).toBe(true);
-    expect(think().querySelector('.think-head').getAttribute('aria-expanded')).toBe('false');
+    expect(open()).toEqual([true, 'Hide', 'true']);
+    // The chat is read again: what you chose stays.
+    const done = reply({ markdown: 'Raised their opacity.', done: true, thinkSecs: 12, thinkDone: true });
+    app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Fix the dial', files: [], done: true }, done] });
+    expect(open()).toEqual([true, 'Hide', 'true']);
+    think().querySelector('.think-head').click();
+    expect(open()).toEqual([false, 'Show', 'false']);
+    // Hidden while it thinks: the next reply's thinking comes hidden too.
+    const live = (id) => app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: true, messages: [reply({ id })] });
+    const last = () => app.$$('.msg-model .think').at(-1);
+    live('m2');
+    expect(last().classList.contains('closed')).toBe(false);
+    last().querySelector('.think-head').click();
+    live('m4');
+    expect(last().classList.contains('closed')).toBe(true);
     // A reply with no reasoning has no block.
     app.event({ type: 'chat.update', key: '1:10', chatId: 'c10', busy: false, messages: [{ id: 'm3', role: 'model', markdown: 'Hi', files: [], done: true }] });
-    expect(app.$$('.msg-model .think')).toHaveLength(1);
+    expect(app.$$('.msg-model .think')).toHaveLength(3);
+  });
+
+  describe('saved DeepSeek chats', () => {
+    const CHAT = 'https://chat.deepseek.com/a/chat/s/abc';
+    const list = (n = 1) => Array.from({ length: n }, (_, i) => ({ id: 'saved-' + i, site: 'deepseek', url: i ? CHAT + i : CHAT, title: 'Kanban', task: 'Build a board ' + i, cwd: 'C:\\work\\kanban', agentic: false, at: Date.now() - i * 3600000, count: 2,
+      messages: [{ n: 0, role: 'user', text: 'Build a board' }, { n: 1, role: 'model', text: 'Built **it**.' }, { n: 2, role: 'user', kind: 'result', text: 'ok' }] }));
+    const page = (over) => ({ key: '9:21', tabId: 21, title: 'New chat', site: 'deepseek', browser: 'WebLLM', chatId: 'new', url: 'https://chat.deepseek.com/', connected: true, ready: true, briefs: true, busy: false, agentic: false, allowAnyCommand: true, sessions: [], ...over });
+    const start = async (options) => {
+      const app = boot({ appBrowser: true, ...options });
+      online(app, []);
+      app.event({ type: 'extensions', extensions: [{ clientId: 9, browser: 'WebLLM' }] });
+      await app.flush();
+      return app;
+    };
+
+    it('lists them on the New chat screen, and deletes a copy only when you say so', async () => {
+      const app = await start({ saved: list(7) });
+      const rows = () => app.$$('.saved-title').map((n) => n.textContent);
+      expect(app.$('#saved').hidden).toBe(false);
+      expect(rows()).toHaveLength(5);
+      expect(app.$('.saved-open').textContent).toContain('kanban');
+      app.$('.saved-all').click();
+      expect(rows()).toHaveLength(7);
+      app.$$('.saved-remove')[1].click();
+      expect(app.requests.some((r) => r.type === 'savedChatRemove')).toBe(false);
+      app.$$('#modal button').find((b) => b.textContent === 'Delete').click();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'savedChatRemove')).toMatchObject({ id: 'saved-1' });
+      expect(rows()).not.toContain('Build a board 1');
+    });
+
+    it('opens one at its address, and shows it from DeepSeek when the account has it', async () => {
+      const app = await start({ saved: list() });
+      app.$('.saved-open').click();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'appBrowserOpen')).toMatchObject({ site: 'deepseek', url: CHAT });
+      expect(app.$('#saved').hidden).toBe(true);
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'abc', url: CHAT, title: 'Kanban' })] });
+      app.event({ type: 'chat.update', key: '9:21', chatId: 'abc', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Build a board', files: [], done: true }] });
+      await app.flush();
+      expect(app.$('.past')).toBeNull();
+      expect(app.$('.chat-view:not([hidden]) .bubble').textContent).toContain('Build a board');
+    });
+
+    it('goes on in a new chat when the account does not have it, with what was saved', async () => {
+      const app = await start({ saved: list() });
+      app.$('.saved-open').click();
+      await app.flush();
+      app.page({ tabId: 21, site: 'deepseek', url: 'https://chat.deepseek.com/', lost: CHAT });
+      app.event({ type: 'tabs', tabs: [page()] });
+      await app.flush();
+      await app.flush();
+      const past = () => app.$('.chat-view:not([hidden]) .past');
+      expect(past().querySelector('.bubble').textContent.trim()).toBe('Build a board');
+      expect(past().querySelector('.msg-model strong').textContent).toBe('it');
+      expect(past().querySelector('.past-line').textContent).toBe('This DeepSeek account does not have the chat above. It goes on in a new one.');
+      expect(app.$('#main').classList.contains('empty')).toBe(false);
+      await new Promise((r) => setTimeout(r, 400));
+      app.$('#input').value = 'Add a search box';
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(app.requests.find((r) => r.type === 'savedChatCarry')).toMatchObject({ id: 'saved-0', tabId: 21, reads: false });
+      expect(app.actions('send')[0].payload.text).toBe('Add a search box\n\n[Earlier chat]\nWhat was saved.\n[End of earlier chat]');
+      // The new chat: your message without what went along, under the saved part.
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'xyz', url: 'https://chat.deepseek.com/a/chat/s/xyz' })] });
+      app.event({ type: 'chat.update', key: '9:21', chatId: 'xyz', reset: true, busy: true, messages: [{ id: 'u0', role: 'user', markdown: 'Add a search box [Earlier chat] What was saved. [End of earlier chat]', files: [], done: true }] });
+      const bubbles = app.$$('.chat-view:not([hidden]) .bubble').map((b) => b.textContent.trim());
+      expect(bubbles).toEqual(['Build a board', 'Add a search box']);
+      // Only the first message takes it along.
+      app.$('#input').value = 'And a filter';
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'xyz', url: 'https://chat.deepseek.com/a/chat/s/xyz' })] });
+      app.$('#composer').dispatchEvent(new app.win.Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(app.actions('send')[1].payload.text).toBe('And a filter');
+    });
+
+    it('starts a new page when DeepSeek keeps showing the empty address', async () => {
+      const app = await start({ saved: list() });
+      app.$('.saved-open').click();
+      await app.flush();
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'abc', url: CHAT, missing: true })] });
+      await app.flush();
+      await app.flush();
+      expect(app.requests.find((r) => r.type === 'appBrowserNav')).toMatchObject({ tabId: 21, action: 'new' });
+      expect(app.$('.past-line')).not.toBeNull();
+    });
+
+    it('shows the earlier part above a chat that went on in a new one', async () => {
+      const app = await start({ saved: [], past: { id: 'saved-0', messages: list()[0].messages } });
+      app.event({ type: 'tabs', tabs: [page({ chatId: 'xyz', url: 'https://chat.deepseek.com/a/chat/s/xyz' })] });
+      app.event({ type: 'chat.update', key: '9:21', chatId: 'xyz', reset: true, busy: false, messages: [{ id: 'u0', role: 'user', markdown: 'Add a search box', files: [], done: true }] });
+      await app.flush();
+      expect(app.$('.chat-view').firstElementChild.classList.contains('past')).toBe(true);
+      expect(app.$('.past-line').textContent).toBe('The chat went on in a new one here.');
+    });
   });
 
   it('uses DeepSeek’s own token count for the context, with its 1M window', () => {

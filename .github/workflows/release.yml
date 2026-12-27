@@ -68,12 +68,25 @@ jobs:
           foreach ($file in $setup, "$setup.blockmap", 'dist/latest.yml') { if (-not (Test-Path $file)) { throw "Missing build output: $file" } }
           Start-Process -FilePath $setup -ArgumentList '/S' -Wait
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\WebLLM'
-          foreach ($file in 'WebLLM.exe', 'resources\app-update.yml', 'resources\app\desktop\main.js', 'resources\app\bridge\server.js', 'resources\app\browser\manifest.json', 'resources\app\node_modules\electron-updater\package.json') {
+          foreach ($file in 'WebLLM.exe', 'resources\app-update.yml', 'resources\app\desktop\main.js', 'resources\app\cli\bin\webllm.cmd', 'resources\app\bridge\server.js', 'resources\app\browser\manifest.json', 'resources\app\node_modules\electron-updater\package.json') {
             if (-not (Test-Path (Join-Path $dir $file))) { throw "Missing after install: $file" }
           }
           $installed = (Get-Content (Join-Path $dir 'resources\app\package.json') -Raw | ConvertFrom-Json).version
           if ($installed -ne $env:VERSION) { throw "Installed version is $installed, expected $env:VERSION." }
           "Installed WebLLM $installed."
+
+          # The webllm command, as a new terminal finds it.
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($userPath -split ';') -notcontains (Join-Path $dir 'resources\app\cli\bin')) { throw "The installer did not put webllm on the PATH: $userPath" }
+          $before = $env:Path
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $userPath
+          $said = WEBLLM --version
+          if ($said -ne $env:VERSION) { throw "webllm --version said '$said', expected $env:VERSION." }
+          # A folder nobody allowed commands in: it says so and stops there.
+          webllm -p hi 2>$null
+          if ($LASTEXITCODE -ne 2) { throw "webllm -p ended with $LASTEXITCODE, expected 2." }
+          $env:Path = $before
+          "webllm $said works from the PATH."
 
           $token = Join-Path $env:RUNNER_TEMP 'bridge-token'
           $env:ELECTRON_RUN_AS_NODE = '1'
@@ -93,6 +106,8 @@ jobs:
           Get-Process WebLLM -ErrorAction SilentlyContinue | Stop-Process -Force
           $uninstaller = Get-ChildItem $dir -Filter 'Uninstall WebLLM.exe' | Select-Object -First 1
           if ($uninstaller) { Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait; 'Uninstalled.' }
+          Start-Sleep -Seconds 5  # the uninstaller goes on in a copy of itself
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -match 'app\\cli\\bin') { throw 'Uninstalling left webllm on the PATH.' }
 
       - name: Publish the release
         shell: pwsh

@@ -267,6 +267,81 @@ the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
 
 All features are described in [Desktop app](#desktop-app) below.
 
+### 7. In a terminal
+
+The installer adds the command `webllm` (any case) for DeepSeek. Open a new
+terminal, go to a folder and type it:
+
+```powershell
+webllm                          # start a chat in this folder
+webllm "fix the failing tests"  # start with a task
+webllm -c                       # go on with the last chat here
+webllm -p "what does this do?"  # print the answer and exit
+webllm docs                     # the guide, with known issues
+```
+
+The message box stays on the last rows, also when you scroll up in the chat with
+the wheel or Page Up. Drag to select and copy, right-click to paste, Ctrl+click to
+open a link. When you leave, the chat stays in the terminal.
+
+DeepSeek runs commands by itself in the folder you are in; the first time in a
+folder, `webllm` asks if that is all right. It writes only inside that folder,
+unless the sandbox is off in WebLLM.
+
+If DeepSeek wants you to sign in or to confirm you are human, a small window
+opens. WebLLM itself does not have to be open.
+
+**Saved accounts.** The sign-in window, here and in the app, has the switch
+**Save email and password** (off at first). Accounts you sign in with are then
+offered the next time: click one and it fills in the fields, and you press Log
+in. The passwords are encrypted by Windows for your user, stay on this PC, and
+are never shown again. **Settings → Accounts** or `/accounts` removes one. This
+is for DeepSeek's email sign-in, not Google's or Apple's.
+
+**Your own harness.** `webllm --stream` lets a program of yours use DeepSeek with
+its own instructions, tools and rules, in JSON over stdin and stdout: see
+[Harness API](docs/HARNESS_API.md) and the example in `cli/examples/harness.js`.
+
+**From your phone.** **Settings → Accounts → Sign in from your phone** turns on an
+API with which a phone app can do the sign-ins and human checks that wait in
+WebLLM. It is off by default, and there is no such app yet: see
+[Phone API](docs/REMOTE_API.md).
+
+Type `/` for the commands, `@` to add a file and `!` to run a command yourself.
+Paste a picture with ctrl+v (alt+v where the terminal does not pass that on): it
+shows as `[image 1]` in your message, and goes along with it.
+Some of the commands:
+
+| Command | What it does |
+| --- | --- |
+| `/new`, `/resume` | A new chat, or an earlier one of any folder; it goes on in that folder |
+| `/think`, `/search` | DeepThink and web search, on or off; both start on |
+| `/compact` | Goes on in a new chat with a summary of this one |
+| `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |
+| `/review`, `/diff` | Looks for mistakes in your changes, or shows them |
+| `/attach` | Sends a file or picture along |
+| `/cd`, `/pwd` | Works in another folder, shows the one you are in |
+| `/apps` | What DeepSeek left running, to stop it |
+| `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
+| `/docs`, `/api`, `/help` | The guide with known issues, how to build on WebLLM, and the keys |
+
+The line under the message box shows DeepThink, Search, whether the sandbox is on
+(yellow), the folder's git branch and how many tokens the chat has left. While a command runs you can go on
+writing: DeepSeek answers, and the command's result follows.
+
+**Saved chats.** WebLLM keeps your DeepSeek chats on this PC, in
+`~\.WebLLM\chats`: the messages and a summary, one folder per chat. When the
+DeepSeek account you are signed in to does not have a chat, `/resume`,
+`webllm -c` and the app's list of saved chats show it from there, and it goes on
+in a new chat: your next message takes the summary and the last messages along.
+The app's **×** on a chat deletes the copy; so does deleting its folder.
+
+**Agents and scripts** use `webllm -p`. `webllm docs`
+([cli/GUIDE.md](cli/GUIDE.md)) has the exit codes, the JSON output and the
+known issues.
+
+`webllm --help` lists the options. From the source, run `cli\bin\webllm.cmd`.
+
 ### Updating
 
 **Installed app: automatic.** WebLLM checks GitHub Releases when it starts,
@@ -536,7 +611,8 @@ as soon as it runs.
   under the message box.
 - **Messages.** Press Enter to send; Gemini's reply streams in as it is
   written. Add files with **+**, by dropping them on the window, or by pasting
-  an image, which shows as a thumbnail (up to 10 files, 30 MB). The briefing
+  an image (up to 10 files, 30 MB). An image shows as a thumbnail and as
+  `[image 1]` in your text; taking out one takes out the other. The briefing
   and LLM2Shell's result notes are folded into short lines.
 - **Stop.** While Gemini is answering, or a command is running or on its way
   back, the send button becomes **Stop** (■) as long as the box is empty.
@@ -547,7 +623,9 @@ as soon as it runs.
   message (and any files) shows as the last message in the chat, with **Cancel**
   under it, and goes in front of the next result LLM2Shell sends back, so Gemini reads it
   with that step. If Gemini finishes without running anything else, the queued
-  message is sent on its own once Gemini is idle.
+  message is sent on its own once Gemini is idle. While a command has been
+  running for a moment, the message goes out right away: Gemini answers it, the
+  command keeps running, and its result follows.
 - **Workspace folder.** The folder under the message box (or `Ctrl+O`)
   picks a folder as the chat's workspace.
   The chat gets its own terminal session that starts in that folder, so the
@@ -787,7 +865,14 @@ desktop/                 Windows desktop app (Electron)
   main.js                window, bridge connection, file and notification access
   bridgeClient.js        desktop client for the bridge (token, reconnect, requests)
   preload.js             the API the sandboxed page gets
-  renderer/              index.html, styles.css, app.js, markdown.js
+  cliService.js          DeepSeek chats for the webllm command
+  renderer/              index.html, styles.css, app.js, markdown.js; need.html (sign-in window)
+cli/                     the webllm terminal command
+  webllm.js              options, print mode
+  tui.js                 the chat in the terminal; screen.js draws it
+  commands.js            the commands after "/"
+  GUIDE.md               the guide that `webllm docs` prints
+  path.ps1, installer.nsh  put webllm on the PATH, and take it off
 src/
   bridge/tools/                llm2shell tools: screenshot, attach, show, mcp
   bridge/mediaStore.js         media folder for tool files

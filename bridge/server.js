@@ -321,7 +321,7 @@ function createBridgeServer(options = {}) {
         case 'chat.update':
           if (client.role !== 'extension' || !Number.isInteger(msg.tabId)) return;
           broadcastDesktops({ type: 'chat.update', key: `${client.id}:${msg.tabId}`, reset: msg.reset === true,
-            chatId: msg.chatId, messages: msg.messages || [], busy: msg.busy === true });
+            chatId: msg.chatId, messages: msg.messages || [], busy: msg.busy === true, whole: msg.whole === true });
           return;
 
         case 'tab.notice':

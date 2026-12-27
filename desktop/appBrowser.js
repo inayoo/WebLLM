@@ -14,6 +14,9 @@
  *   keeps drawing once Windows' occlusion check is off (see OCCLUSION_SWITCH).
  */
 
+const path = require('path');
+const { WATCH, fillScript } = require('./accounts');
+
 const PARTITION = 'persist:webllm-app';
 // Where a new chat starts on each site that can run in the app.
 const SITE_URLS = {
@@ -25,6 +28,8 @@ const SITE_URLS = {
 // What a page may ask for. Everything else (camera, location, notifications…)
 // is refused without asking.
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+// A site that sends you from a chat to its start page this soon does not have it.
+const LOST_MS = 25000;
 // How long a page stays off its sign-in address before you count as signed in.
 const SIGNED_IN_MS = 1200;
 // The size chats lay out at while they wait off the screen.
@@ -32,6 +37,16 @@ const PARK_SIZE = { width: 1200, height: 860 };
 // The app sets this before it starts: without it Windows reports the helper
 // window as covered and Chromium stops drawing it.
 const OCCLUSION_SWITCH = ['disable-features', 'CalculateNativeWinOcclusion'];
+// The small window a page opens in by itself when it needs you (the `webllm`
+// command: a sign-in, a human check). The page fills it under its title.
+const POPUP = { width: 460, height: 660, head: 56, edge: 8, row: 40 };
+// Where a site takes an email and a password on its own address: those can be
+// kept and filled in.
+const FORM_PATHS = { deepseek: /^\/sign_in\b/ };
+const WORLD = 1001; // the app's own scripts in a page, out of reach of the page's
+function signInForm(site, url) {
+  try { return sameSite(site, url) && Boolean(FORM_PATHS[site]) && FORM_PATHS[site].test(new URL(url).pathname); } catch (_) { return false; }
+}
 
 function parkPosition(displays) {
   const left = Math.min(0, ...displays.map((d) => d.bounds.x));
@@ -56,6 +71,16 @@ const SIGN_IN_PATHS = {
   claude: /^\/(login|signup|magic-link)\b/,
   deepseek: /^\/(sign_in|sign_up|forgot_password)\b/
 };
+// The addresses that are a chat, not a site's start page.
+const CHAT_PATHS = {
+  gemini: /^\/app\/[\w-]+/,
+  chatgpt: /^\/c\/[\w-]+/,
+  claude: /^\/chat\/[\w-]+/,
+  deepseek: /^\/a\/chat\/s\/[\w-]+/
+};
+function isChat(site, url) {
+  try { return Boolean(CHAT_PATHS[site]) && CHAT_PATHS[site].test(new URL(url).pathname); } catch (_) { return false; }
+}
 // What the page wants from you before its chat can go on: 'signin' (its own
 // sign-in page, or one it sent you to), 'human' (Cloudflare's check in front
 // of the site), or ''.
@@ -83,17 +108,22 @@ function validBounds(b) {
  * @param {() => object|null} deps.getWindow  the app's main window
  * @param {(state: object) => void} deps.emit  page changes, for the panel
  * @param {object} [deps.store]  { read(): Array, write(list) } for chats kept across restarts
+ * @param {object} [deps.accounts]  the saved sign-ins (accounts.js)
  */
-function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
+function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon, accounts }) {
   const { session, WebContentsView, BrowserWindow, screen, shell } = electron;
-  const views = new Map(); // tabId (webContents id) -> { view, site }
+  // tabId (webContents id) -> { view, site, own, popup }. own: a chat of the
+  // `webllm` command, not one of the app's: it is not reopened at the next
+  // start, and outlives the main window.
+  const views = new Map();
   let quitting = false; // the app is closing: the saved chats stay as they are
+  let kept = false; // the app's own chats were opened: only then is the list theirs to write
 
   // The open chats, by site and address, for the next start.
   function persist() {
-    if (!store || quitting) return;
+    if (!store || quitting || !kept) return;
     const list = [];
-    for (const { site, home } of views.values()) list.push({ site, url: home });
+    for (const { site, home, own } of views.values()) if (!own) list.push({ site, url: home });
     try { store.write(list); } catch (_) { /* kept next time */ }
   }
   // Follows one page: where its chat is (a sign-in page is not it), and when
@@ -103,19 +133,29 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const url = wc.getURL();
     if (pageNeeds(entry.site, url, '') === 'signin') {
       entry.signin = true;
+      if (signInForm(entry.site, url)) watchForm(entry, wc); else entry.typed = null;
       clearTimeout(entry.settled);
       entry.settled = null;
       return;
     }
     if (!sameSite(entry.site, url)) return;
-    if (!entry.signin) { entry.home = url; return; }
+    if (isChat(entry.site, url)) entry.lost = '';
+    if (!entry.signin) {
+      if (!isChat(entry.site, url) && isChat(entry.site, entry.home) && Date.now() < entry.until) entry.lost = entry.home;
+      entry.home = url;
+      return;
+    }
     // A page can pass through the site on its way to signing in: wait a moment.
     if (entry.settled) return;
     entry.settled = setTimeout(() => {
       entry.settled = null;
       if (wc.isDestroyed()) return;
       entry.signin = false;
-      const go = (e, page) => page.loadURL(e.home).catch(() => { /* reported through the page state */ });
+      save();
+      // It worked: now it may be kept, if you asked for that.
+      if (entry.typed && accounts && accounts.saving()) accounts.save({ site: entry.site, ...entry.typed });
+      entry.typed = null;
+      const go = (e, page) => { e.until = Date.now() + LOST_MS; return page.loadURL(e.home).catch(() => { /* reported through the page state */ }); };
       if (entry.home !== wc.getURL()) go(entry, wc);
       for (const other of views.values()) {
         const page = other.view.webContents;
@@ -127,8 +167,84 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
       }
     }, SIGNED_IN_MS);
   }
+  // While saving is on: what you sign in with, held until it has worked.
+  async function watchForm(entry, wc) {
+    if (!accounts || !accounts.saving() || entry.watch) return;
+    const mine = entry.watch = {};
+    try {
+      for (;;) {
+        const got = await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: WATCH }]);
+        if (entry.watch !== mine || !got) return;
+        entry.typed = accounts.saving() && got.password ? { email: String(got.email), password: String(got.password) } : null;
+        if (!accounts.saving() || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) break;
+      }
+    } catch (_) { /* the page went away */ }
+    if (entry.watch === mine) entry.watch = null;
+  }
+  // Puts a saved account into the sign-in page. You press its button yourself.
+  async function fill(tabId, id) {
+    const entry = views.get(tabId);
+    const wc = entry && entry.view.webContents;
+    if (!wc || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) return { ok: false, message: 'The sign-in page is not open.' };
+    const account = accounts && accounts.open(id);
+    if (!account || account.site !== entry.site) return { ok: false, message: 'That account could not be read. Sign in yourself, and save it again.' };
+    return signIn(tabId, account.email, account.password);
+  }
+  // The same with an email and a password you typed on your phone.
+  async function signIn(tabId, email, password) {
+    const entry = views.get(tabId);
+    const wc = entry && entry.view.webContents;
+    if (!wc || wc.isDestroyed() || !signInForm(entry.site, wc.getURL())) return { ok: false, message: 'The sign-in page is not open.' };
+    let done = false;
+    try { done = await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: fillScript(new URL(SITE_URLS[entry.site]).hostname, email, password) }]); } catch (_) { /* said below */ }
+    if (done !== true) return { ok: false, message: 'The page does not show its email and password fields.' };
+    wc.focus();
+    return { ok: true };
+  }
+  // Saving was turned on or off, or an account came or went.
+  function accountsChanged() {
+    for (const entry of views.values()) {
+      const wc = entry.view.webContents;
+      if (wc.isDestroyed()) continue;
+      if (!accounts.saving()) entry.typed = null;
+      if (signInForm(entry.site, wc.getURL())) watchForm(entry, wc);
+      headPopup(entry);
+    }
+  }
+  // Forgets a site's sign-in here, and shows its pages as they are then: they
+  // ask you to sign in, and go back to their chats after it.
+  async function signOut(site) {
+    if (!SITE_URLS[site]) return { ok: false, message: 'That AI cannot run inside the app yet.' };
+    const started = await start();
+    if (!started.ok) return started;
+    const at = new URL(SITE_URLS[site]);
+    const domain = at.hostname.split('.').slice(-2).join('.');
+    try {
+      // Asked for by domain, Electron leaves out the cookies of one host only.
+      const mine = (await ses.cookies.get({})).filter((c) => ('.' + c.domain).endsWith('.' + domain));
+      for (const c of mine) await ses.cookies.remove((c.secure ? 'https://' : 'http://') + c.domain.replace(/^\./, '') + c.path, c.name);
+      await ses.clearStorageData({ origin: at.origin, storages: ['localstorage', 'indexdb', 'cachestorage', 'serviceworkers'] });
+    } catch (error) { return { ok: false, message: 'Could not sign out: ' + (error && error.message) }; }
+    save();
+    for (const entry of views.values()) {
+      const wc = entry.view.webContents;
+      if (entry.site !== site || wc.isDestroyed()) continue;
+      entry.typed = null;
+      wc.reload();
+    }
+    return { ok: true };
+  }
+  // The browser writes a sign-in to disk only some time later. Do it now: it
+  // must outlast a crash or a power cut.
+  function save() {
+    try {
+      ses.flushStorageData();
+      ses.cookies.flushStore().catch(() => { /* written later, as usual */ });
+    } catch (_) { /* the same */ }
+  }
   // Reopens the chats that were open when the app last closed.
   async function restore() {
+    quitting = false;
     let list = [];
     try { list = (store && store.read()) || []; } catch (_) { list = []; }
     const opened = [];
@@ -192,7 +308,19 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (main && !main.isDestroyed()) { try { main.contentView.removeChildView(entry.view); } catch (_) {} }
     const h = parking();
     h.contentView.addChildView(entry.view);
-    entry.view.setBounds({ x: 0, y: 0, width: PARK_SIZE.width, height: PARK_SIZE.height });
+    entry.view.setBounds({ x: 0, y: 0, ...(entry.fit || PARK_SIZE) });
+  }
+
+  // ------------------------------------- for a phone (remoteAccess.js)
+  const contents = (tabId) => (views.has(tabId) ? views.get(tabId).view.webContents : null);
+  const size = (tabId) => { const { width, height } = views.has(tabId) ? views.get(tabId).view.getBounds() : PARK_SIZE; return { width, height }; };
+  // A page that is out of sight takes the size of the phone's screen, and with
+  // null its own again. One you look at here stays as it is.
+  function fit(tabId, to) {
+    const entry = views.get(tabId);
+    if (!entry) return;
+    entry.fit = to;
+    if (shown !== tabId && !entry.popup && !entry.view.webContents.isDestroyed()) entry.view.setBounds({ x: 0, y: 0, ...(to || PARK_SIZE) });
   }
 
   function report(tabId, extra) {
@@ -203,15 +331,16 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const nav = wc.navigationHistory || wc;
     follow(entry, wc);
     persist();
+    headPopup(entry);
     emit({
       tabId, site: entry.site, url: wc.getURL(), title: wc.getTitle(), loading: wc.isLoading(),
-      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()),
+      needs: pageNeeds(entry.site, wc.getURL(), wc.getTitle()), lost: entry.lost, own: entry.own, popup: Boolean(entry.popup), form: signInForm(entry.site, wc.getURL()),
       canGoBack: Boolean(nav.canGoBack && nav.canGoBack()), canGoForward: Boolean(nav.canGoForward && nav.canGoForward())
     });
   }
 
   // A new chat on the site, or (url) a chat it had open before.
-  async function open(site, at) {
+  async function open(site, at, { own = false } = {}) {
     if (!SITE_URLS[site]) return { ok: false, message: 'That AI cannot run inside the app yet.' };
     const url = at && sameSite(site, at) ? at : SITE_URLS[site];
     const started = await start();
@@ -222,18 +351,21 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (view.setBorderRadius) view.setBorderRadius(12); // as the panel and window around it
     const wc = view.webContents;
     const tabId = wc.id;
-    views.set(tabId, { view, site, home: url, signin: false, settled: null });
+    if (!own) kept = true;
+    views.set(tabId, { view, site, home: url, signin: false, settled: null, until: Date.now() + LOST_MS, lost: '', own, popup: null, watch: null, typed: null, fit: null });
     // Links that open a new window go to the user's browser.
     wc.setWindowOpenHandler(({ url: target }) => {
       if (/^https?:\/\//i.test(target)) shell.openExternal(target);
       return { action: 'deny' };
     });
     const update = () => report(tabId);
-    ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'].forEach((name) => wc.on(name, update));
+    ['did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'].forEach((name) => wc.on(name, update));
+    wc.on('did-navigate', () => { const entry = views.get(tabId); if (entry) entry.watch = null; update(); }); // a new page: nothing listens in it yet
     wc.on('destroyed', () => {
       const gone = views.get(tabId);
       if (gone) clearTimeout(gone.settled);
       views.delete(tabId);
+      if (gone) shutPopup(gone);
       if (shown === tabId) shown = null;
       persist();
       emit({ tabId, closed: true });
@@ -247,7 +379,8 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   // Show one chat over the panel (bounds in the main window), or none.
   function show(tabId, bounds) {
     const main = getWindow();
-    const want = tabId != null && views.has(tabId) ? tabId : null;
+    // A page in its own small window stays there.
+    const want = tabId != null && views.has(tabId) && !views.get(tabId).popup ? tabId : null;
     const rect = validBounds(bounds);
     if (shown != null && (shown !== want || !rect)) { park(shown); shown = null; }
     if (want == null || !rect || !main || main.isDestroyed()) return { ok: want != null };
@@ -261,6 +394,75 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     return { ok: true };
   }
 
+  function shutPopup(entry) {
+    const own = entry.popup;
+    entry.popup = null;
+    if (own && !own.isDestroyed()) own.destroy();
+  }
+  // The head of the small window, over a sign-in form: the accounts to fill
+  // in, and if this one is to be kept.
+  function headPopup(entry) {
+    const own = entry.popup;
+    const wc = entry.view.webContents;
+    if (!own || own.isDestroyed() || wc.isDestroyed()) return;
+    const offer = Boolean(accounts && accounts.available() && signInForm(entry.site, wc.getURL()));
+    const list = offer ? accounts.list(entry.site).map(({ id, email }) => ({ id, email })) : [];
+    const head = POPUP.head + (offer ? POPUP.row : 0) + (list.length ? POPUP.row : 0);
+    entry.view.setBounds({ x: POPUP.edge, y: head, width: POPUP.width - 2 * POPUP.edge, height: POPUP.height - head - POPUP.edge });
+    own.webContents.send('need:accounts', { offer, list, saving: offer && accounts.saving() });
+  }
+  // Opens a page in a small window of its own, in the middle of the screen and
+  // over other programs. onClosed: you closed it without finishing.
+  function popup(tabId, title, onClosed) {
+    const entry = views.get(tabId);
+    if (!entry) return { ok: false, message: 'That page is no longer open.' };
+    if (entry.popup) return { ok: true };
+    if (shown === tabId) shown = null;
+    const own = new BrowserWindow({
+      width: POPUP.width, height: POPUP.height, useContentSize: true, center: true, show: false,
+      resizable: false, minimizable: false, maximizable: false, fullscreenable: false, alwaysOnTop: true,
+      frame: false, title, icon, backgroundColor: '#282a2c',
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, 'needPreload.js') }
+    });
+    entry.popup = own;
+    for (const w of [getWindow(), host]) {
+      if (w && !w.isDestroyed()) { try { w.contentView.removeChildView(entry.view); } catch (_) {} }
+    }
+    own.contentView.addChildView(entry.view);
+    const ipc = own.webContents.ipc;
+    ipc.on('need:ready', () => headPopup(entry));
+    ipc.on('need:fill', (_event, id) => { fill(tabId, String(id || '')); });
+    ipc.on('need:saving', (_event, on) => { if (accounts) accounts.setSaving(on === true); });
+    // The page moves back out of the window before it goes, or it would go too.
+    const putAway = () => {
+      if (entry.popup !== own) return;
+      entry.popup = null;
+      if (!entry.view.webContents.isDestroyed()) { park(tabId); report(tabId); }
+      if (onClosed) onClosed();
+    };
+    own.on('close', putAway);
+    own.on('closed', putAway);
+    // Its close button (need.js). A page that closes itself would skip 'close'.
+    own.webContents.on('did-navigate-in-page', () => { if (!own.isDestroyed()) own.close(); });
+    own.loadFile(path.join(__dirname, 'renderer', 'need.html'), { query: { title, host: new URL(SITE_URLS[entry.site]).hostname } })
+      .catch(() => { /* the page itself is what matters */ });
+    own.show();
+    own.focus();
+    entry.view.webContents.focus();
+    report(tabId);
+    return { ok: true };
+  }
+  // Puts the page back out of sight: it has what it needed.
+  function closePopup(tabId) {
+    const entry = views.get(tabId);
+    if (!entry || !entry.popup) return;
+    const own = entry.popup;
+    entry.popup = null;
+    park(tabId);
+    if (!own.isDestroyed()) own.destroy();
+    report(tabId);
+  }
+
   function navigate(tabId, action) {
     const entry = views.get(tabId);
     if (!entry) return { ok: false, message: 'That page is no longer open.' };
@@ -269,6 +471,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     if (action === 'back' && nav.canGoBack()) nav.goBack();
     else if (action === 'forward' && nav.canGoForward()) nav.goForward();
     else if (action === 'reload') wc.reload();
+    else if (action === 'new') { entry.until = 0; entry.lost = ''; wc.loadURL(SITE_URLS[entry.site]).catch(() => { /* reported through the page state */ }); }
     else if (action === 'external') {
       const url = wc.getURL();
       if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -280,7 +483,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
     const entry = views.get(tabId);
     if (!entry) return { ok: false, message: 'That page is no longer open.' };
     if (shown === tabId) shown = null;
-    for (const w of [getWindow(), host]) {
+    for (const w of [getWindow(), host, entry.popup]) {
       if (w && !w.isDestroyed()) { try { w.contentView.removeChildView(entry.view); } catch (_) {} }
     }
     entry.view.webContents.close();
@@ -290,23 +493,25 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store }) {
   function list() {
     return [...views.keys()].map((tabId) => {
       const wc = views.get(tabId).view.webContents;
-      const site = views.get(tabId).site;
+      const { site, own, popup: small } = views.get(tabId);
       const url = wc.isDestroyed() ? '' : wc.getURL();
       const title = wc.isDestroyed() ? '' : wc.getTitle();
-      return { tabId, site, url, title, needs: pageNeeds(site, url, title) };
+      return { tabId, site, url, title, needs: pageNeeds(site, url, title), lost: views.get(tabId).lost, own, popup: Boolean(small), form: signInForm(site, url) };
     });
   }
 
   // When the main window goes, the chats in the app go with it; they come
-  // back at the next start.
+  // back at the next start. Those of the `webllm` command go on.
   function closeAll() {
     quitting = true;
-    for (const tabId of [...views.keys()]) close(tabId);
+    for (const [tabId, entry] of [...views]) if (!entry.own) close(tabId);
+    // Closed pages take a moment to go; only the command's are still wanted.
+    if ([...views.values()].some((entry) => entry.own)) return;
     if (host && !host.isDestroyed()) host.destroy();
     host = null;
   }
 
-  return { start, open, restore, show, navigate, close, list, closeAll, has: (tabId) => views.has(tabId) };
+  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, signIn, accountsChanged, signOut, contents, size, fit, has: (tabId) => views.has(tabId) };
 }
 
-module.exports = { createAppBrowser, sameSite, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };
+module.exports = { createAppBrowser, sameSite, signInForm, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

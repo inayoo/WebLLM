@@ -9,6 +9,7 @@
  */
 
 const cp = require('child_process');
+require('./ownPrograms'); // git itself, not one that lies in the folder
 
 function git(args, cwd) {
   return new Promise((resolve) => {

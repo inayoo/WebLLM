@@ -1,0 +1,6 @@
+#!/bin/sh
+# webllm for Git Bash and other shells; webllm.cmd is the one for Windows.
+dir=$(cd "$(dirname "$0")" && pwd)
+exe="$dir/../../../../WebLLM.exe"
+[ -f "$exe" ] || exe="$dir/../../node_modules/electron/dist/electron.exe"
+ELECTRON_RUN_AS_NODE=1 exec "$exe" "$dir/../webllm.js" "$@"

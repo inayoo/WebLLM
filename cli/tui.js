@@ -17,7 +17,7 @@ const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
 const { OLD, connect, trusted, trust, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
-const { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
+const { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
   ['enter', 'send, also while a command runs; while DeepSeek writes, it waits'],
@@ -139,7 +139,7 @@ class Tui {
       ...point('It can be wrong, also when it says that something works.'),
       ...point('If DeepSeek wants a sign-in or a check that you are human, a small window opens.'),
       ...point('Agents and scripts: use webllm -p "task". webllm docs tells you how.'),
-      ...wrap(st.dim('Guide and known issues: /docs or ' + DOCS), max, { first: '  ', rest: '  ' }), ''];
+      ...wrap(st.dim('Guide and known issues: /docs · API: /api · ' + DOCS), max, { first: '  ', rest: '  ' }), ''];
   }
 
   async start() {
@@ -611,8 +611,8 @@ class Tui {
         browse(this.state.url);
         script.note('Opened in your browser. It shows the chat if you are signed in there.');
         return;
-      case 'docs': {
-        const text = fs.readFileSync(path.join(__dirname, 'GUIDE.md'), 'utf8');
+      case 'docs': case 'api': {
+        const text = docs(name === 'api' || /^api$/i.test(rest) ? 'api' : 'guide');
         script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, this.st).map((l) => '  ' + l), '']), '']);
         return;
       }

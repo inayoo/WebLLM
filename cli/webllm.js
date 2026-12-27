@@ -19,6 +19,7 @@ const tty = require('tty');
 const { styles, clean } = require('./text');
 const { OLD, connect, trusted, trust } = require('./client');
 const { readFiles } = require('./files');
+const { docs } = require('./commands');
 const { Tui } = require('./tui');
 
 const VERSION = require('../package.json').version;
@@ -32,6 +33,7 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   webllm login               sign in to DeepSeek
   webllm logout              sign out, to use another account
   webllm docs                the guide: known issues, and how agents use this
+  webllm docs api            the API for a phone app: sign-ins and human checks
 
   -p, --print                answer on stdout, then exit
       --json                 with -p: one JSON object with the answer
@@ -85,6 +87,7 @@ function parseArgs(argv) {
     }
   }
   if (o.words.length === 1 && /^(login|logout|help|version|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
+  if (/^docs api$/i.test(o.words.join(' '))) { o.docs = 'api'; o.words = []; }
   o.prompt = o.words.join(' ').trim();
   return o;
 }
@@ -209,7 +212,7 @@ async function main(argv) {
   const o = parseArgs(argv);
   if (o.help) { process.stdout.write(USAGE); return 0; }
   if (o.version) { console.log(VERSION); return 0; }
-  if (o.docs) { process.stdout.write(fs.readFileSync(path.join(__dirname, 'GUIDE.md'), 'utf8')); return 0; }
+  if (o.docs) { process.stdout.write(docs(o.docs === 'api' ? 'api' : 'guide')); return 0; }
   if (o.login) return login();
   if (o.logout) return logout();
   let cwd = path.resolve(o.cwd || '.');

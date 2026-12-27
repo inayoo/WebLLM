@@ -471,6 +471,29 @@ describe('the chat’s window', () => {
     fs.rmSync(here, { recursive: true, force: true });
   });
 
+  it('has the guide and the whole phone API, within any window', () => {
+    const guide = chat();
+    guide.tui.command('docs');
+    expect(guide.printed.join('\n')).toContain('Known issues');
+    for (const columns of [140, 80, 50]) {
+      const t = chat({ columns });
+      const put = [];
+      t.tui.script.put = (fn) => put.push(...fn());
+      t.tui.command('api');
+      t.tui.command('docs', 'api');
+      const text = put.join(' ').replace(/\s+/g, ' ');
+      for (const words of ['Phone API', 'fingerprint', 'webllm-pair://', 'not_waiting', 'Drags', 'An example']) expect(text.split(words).length).toBeGreaterThan(2);
+      expect(Math.max(...put.map(width))).toBeLessThan(columns);
+    }
+    // All that the app answers to is in it.
+    const root = path.join(__dirname, '..');
+    const code = fs.readFileSync(path.join(root, 'desktop', 'remoteAccess.js'), 'utf8') + fs.readFileSync(path.join(root, 'desktop', 'pageControl.js'), 'utf8');
+    const api = fs.readFileSync(path.join(root, 'docs', 'REMOTE_API.md'), 'utf8');
+    const named = [...code.matchAll(/new ApiError\(\d+, '(\w+)'|is\('[A-Z]+', '([^']+)'\)|case '(\w+)':|say\(\w+, \{ type: '(\w+)'|msg\.type === '(\w+)'/g)].map((m) => m.slice(1).find(Boolean));
+    expect(named.length).toBeGreaterThan(20);
+    for (const name of named) expect(api).toContain(name);
+  });
+
   it('says which folder you are in, also while DeepSeek works', () => {
     const t = chat();
     t.tui.command('pwd');
@@ -628,6 +651,8 @@ describe('the webllm command', () => {
     const guide = fs.readFileSync(path.join(__dirname, '../cli/GUIDE.md'), 'utf8');
     for (const words of ['## For agents and scripts', '## Known issues', '--json', 'Exit codes']) expect(guide).toContain(words);
     expect(parseArgs(['docs']).docs).toBe(true);
+    expect(parseArgs(['docs', 'API'])).toMatchObject({ docs: 'api', prompt: '' });
+    expect(parseArgs(['docs', 'api', 'page'])).toMatchObject({ prompt: 'docs api page' });
     expect(parseArgs(['-p', '-q', 'hi'])).toMatchObject({ print: true, quiet: true, prompt: 'hi' });
     // The app is built from cli/**; no rule may leave the guide out.
     const { files } = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).build;
@@ -636,7 +661,7 @@ describe('the webllm command', () => {
   });
   it('ships with the app, and its launcher finds the app’s program', () => {
     const root = path.join(__dirname, '..');
-    expect(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).build.files).toContain('cli/**/*');
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).build.files).toEqual(expect.arrayContaining(['cli/**/*', 'docs/REMOTE_API.md']));
     const cmd = fs.readFileSync(path.join(root, 'cli/bin/webllm.cmd'), 'utf8');
     // <install>\resources\app\cli\bin -> <install>\WebLLM.exe
     expect(path.win32.join('C:\\W\\resources\\app\\cli\\bin', /%~dp0(\S+WebLLM\.exe)/.exec(cmd)[1])).toBe('C:\\W\\WebLLM.exe');

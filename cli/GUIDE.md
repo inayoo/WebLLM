@@ -79,6 +79,12 @@ DeepSeek account you are signed in to does not have the chat, it goes on in a ne
 one that gets the summary with your next message. Delete a chat's folder to
 forget it.
 
+## Your own phone app
+
+WebLLM has an API with which a phone app can do the sign-ins and human checks
+that wait on this computer. It is off until you turn it on in **Settings →
+Accounts**. `/api` or `webllm docs api` has all of it.
+
 ## In the chat
 
 While a command runs you can write: DeepSeek answers, and the command's result

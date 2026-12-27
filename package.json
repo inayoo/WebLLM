@@ -68,6 +68,7 @@
       "bridge/mcp.example.json",
       "browser/**/*",
       "cli/**/*",
+      "docs/REMOTE_API.md",
       "webllm-home/**/*",
       "src/**/*"
     ],

@@ -32,12 +32,16 @@ const COMMANDS = [
   { name: 'open', detail: 'Open this chat in your browser', also: ['browser'] },
   { name: 'status', detail: 'Chat, folder, settings and context', also: ['context', 'usage'] },
   { name: 'docs', detail: 'The guide, with known issues', also: ['issues', 'guide'] },
+  { name: 'api', detail: 'The API for a phone app: sign-ins and human checks' },
   { name: 'login', detail: 'Open DeepSeek’s sign-in window' },
   { name: 'logout', detail: 'Sign out of DeepSeek, to use another account' },
   { name: 'accounts', detail: 'Saved sign-ins, and forget one', also: ['account'] },
   { name: 'help', detail: 'Keys and commands', also: ['keys'] },
   { name: 'exit', detail: 'Leave', also: ['quit'] }
 ];
+// What /docs and /api show, and webllm docs prints.
+const DOCS = { guide: path.join(__dirname, 'GUIDE.md'), api: path.join(__dirname, '..', 'docs', 'REMOTE_API.md') };
+const docs = (which) => fs.readFileSync(DOCS[which], 'utf8');
 const command = (name) => COMMANDS.find((c) => c.name === name || (c.also || []).includes(name)) || null;
 
 // What to offer for the letters typed so far: names that start with them,
@@ -98,4 +102,4 @@ async function diff(cwd, st) {
   return lines.length ? { lines } : { note: 'Nothing changed since the last commit.' };
 }
 
-module.exports = { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote };
+module.exports = { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote };

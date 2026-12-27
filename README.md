@@ -318,7 +318,7 @@ Some of the commands:
 | `/cd`, `/pwd` | Works in another folder, shows the one you are in |
 | `/apps` | What DeepSeek left running, to stop it |
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
-| `/docs`, `/help` | The guide with known issues, and the keys |
+| `/docs`, `/api`, `/help` | The guide with known issues, the [phone API](docs/REMOTE_API.md), and the keys |
 
 The line under the message box shows DeepThink, Search, whether the sandbox is on
 (yellow), the folder's git branch and how many tokens the chat has left. While a command runs you can go on

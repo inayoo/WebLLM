@@ -132,7 +132,7 @@
   }
   function onTick() {
     noteReplyEnd();
-    if (!state.autoRun) { try { checkLoop(); checkFailedSend(); } catch (e) { /* the next tick retries */ } }
+    if (!state.autoRun) { try { checkLoop(); checkFailedSend(); checkUnanswered(); } catch (e) { /* the next tick retries */ } }
     // Let pageMain.js run the page's own due timers and frames too.
     if (state.config.mirror && tabHidden()) {
       try { window.postMessage({ source: 'llm2shell', type: 'pump' }, '*'); } catch (e) {}
@@ -1045,6 +1045,7 @@
     resetModesForNavigation();
     var autoSend = state.autoSend;
     var pending = autoSend && autoSend.pending;
+    if (state.foreign && pending && pending.reqId === rec.reqId) { autoSend.pending = null; state.held.push(rec); return; }
     if (!pending || !pending.reqId || pending.reqId !== rec.reqId) {
       // It finished while another message was on its way: it goes next.
       if (autoSend && rec.reqId && autoSend.wanted[rec.reqId]) { delete autoSend.wanted[rec.reqId]; state.held.push(rec); }
@@ -1077,6 +1078,7 @@
       appendOut('[LLM2Shell] ' + message + '\n', 'stdout');
       if (/^Sent /.test(message)) {
         if (!state.held.length) state.heldSince = 0;
+        noteSent({ recs: recs, queued: queued, text: typed ? typed.expected : '', files: typed ? typed.attachments : 0 });
       } else {
         // Not delivered: keep it, and send it once the AI can take it. When
         // our own text is still in the box, that is what gets sent.
@@ -1111,14 +1113,16 @@
 
     var extras = recs.reduce(function (all, r) { return all.concat(r.attachments || []); }, []);
     // Every result in full, for a message that is all text.
-    function asText() { return recs.map(function (r) { return autoOutputFor(r); }).join('\n\n'); }
+    function asText() { return recs.map(function (r) { return r.as === 'note' ? refusedNote(r) : autoOutputFor(r); }).join('\n\n'); }
+    // A site that refused a result gets it once more without files.
+    var bare = recs.some(function (r) { return r.as; });
     function asFiles() { return recs.reduce(function (all, r) { return all.concat(resultFiles(r)); }, []); }
 
     // Preferred: attach the report as a .md file with a one-line note, the
     // way a person would drop a file into Gemini, followed by any files an
     // LLM2Shell tool returned (screenshots, attached files, MCP images). If
     // Gemini does not take the report, fall back to pasting it as text.
-    if (config.attachResults && !state.resultsAsText && window.DataTransfer && window.File) {
+    if (config.attachResults && !state.resultsAsText && !bare && window.DataTransfer && window.File) {
       var files = asFiles().concat(queuedFileObjects(queued));
       var resultName = files[0].name;
       attachFiles(files, composer, input, config, function (attached, failed, aborted) {
@@ -1153,8 +1157,8 @@
     // Results as text (your choice in WebLLM's settings, or a site without
     // file uploads): the report is typed in. Pictures a tool returned, such
     // as a screenshot, still go as files where the site takes them.
-    var pictures = state.resultsAsText && config.attachResults && window.DataTransfer && window.File
-      ? recs.reduce(function (all, r) { return all.concat(resultFiles(r).slice(1)); }, []).concat(queuedFileObjects(queued)) : [];
+    var pictures = (state.resultsAsText || bare) && config.attachResults && window.DataTransfer && window.File
+      ? recs.reduce(function (all, r) { return r.as ? all : all.concat(resultFiles(r).slice(1)); }, []).concat(queuedFileObjects(queued)) : [];
     if (pictures.length) {
       attachFiles(pictures, composer, input, config, function (attached, failed, aborted) {
         if (state.autoSend !== autoSend || autoSend.pending !== pending) return;
@@ -1237,7 +1241,7 @@
   function flushHeld() {
     var autoSend = state.autoSend;
     var config = state.config.autoSend;
-    if (!autoSend || (!state.held.length && !state.draft) || autoSend.pending || state.aside || (state.autoRun && state.autoRun.pending)) return;
+    if (!autoSend || state.foreign || (!state.held.length && !state.draft) || autoSend.pending || state.aside || (state.autoRun && state.autoRun.pending)) return;
     // It waits only until your message from in between is answered.
     if (state.asideAt && geminiBusy()) state.heldSince = Date.now(); else state.asideAt = 0;
     tellHeld();
@@ -1261,6 +1265,7 @@
           if (ok) {
             state.draft = null;
             if (!state.held.length) state.heldSince = 0;
+            noteSent({ recs: draft.recs, text: draft.text, files: draft.attachments });
             appendOut('[LLM2Shell] ' + draft.done + '\n', 'stdout');
             saveHeld();
           } else {
@@ -1414,6 +1419,7 @@
     reportTabState(true);
   }
   function flushQueueIfIdle() {
+    if (state.foreign) return;
     sendAside();
     if (state.aside) return;
     if (!hasQueue() || !state.config.mirror) { queueIdleTicks = 0; return; }
@@ -1440,6 +1446,8 @@
     var before = document.querySelectorAll(userSelector).length;
     var files = config.attachment ? composer.querySelectorAll(config.attachment).length : 0;
     var clicks = 0;
+    state.replyBefore = lastReplyKey();
+    noteOwn(readInput(input));
     // Gemini empties the text box the moment it sends, so a cleared box means
     // sent (attachment previews can linger a moment). Files leaving the box
     // mean sent too: clicking again would send the text on its own. Never
@@ -1872,6 +1880,7 @@
     noteReplyEnd();
     checkLoop();
     checkFailedSend();
+    checkUnanswered();
     checkLostStep();
     var autoRun = state.autoRun;
     if (!autoRun || autoRun.pending) return;
@@ -1886,6 +1895,8 @@
     if (!response || autoRun.seen.has(response) || loopHeld(response)) return;
     var replyKey = responseKey(response);
     if (replyKey && autoRun.seenKeys && autoRun.seenKeys.has(replyKey)) { autoRun.seen.add(response); return; }
+    // Only the answer to a message from this PC runs.
+    if (!answersOwn(response, replyKey)) { autoRun.candidate = null; return; }
 
     if (autoRun.unrestricted && stillDrawing(autoRun, response, replyKey)) { autoRun.candidate = null; return; }
 
@@ -2132,8 +2143,10 @@
   // (a result can say "failed").
   function siteWords(turn) {
     var about = turn.cloneNode(true);
-    about.querySelectorAll(state.config.mirror.userText).forEach(function (n) { n.remove(); });
-    return (about.textContent || '').trim();
+    var all = state.config.answersAll;
+    about.querySelectorAll(all ? all.message : state.config.mirror.userText).forEach(function (n) { n.remove(); });
+    // Not the "2 / 3" between the versions of an edited message.
+    return (about.textContent || '').replace(/\d+\s*\/\s*\d+/g, '').trim();
   }
   // DeepSeek can refuse a message for good, such as in a long chat left alone
   // for a week. It only says so on its page, so the app passes it on, once.
@@ -2143,8 +2156,309 @@
     if (!state.config.refusedSend.test(words)) { state.refusedSend = null; return; }
     if (state.refusedSend === words) return;
     state.refusedSend = words;
+    if (state.outgoing) return; // checkUnanswered says so
     // Old news when the chat is only being opened.
     if (now - state.lastSentAt < 60000) loopNotice(ai() + ' did not take your message: ' + words.slice(0, 240));
+  }
+
+  // --------------------------------------------- where a message comes from
+  // Whoever is signed in to your account in another browser can write in your
+  // chats, and the AI would answer with commands for this PC. So WebLLM keeps,
+  // for each chat, which messages were sent from here: by the app, the
+  // terminal, or typed on this very page. Before a command runs, the site's own
+  // copy of the chat is compared with that. One message from elsewhere stops
+  // everything in the chat, because what it says can also work on later
+  // answers: no command runs and nothing is sent until you say it was you.
+  // What a chat already held when WebLLM first saw it is taken as it is.
+  var ORIGINS_KEY = 'chatOrigins';
+  var ORIGINS_KEEP = 300;
+  var origins = { chat: null, ids: null, waiting: [], loading: false };
+  var ownTexts = []; // sent from this page since it opened
+  // Letters and digits only: a site can change spaces and signs.
+  function squashed(text) { return String(text || '').normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '') || String(text || '').replace(/\s+/g, '') || '(only files)'; }
+  function noteOwn(text) {
+    if (!state.config.history) return;
+    text = squashed(text);
+    ownTexts = ownTexts.concat(text).slice(-60);
+    followOrigins();
+    origins.waiting = origins.waiting.concat(text).slice(-10);
+    saveOrigins();
+  }
+  // Typed on the page: only a real key or click counts, which nobody can send
+  // from another browser.
+  function noteTyped(event) {
+    if (!event.isTrusted || !state.config || !state.config.history || (event.type === 'keydown' && event.key !== 'Enter')) return;
+    if (event.target && event.target.nodeType === 1 && insidePanel(event.target)) return;
+    var composer = activeComposer();
+    document.querySelectorAll('textarea').forEach(function (box) {
+      var files = composer && composer.contains(box) && composer.querySelector(state.config.autoSend.attachment);
+      if (!insidePanel(box) && (box.value.trim() || files) && origins.waiting.indexOf(squashed(box.value)) === -1) noteOwn(box.value);
+    });
+  }
+  document.addEventListener('keydown', noteTyped, true);
+  document.addEventListener('click', noteTyped, true);
+  function saveOrigins() {
+    var id = origins.chat;
+    if (!origins.ids || !id || id === 'new') return;
+    var mine = { at: Date.now(), ids: Object.keys(origins.ids), waiting: origins.waiting };
+    try {
+      chrome.storage.local.get([ORIGINS_KEY], function (r) {
+        var all = (r && r[ORIGINS_KEY]) || {};
+        all[id] = mine;
+        var keys = Object.keys(all).sort(function (a, b) { return all[b].at - all[a].at; });
+        keys.slice(ORIGINS_KEEP).forEach(function (k) { delete all[k]; });
+        var next = {};
+        next[ORIGINS_KEY] = all;
+        chrome.storage.local.set(next);
+      });
+    } catch (e) { /* not an extension */ }
+  }
+  // The record of the chat this page shows now.
+  function followOrigins() {
+    var id = chatIdFromUrl();
+    if (origins.chat === id) return;
+    // A new chat got its address: its messages so far are those from here.
+    var began = origins.chat === 'new' && origins.waiting.length ? origins.waiting : null;
+    var own = origins = { chat: id, ids: id === 'new' ? {} : null, waiting: began || [], loading: false, began: Boolean(began) };
+    state.foreign = null;
+    if (id === 'new') return;
+    own.loading = true;
+    try {
+      chrome.storage.local.get([ORIGINS_KEY], function (r) {
+        var saved = ((r && r[ORIGINS_KEY]) || {})[id];
+        own.loading = false;
+        if (!saved) return;
+        own.ids = {};
+        (saved.ids || []).forEach(function (k) { own.ids[k] = 1; });
+        own.waiting = (saved.waiting || []).concat(own.waiting).slice(-10);
+      });
+    } catch (e) { own.loading = false; }
+  }
+  // Compares the site's copy of the chat with the record.
+  function checkOrigins() {
+    if (!state.config.history) return;
+    followOrigins();
+    var id = origins.chat;
+    if (id === 'new' || origins.loading || stored.chatId !== id || !stored.turns || stored.failed) return;
+    var yours = stored.turns.filter(function (t) { return t.user; });
+    if (!origins.ids) {
+      origins.ids = {};
+      // Not seen before. One that began here has only messages from here.
+      var here = origins.began && yours[0] && origins.waiting.indexOf(squashed(yours[0].markdown)) !== -1;
+      if (!here) yours.forEach(function (t) { if (origins.waiting.indexOf(squashed(t.markdown)) === -1) origins.ids[t.key] = 1; });
+    }
+    var before = Object.keys(origins.ids).length;
+    var other = null;
+    yours.forEach(function (t) {
+      if (origins.ids[t.key]) return;
+      var at = origins.waiting.indexOf(squashed(t.markdown));
+      if (at === -1) { other = t; return; }
+      origins.waiting.splice(at, 1);
+      origins.ids[t.key] = 1;
+    });
+    if (Object.keys(origins.ids).length !== before || !origins.saved) { origins.saved = true; saveOrigins(); }
+    if (other) blockForeign(other.markdown || (other.files || []).join(', '));
+    else if (state.foreign && state.foreign.stored) state.foreign = null; // deleted, or another branch is shown
+  }
+  function blockForeign(text, unsure) {
+    if (state.foreign) return;
+    state.foreign = { chat: chatIdFromUrl(), text: String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200) || 'a message without text', stored: !unsure };
+    if (state.autoRun) state.autoRun.candidate = null;
+    appendOut('[WebLLM] ' + foreignText() + '\n', 'stderr');
+    reportTabState(true);
+  }
+  function foreignText() {
+    return 'A message in this chat was not sent from this PC: "' + state.foreign.text + '". WebLLM runs and sends nothing here until you say that it was you.';
+  }
+  // Is this reply the answer to a message from here? False also while that is
+  // not known yet.
+  function answersOwn(response, replyKey) {
+    if (!state.config.history) return true;
+    checkOrigins();
+    if (state.foreign) return false;
+    if (!stored.failed && chatIdFromUrl() !== 'new') {
+      var list = stored.chatId === chatIdFromUrl() && stored.turns ? stored.turns : [];
+      for (var i = list.length - 1; i > 0; i--) {
+        if (chatIdFromUrl() + ':' + list[i].key !== replyKey) continue;
+        for (var j = i - 1; j >= 0; j--) if (list[j].user) return Boolean(origins.ids && origins.ids[list[j].key]);
+        return false;
+      }
+      // Its copy does not have the reply yet: it is asked again.
+      var autoRun = state.autoRun;
+      if (!autoRun.origin || autoRun.origin.response !== response) autoRun.origin = { response: response, at: Date.now() };
+      if (Date.now() - autoRun.origin.at < DRAW_MS) { if (Date.now() - stored.at > 1000) stored.at = 0; refreshHistory(); return false; }
+    }
+    // The site gives no copy: the message above the reply on the page counts.
+    var cfg = state.config.mirror;
+    var asked = null;
+    document.querySelectorAll(cfg.user).forEach(function (turn) { if (turn.compareDocumentPosition(response) & 4) asked = turn; });
+    var text = asked ? (asked.querySelector(cfg.userText) || asked).textContent : '';
+    if (asked && ownTexts.indexOf(squashed(text)) !== -1) return true;
+    blockForeign(text, true);
+    return false;
+  }
+  // It was you. What was answered so far does not run anymore; what follows does.
+  function trustChat() {
+    if (!state.foreign) return;
+    var list = stored.chatId === chatIdFromUrl() && stored.turns ? stored.turns : [];
+    origins.ids = origins.ids || {};
+    list.forEach(function (t) { if (t.user) origins.ids[t.key] = 1; });
+    state.foreign = null;
+    saveOrigins();
+    if (state.autoRun) { state.autoRun.candidate = null; markAllReplies(state.autoRun); }
+    reportTabState(true);
+  }
+  function markAllReplies(autoRun) {
+    var replies = Array.from(document.querySelectorAll(state.config.autoRun.response));
+    if (historyMode()) replies.push(storedReply());
+    autoRun.seenKeys = autoRun.seenKeys || new Set();
+    replies.filter(Boolean).forEach(function (reply) {
+      autoRun.seen.add(reply);
+      var key = responseKey(reply);
+      if (key) autoRun.seenKeys.add(key);
+    });
+  }
+
+  // ------------------------------------------------ the AI's last word
+  // Where the AI answers every message (config.answersAll), it always has the
+  // last word. When a message WebLLM sent is still the last one and nothing is
+  // being written, it did not arrive, whatever the page looks like. WebLLM
+  // then sends it again: as it was when the site was only busy, and a result
+  // the site refuses as text, then without its output. What still does not
+  // arrive is shown as not sent, so no chat waits for an answer that never comes.
+  var REFUSED_MS = 2000;  // the page says why: let it settle
+  var LOST_MS = 20000;    // it says nothing: then its own data is asked
+  var LOST_LONG_MS = 60000;
+  var RESEND_TRIES = 2;
+  function noteSent(message) {
+    if (!state.config.answersAll) return;
+    state.unsent = null;
+    state.outgoing = Object.assign({ at: Date.now(), chat: chatIdFromUrl(), tries: 0, quiet: 0, checks: 0, reply: state.replyBefore }, message);
+    if (message.recs) state.outgoing.tries = Math.max.apply(null, message.recs.map(function (r) { return r.tries || 0; }));
+  }
+  function checkUnanswered() {
+    var out = state.outgoing;
+    if (state.unsent && geminiBusy()) state.unsent = null; // a new try is being answered
+    if (state.unsent && state.unsent.chat !== chatIdFromUrl()) state.unsent = null;
+    if (!out) return;
+    var now = Date.now();
+    var id = chatIdFromUrl();
+    if (out.chat === 'new') out.chat = id;
+    if (out.chat !== id) { state.outgoing = null; return; } // you went to another chat
+    if (out.again) {
+      if (now < out.again || humanCheck()) return;
+      out.again = 0;
+      sendAgain(out);
+      return;
+    }
+    if (geminiBusy() || humanCheck() || state.aside || (state.autoSend && state.autoSend.pending)) { out.quiet = 0; out.checks = 0; return; }
+    var cfg = state.config;
+    var turns = document.querySelectorAll(cfg.mirror.turn);
+    var last = turns[turns.length - 1];
+    var yours = last && last.matches(cfg.mirror.user) ? last : null;
+    // A reply that was not there before: answered.
+    if (last && !yours && (!out.reply || lastReplyKey() !== out.reply)) { state.outgoing = null; return; }
+    if (!out.quiet) out.quiet = now;
+    out.checks++;
+    var quiet = out.checks > 3 ? now - out.quiet : 0; // a page that was asleep gets a moment
+    if (yours && yours.querySelector(cfg.retrySend)) {
+      // Its retry button is checkFailedSend's, until that has tried enough.
+      if (state.failedSend && state.failedSend.told) notTaken(out, siteWords(yours), true);
+      return;
+    }
+    var words = yours ? siteWords(yours) : '';
+    if (/[^\W\d_]{3}/.test(words)) {
+      // Still the message from before: the page may not show the new one yet.
+      if (quiet < (yours === state.refusedTurn ? 4 * REFUSED_MS : REFUSED_MS)) return;
+      state.refusedTurn = yours;
+      notTaken(out, words);
+      return;
+    }
+    if (quiet < LOST_MS) return;
+    // Nothing on the page. Its data knows whether the message is there.
+    if (cfg.history && id !== 'new') {
+      if (stored.chatId !== id || stored.at < out.quiet + LOST_MS) { stored.at = 0; refreshHistory(); return; }
+      var end = !stored.failed && stored.turns && stored.turns[stored.turns.length - 1];
+      if (end && !end.user) {
+        var mine = stored.turns.filter(function (t) { return t.user; }).pop();
+        // Answered after all, or being answered: only the page is behind.
+        if (!end.done || (mine && out.text && squashed(mine.markdown) === squashed(out.text))) {
+          if (end.done) state.outgoing = null;
+          return;
+        }
+      } else if (quiet < LOST_LONG_MS) return; // it has the message: it may still answer
+    } else if (quiet < LOST_LONG_MS) return;
+    notTaken(out, '');
+  }
+  function lastReplyKey() {
+    var cfg = state.config.mirror;
+    if (!cfg || !cfg.key) return '';
+    var turns = document.querySelectorAll(cfg.turn);
+    for (var i = turns.length - 1; i >= 0; i--) if (!turns[i].matches(cfg.user)) return turns[i].getAttribute(cfg.key) || '';
+    return '';
+  }
+  function notTaken(out, words, tried) {
+    var why = words.replace(/\s+/g, ' ').slice(0, 160).replace(/[.\s]+$/, '');
+    var said = why ? ' (' + why + ')' : '';
+    var what = out.recs ? 'the result' : 'your message';
+    var cfg = state.config;
+    out.quiet = 0;
+    out.checks = 0;
+    out.why = why;
+    // Said about the message itself, so the same once more would not help.
+    var refused = /violat|terms|polic|sensitive|invalid|too long|unsupported|not support|unavailable with|file limit|content/i.test(why);
+    var final = (cfg.refusedSend && cfg.refusedSend.test(why)) || /limit reached|suspended|quota/i.test(why);
+    if (!final && !refused && !tried && out.tries < RESEND_TRIES) {
+      out.tries++;
+      out.again = Date.now() + (why ? 10000 * out.tries : 0);
+      loopNotice(ai() + ' did not take ' + what + said + ', so WebLLM sends it again' + (why ? ' in ' + 10 * out.tries + ' seconds' : '') + '.');
+    } else if (!final && out.recs && state.autoSend && !out.recs.every(function (r) { return r.as === 'note'; })) {
+      // The output itself, or its file, is what the site refuses.
+      var as = out.files ? 'text' : 'note';
+      out.recs.forEach(function (r) { r.as = r.as === 'text' ? 'note' : as; r.refused = why; r.tries = 0; });
+      out.tries = 0;
+      out.again = Date.now();
+      out.dropFiles = true;
+      loopNotice(ai() + ' did not take the result' + said + ', so WebLLM sends it ' + (out.recs[0].as === 'text' ? 'as text.' : 'without the output.'));
+    } else {
+      state.outgoing = null;
+      state.unsent = { chat: chatIdFromUrl(), why: ai() + ' did not take ' + what + said + '. It is not answered.' };
+    }
+    reportTabState(true);
+  }
+  function sendAgain(out) {
+    if (out.recs) {
+      state.outgoing = null;
+      out.recs.forEach(function (r) { r.tries = out.tries; });
+      if (out.queued) restoreQueue({ text: out.queued.text, files: out.dropFiles ? [] : out.queued.files });
+      state.held = out.recs.concat(state.held);
+      state.heldSince = state.heldSince || Date.now();
+      saveHeld();
+      flushHeld();
+      return;
+    }
+    out.at = Date.now();
+    sendFromDesktop(out.text, out.list, function (reply) {
+      if (reply.ok) return;
+      state.outgoing = null;
+      state.unsent = { chat: chatIdFromUrl(), why: ai() + ' did not take your message. ' + (reply.message || '') };
+      reportTabState(true);
+    }, 1, 0, out.tries);
+  }
+  // A result whose output the site does not take: the AI goes on without it.
+  function refusedNote(rec) {
+    return '### LLM2Shell result\n\n**Status:** ' + (rec.timedOut ? 'timed out' : rec.exitCode === 0 ? 'success' : 'failed') +
+      (rec.exitCode != null ? ' · **Exit code:** ' + rec.exitCode : '') + '\n\nThe command ran, but this site refused the message with its output' +
+      (rec.refused ? ' ("' + rec.refused + '")' : '') + ', so the output is not here. Do not print the same again. ' +
+      'If you need it, look at a small part of it, count or filter the lines, or do the step another way.';
+  }
+  function whoseTurn() {
+    if (state.foreign || state.unsent || humanCheck()) return 'you';
+    if (geminiBusy()) return 'ai';
+    var autoRun = state.autoRun;
+    if (state.held.length || state.draft || state.aside || (state.outgoing && state.outgoing.again) ||
+        (state.autoSend && state.autoSend.pending) || (autoRun && (autoRun.pending || autoRun.candidate))) return 'app';
+    return state.outgoing ? 'ai' : '';
   }
 
   // Some models (DeepSeek) sometimes write their own built-in tool-call
@@ -3548,7 +3862,14 @@
   function tabState() {
     return {
       // Gemini answering, or a command running or on its way back to it.
-      working: geminiBusy() || Boolean((state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending) || state.held.length || state.draft || state.aside),
+      working: geminiBusy() || Boolean((state.outgoing && state.outgoing.again) || (state.autoSend && state.autoSend.pending) || (state.autoRun && state.autoRun.pending) || state.held.length || state.draft || state.aside),
+      // Whose turn it is: the AI's, WebLLM's (a command runs, or its result is
+      // on its way), yours, or nobody's.
+      turn: whoseTurn(),
+      // Why the AI did not take your last message, after all that could be tried.
+      unsent: state.unsent ? state.unsent.why : '',
+      // A message in this chat that was not sent from this PC.
+      foreign: state.foreign ? state.foreign.text : '',
       queued: queuedNow(),
       model: currentModel(),
       resultsAsText: Boolean(state.resultsAsText),
@@ -3599,6 +3920,8 @@
     });
   }
   function pageProblem() {
+    if (state.foreign) return foreignText();
+    if (state.unsent) return state.unsent.why;
     if (humanCheck()) return ai() + ' asks you to confirm that you are human. Do that on its page, and the chat goes on.';
     if (!findInput()) {
       if (!mirror.noInputSince) mirror.noInputSince = Date.now();
@@ -3851,7 +4174,7 @@
     if (!state.config.mirror) return;
     var fromStore = historyMode();
     var full = fullMode();
-    if (fromStore || full) refreshHistory();
+    if (fromStore || full) { refreshHistory(); checkOrigins(); }
     if (fromStore && !stored.turns) return;
     var whole = full && stored.turns && stored.chatId === chatIdFromUrl();
     // Moving between the drawn page and the stored chat sends everything again.
@@ -3924,7 +4247,9 @@
     return out;
   }
 
-  function sendFromDesktop(text, files, respond, tries, wait) {
+  // `again`: how many times this message went out before.
+  function sendFromDesktop(text, files, respond, tries, wait, again) {
+    if (state.foreign) { respond({ ok: false, message: foreignText(), code: 'foreign' }); return; }
     if (!tries) text = withHiddenNote(text);
     var config = state.config.autoSend;
     var input = findInput();
@@ -3932,13 +4257,13 @@
     if (!composer) {
       // A page that just opened may still be building its message box; in a
       // background tab that can take much longer.
-      if ((tries || 0) < (tabHidden() ? 150 : 25)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1, wait); }, 200); return; }
+      if ((tries || 0) < (tabHidden() ? 150 : 25)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1, wait, again); }, 200); return; }
       respond({ ok: false, message: 'The ' + ai() + ' message box was not found.' });
       return;
     }
     // A new chat's first message can arrive while the answer to the briefing
     // is still closing on the page: wait for it.
-    if (wait > 0 && composer.querySelector(config.busy)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1, wait - 1); }, 250); return; }
+    if (wait > 0 && composer.querySelector(config.busy)) { later(function () { sendFromDesktop(text, files, respond, (tries || 0) + 1, wait - 1, again); }, 250); return; }
     if (composer.querySelector(config.busy)) { respond({ ok: false, message: ai() + ' is still answering. Wait for it, or press Stop.' }); return; }
     if (composer.querySelector(config.attachment)) {
       respond({ ok: false, message: ai() + ' already has a file in its message box. Send or remove it in the browser first.' });
@@ -3983,7 +4308,7 @@
         if (!uploading && button && button.offsetParent !== null && !button.matches(':disabled, [aria-disabled="true"]')) {
           if (settle > 0) { settle--; later(submit, 250); return; }
           pressSend(composer, input, config, function (ok) {
-            if (ok) clearRestoredDraft(text);
+            if (ok) { clearRestoredDraft(text); noteSent({ text: text, list: files, files: attachments, tries: again || 0 }); }
             respond(ok ? { ok: true, message: note || '' } :
               { ok: false, message: ai() + ' did not take the message after several tries. It is in the ' + ai() + ' tab; press Send there.' });
             later(updateMirror, 300);
@@ -4063,6 +4388,7 @@
       state.autoSend.pending = null;
       if (stopped.indexOf('step') === -1) stopped.push('step');
     }
+    if (state.outgoing) state.outgoing = null;
     saveStep(null);
     if (state.held.length || state.draft) { dropHeld(); if (stopped.indexOf('step') === -1) stopped.push('step'); }
     if (!stopped.length) return { ok: false, message: ai() + ' is not working on anything right now.' };
@@ -4094,6 +4420,11 @@
         sendFromDesktop(first, payload.files, done, 0, payload.wait === true ? 80 : 0);
         return;
       }
+      // You say that the messages from elsewhere in this chat are yours.
+      case 'trust':
+        trustChat();
+        done({ ok: true });
+        return;
       case 'stop':
         done(stopWork());
         return;
@@ -4291,7 +4622,7 @@
           updateMirror();
           reportTabState();
           scanMedia();
-          if (!state.autoRun) checkFailedSend();
+          if (!state.autoRun) { checkFailedSend(); checkUnanswered(); }
           flushHeld();
           flushQueueIfIdle();
         } catch (e) { /* a page update mid-read; try again next tick */ }

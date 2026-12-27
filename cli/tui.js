@@ -18,7 +18,7 @@ const { Editor, readKeys, imageMark } = require('./editor');
 const { OLD, connect, trusted, trust, setting, set, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { logo } = require('./logo');
-const { whale, SIZES } = require('./whale');
+const { whale, COLUMNS, BODY, SPLASH_MS, HOP_MS } = require('./whale');
 const { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -46,6 +46,7 @@ const STUCK_MS = 60000; // the same while the page says that DeepSeek works
 const CLIPBOARD_MS = 5000;
 const ASLEEP_MS = 45000; // the whale falls asleep when nothing happens for this long
 const BRANCH_MS = 2000;
+const QUICK_MS = 50; // between two pictures while it blows or jumps
 const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
 const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
 const DOCS = 'https://github.com/inayoo/WebLLM#7-in-a-terminal';
@@ -136,14 +137,14 @@ class Tui {
   // which emits 'resize' when it has.
   look() { if (typeof this.out._refreshSize === 'function') { try { this.out._refreshSize(); } catch (_) { /* the size stays */ } } }
   // An empty window with what you should know.
-  fresh(notes = true) {
+  fresh({ notes = false, name = true } = {}) {
     this.screen.clear();
-    this.screen.print([], () => (notes ? this.welcome() : this.banner(false)));
+    this.screen.print([], () => (name ? this.welcome(notes) : this.banner(notes)));
     this.screen.redraw();
   }
   // The name in large letters above it, as large as the window has room for.
-  welcome() {
-    const text = this.banner(true);
+  welcome(notes = true) {
+    const text = this.banner(notes);
     const room = this.screen.height - text.length - BOX_ROWS;
     for (const size of ['large', 'small']) {
       const art = logo(size, this.st).map((l) => '  ' + l);
@@ -189,7 +190,7 @@ class Tui {
     this.status = 'Starting';
     clearTimeout(this.resizing);
     this.resizing = null;
-    this.fresh();
+    this.fresh({ notes: true });
     this.draw();
     // A chat you pick has its own folder; without one it is this folder.
     if (this.options.resume === 'pick' && await this.resume()) {
@@ -348,6 +349,7 @@ class Tui {
     this.branch = gitBranch(this.cwd);
     this.working = null;
     this.need = '';
+    if (msg.ok) this.play('hop');
     if (this.compacting) { this.compacted(msg); return; }
     if (msg.stopped) script.note('Stopped.');
     else if (!msg.ok) {
@@ -419,6 +421,7 @@ class Tui {
 
   // -------------------------------------------------------------- messages
   submit(text, files, shown = text) {
+    this.play('splash');
     const before = this.summary ? 'Where we are, summed up from our earlier chat:\n\n' + this.summary + '\n\nMy next message:\n\n' : '';
     this.summary = '';
     const own = before + (this.ran.length ? this.ran.map((r) => 'I ran `' + r.command + '` in ' + this.cwd + ':\n```\n' + r.output + '\n```').join('\n\n') + '\n\n' : '');
@@ -528,7 +531,7 @@ class Tui {
   }
 
   // Leaves this chat behind, for a new or an earlier one.
-  leaveChat({ notes = false } = {}) {
+  leaveChat({ name = false } = {}) {
     this.images = 0;
     this.script.reset();
     this.log = new Map();
@@ -537,7 +540,7 @@ class Tui {
     this.chatted = this.chattedBefore = false;
     this.unanswered = false;
     this.state = { title: '', switches: this.state.switches, usage: null, queued: '', sandbox: this.state.sandbox, max: this.state.max };
-    this.fresh(notes);
+    this.fresh({ name });
   }
   compacted(msg) {
     this.compacting = false;
@@ -592,7 +595,7 @@ class Tui {
       case 'new':
         if (busy()) return;
         this.summary = '';
-        this.leaveChat();
+        this.leaveChat({ name: true });
         this.open(null);
         return;
       case 'compact':
@@ -624,7 +627,7 @@ class Tui {
         this.cwd = script.cwd = dir;
         this.branch = gitBranch(dir);
         this.summary = '';
-        this.leaveChat();
+        this.leaveChat({ name: true });
         this.open(null);
         return;
       }
@@ -776,6 +779,7 @@ class Tui {
   // ------------------------------------------------------------------ keys
   onKey(key) {
     if (this.left) return;
+    if (this.mood() === 'sleep') this.play('hop'); // you woke it up
     this.awake = Date.now();
     if (key.name === 'wheel') { this.screen.scroll(key.by * WHEEL_ROWS); return; }
     if (key.name === 'press' || key.name === 'drag' || key.name === 'release') { this.mouse(key); return; }
@@ -818,12 +822,16 @@ class Tui {
     // A picture or PDF dropped on the window arrives as its path.
     if (key.name === 'paste' && isMedia(unquote(key.text))) { this.attach(unquote(key.text)); return; }
     if (key.name === 'backspace' && !this.editor.parts.length && this.attached.length) { this.attached.pop(); return; }
+    this.wrote = Date.now(); // the whale looks at it
     this.editor.key(key, this.boxWidth());
     this.findMenu();
   }
   // The terminal leaves the mouse to this window: what it did itself is here.
   mouse({ name, button, x, y, ctrl }) {
     const screen = this.screen;
+    // A click on the whale makes it blow.
+    const at = this.pet;
+    if (at && screen.top === null && name === 'press' && button === 0 && x > at.col && y >= at.row && y < at.row + BODY && x < at.col + COLUMNS) { this.play('splash'); return; }
     if (button === 2) {
       if (name !== 'press') return;
       if (screen.selected) this.copySelected(); else if (!this.picker) this.pasteImage();
@@ -966,27 +974,39 @@ class Tui {
     if (whose === 'waiting for WebLLM') return 'wait';
     return whose === 'starting' || /^Writing/.test(this.script.doing()) ? 'swim' : 'think';
   }
-  // The whale with what happens beside it. A small window has no room for it,
-  // and at the start the name in large letters goes first.
-  scene(status, below) {
+  // Something it does once: 'splash' or 'hop'. That takes more pictures than usual.
+  play(what) {
+    this.once = { what, at: Date.now() };
+    clearInterval(this.quick);
+    if (!this.whale || !this.timer || this.left) return;
+    this.quick = setInterval(() => {
+      if (Date.now() - this.once.at > (what === 'hop' ? HOP_MS : SPLASH_MS)) clearInterval(this.quick);
+      this.draw();
+    }, QUICK_MS);
+  }
+  // What happens now, below the chat, and the whale that sits on the right end of
+  // the box. It keeps those rows to itself, so the chat does not go under it.
+  scene(status, on, below) {
     const { height, columns, rows } = this.screen;
-    const size = !this.whale || columns < 50 || height < 26 ? '' : height >= 42 ? 'large' : 'small';
-    if (size) {
-      const picture = whale(size, this.mood(), Date.now() - this.began, this.st);
-      if (this.chatted || rows.length + picture.length + below + 1 <= height) {
-        const words = status ? wrap(status, columns - SIZES[size] - 9) : [];
-        const from = Math.max(0, Math.floor((picture.length - words.length) / 2));
-        return [...picture.map((l, i) => '  ' + l + (words[i - from] ? '  ' + words[i - from] : '')), ''];
-      }
-    }
-    return status ? [status, ''] : [];
+    this.pet = null;
+    const plain = { foot: status ? [status, ''] : [], pet: null };
+    if (!this.whale || columns < 50 || height < 18 || this.menu) return plain;
+    if (!this.chatted && rows.length + BODY + below > height) return plain;
+    const col = this.boxWidth() + 6 - COLUMNS - 1;
+    const now = Date.now();
+    const once = this.once ? { [this.once.what]: now - this.once.at } : {};
+    const pet = { rows: whale(this.mood(), now - this.began, this.st, { ...once, left: now - (this.wrote || 0) < 1500 }), col, on };
+    this.pet = { col, row: height - below + on - BODY };
+    const words = status ? wrap(status, col - 2).slice(0, BODY) : [];
+    if (words.length === 1) words.unshift('');
+    while (words.length < BODY) words.push('');
+    return { foot: words, pet };
   }
   // How things are set, and how much room the chat has. A narrow window leaves out
   // what matters least.
   footer() {
     const { st, state: s, script } = this;
     const room = this.screen.columns - 3;
-    if (this.hint) return st.yellow(cut('  ' + this.hint, room));
     const part = (keep, text, color = 'dim') => ({ keep, text, color });
     const known = (id) => s.switches.some((x) => x.id === id) || typeof this.want[id] === 'boolean';
     // What is on is there, and what is off is not: a narrow window drops the rest first.
@@ -995,14 +1015,19 @@ class Tui {
     const more = this.working ? Math.max(0, script.tokens() - this.counted) : 0;
     const used = (s.usage ? s.usage.tokens : 0) + more;
     const max = (s.usage && s.usage.max) || s.max || 0;
-    const parts = [part(12, '● ' + this.turn()[0], this.turn()[1]), ...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
+    // Who has to do something is on the right, below the end of the box.
+    const whose = part(12, '● ' + this.turn()[0], this.turn()[1]);
+    const parts = this.hint ? [part(13, cut(this.hint, room), 'yellow'), whose] : [whose, ...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
       ...(this.branch ? [part(7, 'git:' + this.branch)] : []),
       // A site that gives no count: then only what is coming in.
       ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + (max ? tokensLeft(used, max) : count(used) + ' tokens'))]),
       ...(max && used / max >= 0.8 ? [part(13, '/compact makes room')] : []),
       ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
     while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
-    return '  ' + parts.map((p) => st[p.color](p.text)).join(st.dim(' · '));
+    const left = parts.filter((p) => p !== whose);
+    const line = '  ' + left.map((p) => st[p.color](p.text)).join(st.dim(' · '));
+    if (left.length === parts.length) return line;
+    return line + ' '.repeat(Math.max(left.length ? 2 : 0, this.boxWidth() + 5 - width(line) - width(whose.text))) + st[whose.color](whose.text);
   }
   draw() {
     if (this.left || this.resizing) return;
@@ -1036,9 +1061,9 @@ class Tui {
       lines.push(edge('│ ') + (first ? st.blue('› ') : '  ') + words + ' '.repeat(Math.max(0, inner - width(words))) + edge(' │'));
     });
     lines.push(edge('╰' + '─'.repeat(inner + 4) + '╯'), this.footer());
-    const foot = this.scene(status, lines.length);
+    const { foot, pet } = this.scene(status, top - 1, lines.length);
     const upper = [...this.script.live(this.screen.height - lines.length - foot.length), ...foot];
-    this.screen.frame({ upper, over, lower: lines, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
+    this.screen.frame({ upper, over, lower: lines, pet, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
   }
 
   leave() {
@@ -1046,6 +1071,7 @@ class Tui {
     this.script.settle();
     this.left = true;
     clearInterval(this.timer);
+    clearInterval(this.quick);
     this.screen.end();
     if (this.own) this.own.kill();
     for (const app of this.state.apps || []) this.out.write(this.st.dim('  Stopped ' + clean(app.command).split('\n')[0]) + '\n');

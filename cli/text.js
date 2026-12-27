@@ -143,6 +143,30 @@ function mark(s, from, to) {
   }
   return out + (on ? '\x1b[27m' : '');
 }
+// The line with something else from a column on. What follows it keeps its style.
+function lay(s, at, text) {
+  const to = at + width(text);
+  let col = 0;
+  let before = '';
+  let after = '';
+  let on = [];
+  for (const part of String(s).split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith('\x1b[')) {
+      if (after) after += part; else if (col < at) before += part;
+      if (!after) on = part === '\x1b[0m' ? [] : [...on, part];
+      continue;
+    }
+    for (const g of graphemes(part)) {
+      const from = col;
+      col += charWidth(g);
+      if (col <= at) before += g;
+      // Half of a wide character is a space.
+      else if (from < at) before += ' '.repeat(at - from);
+      if (col > to) after += (after ? '' : on.join('') + ' '.repeat(Math.max(0, Math.min(from, col) - to))) + (from < to ? ' '.repeat(col - to) : g);
+    }
+  }
+  return before + ' '.repeat(Math.max(0, at - col)) + (on.length && before.includes('\x1b') ? '\x1b[0m' : '') + text + after;
+}
 // The word at a column, up to the next spaces.
 function wordAt(s, at) {
   let col = 0;
@@ -154,4 +178,4 @@ function wordAt(s, at) {
   return null;
 }
 
-module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap, slice, mark, wordAt };
+module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap, slice, lay, mark, wordAt };

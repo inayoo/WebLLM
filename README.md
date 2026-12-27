@@ -339,11 +339,12 @@ Some of the commands:
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
 | `/docs`, `/api`, `/help` | The guide with known issues, how to build on WebLLM, and the keys |
 
-The line under the message box starts with who has to do something now: `idle`,
+The line under the message box ends with who has to do something now: `idle`,
 `waiting for DeepSeek`, `waiting for WebLLM` (a command runs, or its result is on
-its way) or `waiting for you`. Then it shows which of DeepThink, Search and the
+its way) or `waiting for you`. Before that it shows which of DeepThink, Search and the
 sandbox (yellow) are on, the folder's git branch and how many tokens the chat has
-left. The whale above the box shows the same, and sleeps when nothing happens.
+left. The whale on the box shows the same: it blows water when you send something
+or click on it, jumps when an answer is done, and sleeps when nothing happens.
 While a command runs you can go on writing: DeepSeek answers, and the command's result follows.
 
 **Saved chats.** WebLLM keeps your DeepSeek chats on this PC, in

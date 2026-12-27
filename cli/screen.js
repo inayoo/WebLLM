@@ -9,7 +9,7 @@
  * When it ends, the terminal is as it was, with the chat below.
  */
 
-const { width, cut, mark, slice, wordAt } = require('./text');
+const { width, cut, lay, mark, slice, wordAt } = require('./text');
 
 const CLEAR = '\x1b[2J\x1b[H';
 const ON = '\x1b[?1049h\x1b[?1002h\x1b[?1006h'; // a window of our own, and the mouse
@@ -153,11 +153,12 @@ class Screen {
     return '\x1b[' + (at + 1) + ';1H' + line + (line.includes('\x1b') ? '\x1b[0m' : '') + '\x1b[K';
   }
   /**
-   * @param {{ upper?: string[], over?: string[], lower?: string[], cursor?: { row: number, col: number } }} parts
+   * @param {{ upper?: string[], over?: string[], lower?: string[], cursor?: { row: number, col: number }, pet?: { rows: object[][], col: number, on: number } }} parts
    *   upper: follows the chat and still changes; lower: the last rows of the
-   *   window; over: lies on the chat right above them, and moves nothing.
+   *   window; over: lies on the chat right above them, and moves nothing;
+   *   pet: a picture (whale.js) that stands on row `on` of lower, at a column.
    */
-  frame({ upper = [], over = [], lower = [], cursor = null }) {
+  frame({ upper = [], over = [], lower = [], cursor = null, pet = null }) {
     const low = lower.slice(-(this.height - 1)).map((l) => this.fit(l));
     const room = this.height - low.length;
     const body = [...this.rows, ...upper.map((l) => this.fit(l))];
@@ -172,8 +173,20 @@ class Screen {
     if (below) chat.push(this.fit(this.more(body.length - start - count)));
     const lid = over.slice(-room).map((l) => this.fit(l));
     if (lid.length) chat.splice(room - lid.length, lid.length, ...lid);
+    const all = [...chat, ...low];
+    // Not while you read back, or on the list.
+    if (pet && !below && !lid.length) {
+      const top = this.height - lower.length + pet.on - pet.rows.length;
+      pet.rows.forEach((runs, i) => {
+        for (const { col, text, soft } of runs) {
+          const [at, row] = [pet.col + col, top + i];
+          if (row < 0 || (soft && slice(all[row], at, at + width(text)).trim())) continue;
+          all[row] = this.fit(lay(all[row], at, text));
+        }
+      });
+    }
     let s = '';
-    [...chat, ...low].forEach((line, i) => { s += this.set(i, line); });
+    all.forEach((line, i) => { s += this.set(i, line); });
     const row = cursor ? room + cursor.row - (lower.length - low.length) : -1;
     const at = row >= room ? '\x1b[' + (row + 1) + ';' + (Math.min(cursor.col, this.columns - 1) + 1) + 'H\x1b[?25h' : '\x1b[?25l';
     if (!s && at === this.cursor) return;

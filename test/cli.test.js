@@ -471,6 +471,17 @@ describe('the chat’s window', () => {
     fs.rmSync(here, { recursive: true, force: true });
   });
 
+  it('says which folder you are in, also while DeepSeek works', () => {
+    const t = chat();
+    t.tui.command('pwd');
+    expect(t.printed.join('')).toContain(t.tui.cwd + ' (main)');
+    t.tui.working = { at: Date.now() };
+    t.printed.length = 0;
+    t.tui.command('pwd');
+    expect(t.printed.join('')).toContain(t.tui.cwd);
+    expect(t.sent).toEqual([]);
+  });
+
   it('signs out when you ask, but not in the middle of an answer', async () => {
     const t = chat();
     t.tui.working = { at: Date.now() };

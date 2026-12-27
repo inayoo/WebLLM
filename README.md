@@ -314,7 +314,8 @@ Some of the commands:
 | `/compact` | Goes on in a new chat with a summary of this one |
 | `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |
 | `/review`, `/diff` | Looks for mistakes in your changes, or shows them |
-| `/attach`, `/cd` | Sends a file or picture along, works in another folder |
+| `/attach` | Sends a file or picture along |
+| `/cd`, `/pwd` | Works in another folder, shows the one you are in |
 | `/apps` | What DeepSeek left running, to stop it |
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
 | `/docs`, `/help` | The guide with known issues, and the keys |

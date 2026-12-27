@@ -616,6 +616,7 @@ class Tui {
         script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, this.st).map((l) => '  ' + l), '']), '']);
         return;
       }
+      case 'pwd': script.note(this.cwd + (this.branch ? ' (' + this.branch + ')' : '')); return;
       case 'status': {
         const s = this.state;
         const on = (id) => (this.isOn(id) ? 'on' : 'off');

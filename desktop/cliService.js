@@ -57,7 +57,7 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
  * @param {() => object} deps.sandbox  { enabled, defaultRoot } as last set in the window
  * @param {object} deps.saved  desktop/savedChats.js
  * @param {object} [deps.accounts]  the saved sign-ins (accounts.js); the terminal gets their emails
- * @param {() => object} [deps.clipboard]  what is on it: { image } (a PNG, base64), { file } or { text }
+ * @param {() => Promise<object>} [deps.clipboard]  what is on it: { image } (a PNG, base64), { file } or { text }
  * @param {() => string} deps.chatsFile  where chats from before they were saved are listed
  * @param {() => void} deps.onIdle
  * @param {() => boolean} [deps.outdated]  the app's files are newer than what runs
@@ -637,12 +637,9 @@ function createCliService(deps) {
         // Only what this chat started.
         case 'stopapp': { const tab = chat.tab(); if (tab && apps.some((a) => a.id === msg.id && a.key === tab.key)) getBridge().send({ type: 'app.stop', id: msg.id, reqId: 'cli_stop' }); break; }
         // For a paste: a terminal hands over only text.
-        case 'clipboard': {
-          let found = {};
-          try { found = deps.clipboard ? deps.clipboard() : {}; } catch (_) { /* nothing that can be read */ }
-          chat.send({ type: 'clipboard', ...found });
+        case 'clipboard':
+          Promise.resolve().then(() => deps.clipboard()).catch((error) => ({ error: error.message })).then((found) => chat.send({ type: 'clipboard', ...found }));
           break;
-        }
         case 'accounts': case 'forget':
           if (msg.type === 'forget' && deps.accounts) deps.accounts.remove(String(msg.id || ''));
           chat.send({ type: 'accounts', saving: Boolean(deps.accounts && deps.accounts.saving()), accounts: deps.accounts ? deps.accounts.list(SITE).map(({ id, email }) => ({ id, email })) : [] });

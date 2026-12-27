@@ -456,7 +456,8 @@ class Tui {
     let got;
     try { got = await Promise.race([answer, late]); } finally { clearTimeout(timer); }
     if (this.left) return;
-    if (got.image) this.addImage({ type: 'image/png', data: got.image });
+    if (got.error) this.flash('Could not read the clipboard: ' + clean(got.error));
+    else if (got.image) this.addImage({ type: 'image/png', data: got.image });
     else if (got.file && isMedia(got.file)) this.attach(got.file);
     else if (got.text) { this.editor.paste(got.text.replace(/\r\n?/g, '\n')); this.findMenu(); }
     else this.flash('There is no picture on the clipboard');

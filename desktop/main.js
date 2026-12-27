@@ -18,7 +18,7 @@ const fs = require('fs');
 const cp = require('child_process');
 const os = require('os');
 const net = require('net');
-const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, dialog, screen, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, ClipboardItem, dialog, screen, safeStorage } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
@@ -28,6 +28,7 @@ const { buildStamp } = require('./buildStamp');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
+const { readClipboard, writeImage } = require('./clipboard');
 
 // Chats inside the app wait in a window off the screen; Windows would report
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
@@ -378,13 +379,7 @@ const cli = createCliService({
   sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
   saved: savedChats,
   accounts,
-  clipboard: () => {
-    const image = clipboard.readImage();
-    if (!image.isEmpty()) return { image: image.toPNG().toString('base64') };
-    // A file copied in Explorer.
-    const file = process.platform === 'win32' ? clipboard.readBuffer('FileNameW').toString('utf16le').split('\0')[0] : '';
-    return file ? { file } : { text: clipboard.readText() };
-  },
+  clipboard: () => readClipboard(clipboard),
   chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
   version: app.getVersion(),
   packaged: PACKAGED,
@@ -492,7 +487,7 @@ ipcMain.handle('app:imageMenu', (_event, file) => {
       label: 'Copy image',
       click: () => {
         const image = nativeImage.createFromPath(file);
-        if (!image.isEmpty()) clipboard.writeImage(image);
+        if (!image.isEmpty()) writeImage({ clipboard, ClipboardItem }, image.toPNG()).catch(() => { /* the clipboard is in use */ });
       }
     },
     {

@@ -20,6 +20,7 @@ const { inside, connect } = require('../cli/client.js');
 const { buildStamp } = require('../desktop/buildStamp.js');
 const { parseArgs } = require('../cli/webllm.js');
 const { pipePath, readMessages, writeMessage } = require('../cli/pipe.js');
+const { readClipboard } = require('../desktop/clipboard.js');
 const { createCliService } = require('../desktop/cliService.js');
 const { createSavedChats } = require('../desktop/savedChats.js');
 const { Tui } = require('../cli/tui.js');
@@ -718,7 +719,7 @@ describe('the app’s side of the command', () => {
       startBridge: async () => { log.started = true; setTimeout(up, 5); return { ok: true }; },
       restartBridge: async () => { log.restarts++; bridge.status = { state: 'offline' }; allowAny = true; setTimeout(up, 150); return { ok: true }; },
       sandbox: () => ({ enabled: false, defaultRoot: 'D:\\w' }), saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
-      clipboard: () => { if (page.clipboard) return page.clipboard; throw new Error('locked'); },
+      clipboard: async () => { if (page.clipboard) return page.clipboard; throw new Error('locked'); },
       outdated: () => stale.on, renew: () => { log.renewed = true; stale.renew(); },
       times: { tick: 10, settle: 60, command: 400, need: 30, needOver: 30, answer: 500, problem: 100, idle: 40, open: 1500, online: 50 }
     });
@@ -747,7 +748,23 @@ describe('the app’s side of the command', () => {
     expect(await c.until('clipboard')).toEqual({ type: 'clipboard', image: 'AAAA' });
     const none = await (await setup()).client();
     none.send({ type: 'clipboard' });
-    expect(await none.until('clipboard')).toEqual({ type: 'clipboard' });
+    expect(await none.until('clipboard')).toEqual({ type: 'clipboard', error: 'locked' });
+  });
+
+  it('reads a picture, a copied file or text as Electron gives them', async () => {
+    const item = (data) => ({ types: Object.keys(data), getType: async (type) => new Blob([data[type]]) });
+    const has = (items, text = '') => readClipboard({ read: async () => items, readText: async () => text });
+    const file = 'electron application/osclipboard;format="FileNameW"';
+    expect(await has([item({ 'text/html': 'x', 'image/png': 'png' })])).toEqual({ image: Buffer.from('png').toString('base64') });
+    expect(await has([item({ [file]: Buffer.from('C:\\a b.png\0\0', 'utf16le') })])).toEqual({ file: 'C:\\a b.png' });
+    expect(await has([item({ 'text/plain': 'hi' })], 'hi')).toEqual({ text: 'hi' });
+    expect(await has([])).toEqual({ text: '' });
+    // The functions the app uses are there in this Electron.
+    const types = fs.readFileSync(path.join(__dirname, '..', 'node_modules', 'electron', 'electron.d.ts'), 'utf8');
+    const clip = types.slice(types.indexOf('interface Clipboard {'), types.indexOf('interface ClipboardBookmark {'));
+    const used = ['cliService', 'main', 'clipboard'].flatMap((f) => [...fs.readFileSync(path.join(__dirname, '..', 'desktop', f + '.js'), 'utf8').matchAll(/\bclipboard\.(\w+)\(/g)].map((m) => m[1]));
+    expect(used).toContain('read');
+    for (const name of new Set(used)) expect(clip).toMatch(new RegExp('\\n    ' + name + '\\('));
   });
 
   it('starts the bridge, opens a chat in the folder with commands allowed, and answers', async () => {

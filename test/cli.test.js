@@ -349,6 +349,30 @@ describe('the chat’s window', () => {
     return { tui, sent, printed, say, key, lower, upper };
   }
 
+  it('starts with its name in large letters, when the window has room for them', () => {
+    const start = (columns, rows, st = plain) => {
+      const { tui } = chat({ columns });
+      tui.st = st;
+      tui.screen.height = rows;
+      const lines = tui.welcome();
+      expect(Math.max(0, ...lines.filter((l) => /[█▀▄]/.test(l)).map(width))).toBeLessThan(columns);
+      return lines;
+    };
+    const large = start(120, 30);
+    expect(large.filter((l) => /█████/.test(l)).length).toBeGreaterThan(4);
+    expect(large.join('')).toContain('░');
+    // The notes and the message box still fit below it.
+    expect(large.length + 5).toBeLessThanOrEqual(30);
+    const small = start(70, 30);
+    expect(small.join('')).toContain('█▄▀▄█');
+    for (const [columns, rows] of [[40, 40], [120, 16]]) expect(start(columns, rows).join('')).not.toMatch(/█/);
+    for (const lines of [large, small]) expect(lines.join('\n')).toContain('Good to know');
+    // From blue to rose where the terminal has the colours, one colour elsewhere.
+    expect(strip(start(120, 30, color).join('\n'))).toBe(large.join('\n').replace(/░/g, '█'));
+    expect(new Set(start(120, 30, color).join('').match(/38;2;[\d;]+m█/g)).size).toBeGreaterThan(100);
+    expect(start(120, 30, styles({ truecolor: false })).join('')).toMatch(/\x1b\[94m *█/);
+  });
+
   it('asks on or off for /think and /search, and says nothing in the chat', async () => {
     const t = chat();
     const before = t.printed.length;

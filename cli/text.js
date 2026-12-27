@@ -16,6 +16,7 @@ function styles({ color = true, truecolor = true } = {}) {
   const set = truecolor ? COLORS : PLAIN;
   const out = { bold: wrap('1', '22'), italic: wrap('3', '23'), underline: wrap('4', '24') };
   for (const name of Object.keys(set)) out[name] = wrap(set[name], '39');
+  if (color && truecolor) out.rgb = (c, s) => ESC + '38;2;' + c.join(';') + 'm' + s + ESC + '39m';
   return out;
 }
 

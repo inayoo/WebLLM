@@ -17,6 +17,7 @@ const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
 const { OLD, connect, trusted, trust, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
+const { logo } = require('./logo');
 const { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -33,6 +34,7 @@ const HELP = [
 ];
 const PULSE = ['·', '•', '●', '•'];
 const MENU_ROWS = 10;
+const BOX_ROWS = 6; // the message box, with the lines around it
 const SUMMARY_LINES = 6;
 const SLOW_MS = 15000; // no sign of an answer for this long: say so
 const STUCK_MS = 60000; // the same while the page says that DeepSeek works
@@ -124,14 +126,24 @@ class Tui {
   // An empty window with what you should know.
   fresh(notes = true) {
     this.screen.clear();
-    this.screen.print([], () => this.banner(notes));
+    this.screen.print([], () => (notes ? this.welcome() : this.banner(false)));
     this.screen.redraw();
+  }
+  // The name in large letters above it, as large as the window has room for.
+  welcome() {
+    const text = this.banner(true);
+    const room = this.screen.height - text.length - BOX_ROWS;
+    for (const size of ['large', 'small']) {
+      const art = logo(size, this.st).map((l) => '  ' + l);
+      if (art.length + 2 <= room && Math.max(...art.map(width)) < this.screen.columns) return ['', ...art, '', ...text];
+    }
+    return text;
   }
   banner(notes) {
     const st = this.st;
     const max = Math.min(this.screen.columns - 1, 100);
     const point = (text) => wrap(st.dim(text), max, { first: st.dim('  · '), rest: '    ' });
-    const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), st.dim('  / for commands · @ for files · ctrl+v for pictures · ! runs a command'), ''];
+    const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), ...wrap(st.dim('/ for commands · @ for files · ctrl+v for pictures · ! runs a command'), max, { first: '  ', rest: '  ' }), ''];
     if (!notes) return lines;
     return [...lines, '  Good to know',
       ...point('DeepSeek runs commands without asking. It should write only in this folder, but scripts it starts are not checked: keep your work in git.'),

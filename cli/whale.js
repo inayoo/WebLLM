@@ -3,7 +3,7 @@
 /**
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * A small whale, after DeepSeek's, that sits on the message box and shows what
+ * A small whale, after DeepSeek's, that sits on the message box, in a frame, and shows what
  * DeepSeek does. It shoots out water when you send something, jumps when an
  * answer is done, and falls asleep when there is nothing to do.
  * Drawn in dots, of which four fit in one character.

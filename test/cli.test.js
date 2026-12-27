@@ -83,7 +83,11 @@ describe('a picture on a line', () => {
     expect(screen.shown).toEqual(['seven', 'eight', 'nine', 'ten  zz', '         zz', '     WW', 'box', 'line']);
     screen.scroll(-3);
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
-    expect(screen.shown.join('')).not.toMatch(/WW|zz/);
+    // It stays there while you read back.
+    expect(screen.shown).toEqual(['one two three', 'four five six', 'seven', 'eightzz', 'nine     zz', '↓ 3 mWWe lines', 'box', 'line']);
+    // What is soft goes behind the words.
+    screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet: { ...pet, col: 2 } });
+    expect(screen.shown[3]).toBe('eight');
   });
 });
 
@@ -586,33 +590,44 @@ describe('the chat’s window', () => {
     const t = chat();
     const frame = () => { t.tui.draw(); return t.frames.at(-1); };
     const pet = () => frame().pet;
-    // Its feet are on the box, and its tail ends just before the box does.
-    expect(frame().lower[pet().on]).toMatch(/^╭─+╮$/);
-    expect(pet().col + COLUMNS + 1).toBe(width(frame().lower[pet().on]));
-    // The chat keeps out of its rows, also while there is something to say.
-    expect(frame().upper).toEqual(['', '', '']);
-    t.tui.submit('hi');
-    expect(frame().upper.slice(-3)).toEqual(['', expect.stringMatching(/^[·•●] Sending/), '']);
-    expect(width(frame().upper.at(-2))).toBeLessThan(pet().col);
+    // Its frame stands on the box, and ends where the box does.
+    const top = () => frame().lower[pet().on];
+    expect(top()).toMatch(/^╭─+┴─+┤$/);
+    expect(top().indexOf('┴')).toBe(pet().col);
+    expect(pet().rows.at(-1)[0].text).toMatch(/^│ +│$/);
+    expect(pet().col + width(pet().rows.at(-1)[0].text)).toBe(width(top()));
+    // It takes no rows from the chat: that comes down to the box beside it.
+    expect(frame().upper).toEqual([]);
+    const said = [];
+    t.tui.screen.print = (lines) => said.push(...lines);
+    t.tui.submit('word '.repeat(80).trim());
+    expect(frame().upper).toEqual([expect.stringMatching(/^[·•●] Sending/), '']);
+    t.say({ type: 'reply', id: 'm1', markdown: 'long '.repeat(80) + '\n\n```\n' + 'x'.repeat(200) + '\n```', done: true, thinking: '' });
+    expect(said.length).toBeGreaterThan(10);
+    for (const line of [...said, ...frame().upper]) expect(width(line)).toBeLessThan(pet().col);
     t.tui.attached = [{ name: 'a.txt' }];
-    expect(frame().lower[pet().on]).toMatch(/^╭─+╮$/);
+    t.tui.state.queued = 'word '.repeat(80);
+    expect(top()).toMatch(/^╭─+┴─+┤$/);
+    for (const line of frame().lower.slice(0, pet().on)) expect(width(line)).toBeLessThan(pet().col);
     t.tui.attached = [];
+    t.tui.state.queued = '';
+    // On the list there is no frame, and no gap in the box.
+    t.tui.onKey({ name: 'text', text: '/' });
+    expect(pet()).toBe(null);
+    expect(frame().lower[0]).toMatch(/^╭─+╮$/);
+    await t.key('escape');
+    t.tui.editor.clear();
     t.tui.screen.height = 14;
     expect(pet()).toBe(null);
     t.tui.screen.height = 30;
-    expect(chat({ columns: 45 }).frames.at(-1).pet).toBe(null);
+    expect(chat({ columns: 79 }).frames.at(-1).pet).toBe(null);
     t.say({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
     await t.tui.command('whale', 'off');
     expect(pet()).toBe(null);
-    expect(frame().upper).toEqual([]);
+    expect(t.tui.script.max).toBe(99);
     expect(chat().tui.whale).toBe(false);
     await t.tui.command('whale', 'on');
     expect(chat().tui.whale).toBe(true);
-    // At the start what you should know goes first.
-    const start = chat();
-    start.tui.screen.rows = new Array(24).fill('');
-    start.tui.draw();
-    expect(start.frames.at(-1).pet).toBe(null);
   });
 
   it('blows when you send something or click on the whale, and jumps when an answer is done', async () => {

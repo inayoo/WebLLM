@@ -174,13 +174,13 @@ class Screen {
     const lid = over.slice(-room).map((l) => this.fit(l));
     if (lid.length) chat.splice(room - lid.length, lid.length, ...lid);
     const all = [...chat, ...low];
-    // Not while you read back, or on the list.
-    if (pet && !below && !lid.length) {
+    if (pet && !lid.length) {
+      const was = [...all];
       const top = this.height - lower.length + pet.on - pet.rows.length;
       pet.rows.forEach((runs, i) => {
         for (const { col, text, soft } of runs) {
           const [at, row] = [pet.col + col, top + i];
-          if (row < 0 || (soft && slice(all[row], at, at + width(text)).trim())) continue;
+          if (row < 0 || (soft && slice(was[row], at, at + width(text)).trim())) continue;
           all[row] = this.fit(lay(all[row], at, text));
         }
       });

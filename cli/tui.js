@@ -18,7 +18,7 @@ const { Editor, readKeys, imageMark } = require('./editor');
 const { OLD, connect, trusted, trust, setting, set, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { logo } = require('./logo');
-const { whale, COLUMNS, BODY, SPLASH_MS, HOP_MS } = require('./whale');
+const { whale, COLUMNS, ABOVE, BODY, SPLASH_MS, HOP_MS } = require('./whale');
 const { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -46,6 +46,7 @@ const STUCK_MS = 60000; // the same while the page says that DeepSeek works
 const CLIPBOARD_MS = 5000;
 const ASLEEP_MS = 45000; // the whale falls asleep when nothing happens for this long
 const BRANCH_MS = 2000;
+const FRAME = COLUMNS + 3; // columns of the whale with the lines around it
 const QUICK_MS = 50; // between two pictures while it blows or jumps
 const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
 const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
@@ -104,7 +105,7 @@ class Tui {
     this.cwd = options.cwd;
     this.screen = new Screen(output, { more: (n) => st.dim('  ↓ ' + n + (n === 1 ? ' more line' : ' more lines') + ' · ctrl+end') });
     this.out = output;
-    this.script = new Transcript({ st, columns: () => this.screen.columns, print: (lines, again) => this.screen.print(lines, again) });
+    this.script = new Transcript({ st, columns: () => Math.min(this.screen.columns, 121) - (this.framed() ? FRAME + 1 : 0), print: (lines, again) => this.screen.print(lines, again) });
     this.script.cwd = options.cwd;
     this.typed = history();
     this.editor = new Editor(this.typed);
@@ -154,7 +155,7 @@ class Tui {
   }
   banner(notes) {
     const st = this.st;
-    const max = Math.min(this.screen.columns - 1, 100);
+    const max = Math.min(this.script.max, 100);
     const point = (text) => wrap(st.dim(text), max, { first: st.dim('  · '), rest: '    ' });
     const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), ...wrap(st.dim('/ for commands · @ for files · ctrl+v for pictures · ! runs a command'), max, { first: '  ', rest: '  ' }), ''];
     if (!notes) return lines;
@@ -681,7 +682,7 @@ class Tui {
       }
       case 'whale': {
         const on = await this.choose('Whale', 'It shows what DeepSeek does, and sleeps when there is nothing to do.', this.whale, rest);
-        if (on !== null) { this.whale = on; set('whale', on); this.draw(); }
+        if (on !== null) { this.whale = on; set('whale', on); this.screen.redraw(); this.draw(); }
         return;
       }
       case 'think': case 'search': {
@@ -831,7 +832,7 @@ class Tui {
     const screen = this.screen;
     // A click on the whale makes it blow.
     const at = this.pet;
-    if (at && screen.top === null && name === 'press' && button === 0 && x > at.col && y >= at.row && y < at.row + BODY && x < at.col + COLUMNS) { this.play('splash'); return; }
+    if (at && name === 'press' && button === 0 && x > at.col && y >= at.row && y < at.row + BODY && x < at.col + FRAME - 1) { this.play('splash'); return; }
     if (button === 2) {
       if (name !== 'press') return;
       if (screen.selected) this.copySelected(); else if (!this.picker) this.pasteImage();
@@ -984,23 +985,22 @@ class Tui {
       this.draw();
     }, QUICK_MS);
   }
-  // What happens now, below the chat, and the whale that sits on the right end of
-  // the box. It keeps those rows to itself, so the chat does not go under it.
-  scene(status, on, below) {
-    const { height, columns, rows } = this.screen;
+  // A small window has no room for the whale. With it the chat is less wide, so
+  // that its text comes down to the box beside it.
+  framed() { return this.whale && this.screen.columns >= 80 && this.screen.height >= 18; }
+  // What happens now, below the chat, and the whale in its frame on the right end
+  // of the box.
+  scene(status, on, below, edge) {
     this.pet = null;
-    const plain = { foot: status ? [status, ''] : [], pet: null };
-    if (!this.whale || columns < 50 || height < 18 || this.menu) return plain;
-    if (!this.chatted && rows.length + BODY + below > height) return plain;
-    const col = this.boxWidth() + 6 - COLUMNS - 1;
+    const foot = status ? [...wrap(status, this.script.max), ''] : [];
+    if (!this.framed() || this.menu) return { foot, pet: null };
+    const col = this.boxWidth() + 6 - FRAME;
     const now = Date.now();
     const once = this.once ? { [this.once.what]: now - this.once.at } : {};
-    const pet = { rows: whale(this.mood(), now - this.began, this.st, { ...once, left: now - (this.wrote || 0) < 1500 }), col, on };
-    this.pet = { col, row: height - below + on - BODY };
-    const words = status ? wrap(status, col - 2).slice(0, BODY) : [];
-    if (words.length === 1) words.unshift('');
-    while (words.length < BODY) words.push('');
-    return { foot: words, pet };
+    const rows = whale(this.mood(), now - this.began, this.st, { ...once, left: now - (this.wrote || 0) < 1500 });
+    const line = (r) => (r === ABOVE - 1 ? [{ col: 0, text: edge('╭' + '─'.repeat(FRAME - 2) + '╮') }] : r >= ABOVE ? [{ col: 0, text: edge('│') + ' '.repeat(FRAME - 2) + edge('│') }] : []);
+    this.pet = { col, row: this.screen.height - below + on - BODY };
+    return { foot, pet: { rows: rows.map((runs, r) => [...line(r), ...runs.map((run) => ({ ...run, col: run.col + 1 }))]), col, on } };
   }
   // How things are set, and how much room the chat has. A narrow window leaves out
   // what matters least.
@@ -1049,8 +1049,9 @@ class Tui {
     const status = this.statusLine();
     // The list lies on the chat, so the box stays where it is.
     const over = this.menu ? ['', ...this.list(this.menu.items, this.menu.at, '↑↓ choose · tab complete · enter ' + (this.menu.kind === 'command' ? 'run' : 'take'))] : [];
-    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map(fileMark).join(' ')), inner) + st.dim('  backspace removes'));
-    if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), inner) + st.dim('  waits for DeepSeek · ↑ to edit'), '');
+    const free = Math.min(inner, this.script.max - 36);
+    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map(fileMark).join(' ')), free) + st.dim('  backspace removes'));
+    if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), free) + st.dim('  waits for DeepSeek · ↑ to edit'), '');
     const edge = st[this.working ? 'dim' : 'blue'];
     lines.push(edge('╭' + '─'.repeat(inner + 4) + '╮'));
     const top = lines.length;
@@ -1061,7 +1062,9 @@ class Tui {
       lines.push(edge('│ ') + (first ? st.blue('› ') : '  ') + words + ' '.repeat(Math.max(0, inner - width(words))) + edge(' │'));
     });
     lines.push(edge('╰' + '─'.repeat(inner + 4) + '╯'), this.footer());
-    const { foot, pet } = this.scene(status, top - 1, lines.length);
+    const { foot, pet } = this.scene(status, top - 1, lines.length, edge);
+    // Its frame stands on the box.
+    if (pet) lines[top - 1] = edge('╭' + '─'.repeat(pet.col - 1) + '┴' + '─'.repeat(FRAME - 2) + '┤');
     const upper = [...this.script.live(this.screen.height - lines.length - foot.length), ...foot];
     this.screen.frame({ upper, over, lower: lines, pet, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
   }

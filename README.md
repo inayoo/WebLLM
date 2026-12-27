@@ -280,8 +280,9 @@ webllm -p "what does this do?"  # print the answer and exit
 webllm docs                     # the guide, with known issues
 ```
 
-It clears the terminal and keeps the message box on its last rows. What was
-said scrolls up as usual.
+The message box stays on the last rows, also when you scroll up in the chat with
+the wheel or Page Up. Drag to select and copy, right-click to paste, Ctrl+click to
+open a link. When you leave, the chat stays in the terminal.
 
 DeepSeek runs commands by itself in the folder you are in; the first time in a
 folder, `webllm` asks if that is all right. It writes only inside that folder,

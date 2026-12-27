@@ -9,7 +9,7 @@ import os from 'os';
 import path from 'path';
 
 const require = createRequire(import.meta.url);
-const { styles, strip, clean, width, cut, wrap } = require('../cli/text.js');
+const { styles, strip, clean, width, cut, wrap, slice, mark, wordAt } = require('../cli/text.js');
 const { splitBlocks, renderBlock, inline } = require('../cli/markdown.js');
 const { readKeys, Editor } = require('../cli/editor.js');
 const { Transcript } = require('../cli/transcript.js');
@@ -98,6 +98,18 @@ describe('the message box', () => {
     // Not marked as a paste, but it came in one breath.
     expect(keys('one\r\ntwo\r', 'three', null)).toEqual(['text:one', 'newline', 'text:two', 'newline', 'text:three']);
     expect(keys('go\r', '\x03')).toEqual(['text:go', 'enter', 'interrupt']);
+  });
+  it('reads the mouse, also when its message comes in two parts', () => {
+    const got = [];
+    const feed = readKeys((k) => got.push(k), { later: () => 1, cancel: () => {} });
+    feed('\x1b[<64;10;10M\x1b[<65;1;1M\x1b[<0;5;3M\x1b[<32;9;4M\x1b[<0;9;4m\x1b[<2;1;1M\x1b[<16;1;1M\x1b[<66;1;1M');
+    expect(got).toEqual([{ name: 'wheel', by: -1 }, { name: 'wheel', by: 1 }, { name: 'press', button: 0, x: 4, y: 2, ctrl: false }, { name: 'drag', button: 0, x: 8, y: 3, ctrl: false },
+      { name: 'release', button: 0, x: 8, y: 3, ctrl: false }, { name: 'press', button: 2, x: 0, y: 0, ctrl: false }, { name: 'press', button: 0, x: 0, y: 0, ctrl: true }]);
+    got.length = 0;
+    feed('a\x1b[<6');
+    feed('4;1;1Mb');
+    expect(got.map((k) => k.name + (k.text || ''))).toEqual(['texta', 'wheel', 'textb']);
+    expect(keys('\x1b[5~\x1b[6~', '\x1b[1;5H\x1b[1;5F')).toEqual(['pageup', 'pagedown', 'first', 'last']);
   });
   it('edits a message of several lines', () => {
     const e = new Editor(['earlier']);
@@ -279,15 +291,23 @@ describe('the window', () => {
     return t;
   }
   const box = { lower: ['[box]', 'foot'], cursor: { row: 0, col: 2 } };
-  it('keeps the message box on its last rows, and the chat in the scrollback once', () => {
+  const rows = (n) => Array.from({ length: n }, (_, i) => 'row ' + i);
+  function filled(columns = 40, height = 10, n = 30) {
+    const t = terminal(columns, height);
+    const s = new Screen(t);
+    s.clear();
+    s.print(rows(n));
+    s.frame(box);
+    return { t, s, go: (fn) => { fn(); s.frame(box); return t.lines; } };
+  }
+
+  it('keeps the message box on its last rows, and shows the end of the chat above it', () => {
     const t = terminal(40, 10);
-    t.back = ['an old message'];
     t.lines[0] = 'an old prompt';
     const s = new Screen(t);
     s.clear();
     s.print(['one', 'two']);
     s.frame(box);
-    expect(t.back).toEqual([]);
     expect(t.lines).toEqual(['one', 'two', '', '', '', '', '', '', '[box]', 'foot']);
     expect(t.at).toEqual([8, 2]);
     const { writes } = t;
@@ -295,34 +315,104 @@ describe('the window', () => {
     expect(t.writes).toBe(writes); // nothing changed
     // What is being written follows the chat, and pushes it up when it has to.
     s.frame({ ...box, upper: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] });
-    expect(t.back).toEqual(['one']);
     expect(t.lines).toEqual(['two', 'a', 'b', 'c', 'd', 'e', 'f', 'g', '[box]', 'foot']);
-    s.print(Array.from({ length: 30 }, (_, i) => 'row ' + i));
+    s.print(rows(30));
     s.frame(box);
-    expect(t.lines.slice(-3)).toEqual(['row 29', '[box]', 'foot']);
-    expect([...t.back, ...t.lines.slice(0, 8)]).toEqual(['one', 'two', ...Array.from({ length: 30 }, (_, i) => 'row ' + i)]);
+    expect(t.lines).toEqual([...rows(30).slice(-8), '[box]', 'foot']);
+    expect(t.back).toEqual([]); // nothing goes where the box cannot follow
   });
-  it('lays the list on the chat without moving anything, and draws again for a new size', () => {
+  it('scrolls the chat and never the message box, also while more comes', () => {
+    const { t, s, go } = filled();
+    expect(go(() => s.scroll(-3))).toEqual([...rows(30).slice(19, 26), '↓ 4 more lines', '[box]', 'foot']);
+    expect(t.at).toEqual([8, 2]);
+    // You stay where you are when the AI writes on.
+    expect(go(() => s.print(['new', 'newer']))).toEqual([...rows(30).slice(19, 26), '↓ 6 more lines', '[box]', 'foot']);
+    expect(go(() => s.first()).slice(0, 7)).toEqual(rows(7));
+    expect(go(() => s.scroll(-3)).slice(0, 7)).toEqual(rows(7));
+    expect(go(() => s.page(1))[0]).toBe('row 5');
+    // Down to the end: it follows again.
+    const end = ['newer', '[box]', 'foot'];
+    expect(go(() => s.scroll(100)).slice(-3)).toEqual(end);
+    expect(go(() => s.print('newest')).slice(-3)).toEqual(['newest', '[box]', 'foot']);
+    go(() => s.first());
+    expect(go(() => s.press(3, 7)).slice(-3)).toEqual(['newest', '[box]', 'foot']); // a click on the line that says so
+    // A short chat does not scroll.
+    const short = filled(40, 10, 3);
+    expect(short.go(() => short.s.scroll(-3)).slice(0, 4)).toEqual([...rows(3), '']);
+  });
+  it('lays the list on the chat without moving anything, and stays at its place in a new size', () => {
     const t = terminal(40, 10);
     const s = new Screen(t);
     s.clear();
-    s.print(['x'], () => ['width ' + s.columns, ...Array.from({ length: 12 }, (_, i) => 'row ' + i)]);
+    s.print(['x'], () => ['width ' + s.columns, ...rows(12)]);
+    s.print(['y'], () => (s.columns > 50 ? ['wide'] : ['nar', 'row']));
+    s.print(rows(9).map((r) => 'b' + r));
     s.redraw();
     s.frame(box);
     const before = [...t.lines];
-    const { length } = t.back;
     s.frame({ ...box, over: ['/new', '/resume'] });
     expect(t.lines).toEqual([...before.slice(0, 6), '/new', '/resume', '[box]', 'foot']);
     s.frame(box);
     expect(t.lines).toEqual(before);
-    expect(t.back).toHaveLength(length);
+    s.scroll(-6);
+    s.frame(box);
+    const first = t.lines[0];
     Object.assign(t, { columns: 60, rows: 12, lines: new Array(12).fill('left over') });
     s.redraw();
     s.frame(box);
-    expect([...t.back, ...t.lines]).toEqual(['width 60', ...Array.from({ length: 12 }, (_, i) => 'row ' + i), '[box]', 'foot']);
+    expect(t.lines[0]).toBe(first);
+    expect(t.lines.slice(-2)).toEqual(['[box]', 'foot']);
+  });
+  it('gives the terminal back as it was, with the chat in it', () => {
+    const out = [];
+    const s = new Screen({ columns: 40, rows: 10, write: (x) => out.push(x) });
+    s.start();
+    expect(out.join('')).toContain('\x1b[?1049h');
+    s.print(rows(30));
+    s.frame(box);
+    out.length = 0;
     s.end();
-    expect(t.lines.slice(-2)).toEqual(['', '']);
-    expect(t.lines).not.toContain('[box]');
+    s.restore();
+    const text = out.join('');
+    expect(text.indexOf('\x1b[?1049l')).toBeLessThan(text.indexOf('row 0\n'));
+    expect(text.endsWith(rows(30).join('\n') + '\n')).toBe(true);
+    expect(text.split('?1049l')).toHaveLength(2);
+  });
+  it('selects text with the mouse, over what is out of sight too', () => {
+    const { t, s, go } = filled();
+    go(() => { s.press(4, 6); s.drag(1, 7); });
+    expect(s.release()).toBe('28\nro');
+    go(() => { s.press(1, 7); s.drag(4, 6); }); // backwards is the same
+    expect(s.release()).toBe('28\nro');
+    // Dragged to the top edge, the chat moves along.
+    go(() => s.press(5, 2));
+    for (let i = 0; i < 4; i++) go(() => s.drag(0, 0));
+    const picked = s.release().split('\n');
+    expect(picked.at(-1)).toBe('row 24');
+    expect(picked.length).toBeGreaterThan(4);
+    go(() => s.last());
+    s.press(5, 7, 2);
+    expect(s.release()).toBe('29');
+    s.press(5, 7, 3);
+    expect(s.release()).toBe('row 29');
+    s.press(1, 7);
+    expect(s.release()).toBe(''); // a click selects nothing
+    expect(s.press(1, 8)).toBe(false); // nor does the message box
+    s.drag(3, 2);
+    expect(s.release()).toBe('');
+    const empty = new Screen(terminal(40, 10));
+    empty.frame(box);
+    for (const words of [1, 2, 3]) { empty.press(1, 1, words); expect(empty.release()).toBe(''); }
+  });
+  it('shows and cuts a part of a line by its columns', () => {
+    const line = 'a' + color.bold('b你') + 'c';
+    expect(slice(line, 1, 4)).toBe('b你');
+    expect(slice(line, 3, 4)).toBe('你'); // half of a wide character is all of it
+    expect(strip(mark(line, 1, 2))).toBe('ab你c');
+    expect(mark('abc', 1, 2)).toBe('a\x1b[7mb\x1b[27mc');
+    expect(mark('a\x1b[1mb\x1b[0mc', 0, 9)).toBe('\x1b[7ma\x1b[1m\x1b[7mb\x1b[0m\x1b[7mc\x1b[27m');
+    expect(wordAt('go to  https://a.b/c now', 9)).toEqual({ from: 7, to: 20, text: 'https://a.b/c' });
+    expect(wordAt('go to', 2)).toBe(null);
   });
 });
 
@@ -519,6 +609,60 @@ describe('the chat’s window', () => {
     const named = [...code.matchAll(/new ApiError\(\d+, '(\w+)'|is\('[A-Z]+', '([^']+)'\)|case '(\w+)':|say\(\w+, \{ type: '(\w+)'|msg\.type === '(\w+)'/g)].map((m) => m.slice(1).find(Boolean));
     expect(named.length).toBeGreaterThan(20);
     for (const name of named) expect(api).toContain(name);
+  });
+
+  it('scrolls with the wheel and the page keys while you write, and goes down when you send', () => {
+    const t = chat();
+    const s = t.tui.screen;
+    s.print = Screen.prototype.print;
+    s.frame = Screen.prototype.frame;
+    s.print(Array.from({ length: 80 }, (_, i) => 'row ' + i));
+    const press = (k) => { t.tui.onKey(k); t.tui.draw(); };
+    t.tui.draw();
+    press({ name: 'text', text: 'hel' });
+    press({ name: 'wheel', by: -1 });
+    const { start } = s.view;
+    expect(s.view.below).toBe(true);
+    press({ name: 'text', text: 'lo' });
+    expect(t.tui.editor.text).toBe('hello');
+    expect(s.view.start).toBe(start);
+    press({ name: 'pageup' });
+    expect(s.view.start).toBeLessThan(start - 5);
+    press({ name: 'first' });
+    expect(s.view.start).toBe(0);
+    press({ name: 'last' });
+    expect(s.view.below).toBe(false);
+    press({ name: 'pageup' });
+    press({ name: 'enter' });
+    expect(s.view.below).toBe(false);
+    expect(t.sent.at(-1)).toMatchObject({ type: 'send', text: 'hello' });
+  });
+
+  it('copies what you selected with ctrl+c before that means stop, and pastes with a right-click', () => {
+    const t = chat();
+    const s = t.tui.screen;
+    s.print = Screen.prototype.print;
+    s.frame = Screen.prototype.frame;
+    s.print(['some words here']);
+    const press = (k) => { t.tui.onKey(k); t.tui.draw(); };
+    const copied = [];
+    t.tui.copySelected = (keep) => { copied.push(s.text()); if (!keep) s.selected = null; };
+    t.tui.pasteImage = () => copied.push('(paste)');
+    t.tui.draw();
+    press({ name: 'press', button: 0, x: 0, y: 0 });
+    press({ name: 'drag', button: 0, x: 3, y: 0 });
+    press({ name: 'release', button: 0, x: 3, y: 0 });
+    press({ name: 'interrupt' });
+    expect(copied).toEqual(['some', 'some']);
+    expect(t.tui.hint).toBe('');
+    press({ name: 'interrupt' });
+    expect(t.tui.hint).toBe('ctrl+c again to leave');
+    press({ name: 'press', button: 2, x: 0, y: 0 });
+    // Twice on a word takes the word.
+    for (let i = 0; i < 2; i++) { press({ name: 'press', button: 0, x: 6, y: 0 }); press({ name: 'release', button: 0, x: 6, y: 0 }); }
+    press({ name: 'press', button: 2, x: 0, y: 0 });
+    expect(copied.slice(2)).toEqual(['(paste)', 'words', 'words']);
+    expect(s.selected).toBe(null);
   });
 
   it('says which folder you are in, also while DeepSeek works', () => {

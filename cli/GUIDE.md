@@ -96,6 +96,9 @@ Accounts**. `/api phone` or `webllm docs phone` has all of it.
 While a command runs you can write: DeepSeek answers, and the command's result
 follows. While DeepSeek writes, your message waits.
 
+The wheel or Page Up scrolls the chat; the message box stays. Dragging selects
+and copies, a right-click pastes. Hold Shift to select the way your terminal does.
+
 Type `/` for the commands, `@` for a file, `!` to run a command yourself, and
 `/help` for the keys.
 

@@ -114,4 +114,44 @@ function wrap(s, max, { first = '', rest = '' } = {}) {
   return lines;
 }
 
-module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap };
+// ------------------------------------------- parts of a line, by its columns
+// What takes the columns from `from` up to, not with, `to`.
+function slice(s, from, to) {
+  let col = 0;
+  let out = '';
+  for (const g of graphemes(strip(s))) {
+    const w = charWidth(g);
+    if (col < to && col + w > from) out += g;
+    col += w;
+  }
+  return out;
+}
+// The same part, shown as selected. A style that ends in it does not end that.
+function mark(s, from, to) {
+  let col = 0;
+  let out = '';
+  let on = false;
+  for (const part of String(s).split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith('\x1b[')) { out += part + (on ? '\x1b[7m' : ''); continue; }
+    for (const g of graphemes(part)) {
+      const w = charWidth(g);
+      const within = col < to && col + w > from;
+      if (within !== on) { out += within ? '\x1b[7m' : '\x1b[27m'; on = within; }
+      out += g;
+      col += w;
+    }
+  }
+  return out + (on ? '\x1b[27m' : '');
+}
+// The word at a column, up to the next spaces.
+function wordAt(s, at) {
+  let col = 0;
+  for (const [text] of strip(s).matchAll(/\s+|\S+/g)) {
+    const to = col + width(text);
+    if (at < to) return text.trim() ? { from: col, to, text } : null;
+    col = to;
+  }
+  return null;
+}
+
+module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap, slice, mark, wordAt };

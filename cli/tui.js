@@ -28,12 +28,16 @@ const HELP = [
   ['@', 'pick a file of this folder'],
   ['ctrl+v', 'paste, also a picture; alt+v where the terminal does not pass that on'],
   ['!command', 'run a command yourself; DeepSeek sees it with your next message'],
+  ['wheel, pgup, pgdn', 'scroll the chat; ctrl+end goes back down'],
+  ['drag', 'select and copy; right-click pastes, ctrl+click opens a link'],
   ['ctrl+o', 'show all output of the last command'],
   ['ctrl+l', 'draw the window again'],
   ['ctrl+c twice', 'leave']
 ];
 const PULSE = ['·', '•', '●', '•'];
 const MENU_ROWS = 10;
+const WHEEL_ROWS = 3;
+const CLICK_MS = 400; // two clicks this close are one double click
 const BOX_ROWS = 6; // the message box, with the lines around it
 const SUMMARY_LINES = 6;
 const SLOW_MS = 15000; // no sign of an answer for this long: say so
@@ -91,7 +95,7 @@ class Tui {
     this.options = options;
     this.version = version;
     this.cwd = options.cwd;
-    this.screen = new Screen(output);
+    this.screen = new Screen(output, { more: (n) => st.dim('  ↓ ' + n + (n === 1 ? ' more line' : ' more lines') + ' · ctrl+end') });
     this.out = output;
     this.script = new Transcript({ st, columns: () => this.screen.columns, print: (lines, again) => this.screen.print(lines, again) });
     this.script.cwd = options.cwd;
@@ -157,6 +161,7 @@ class Tui {
   async start() {
     this.input.setRawMode(true);
     this.input.resume();
+    this.screen.start();
     this.out.write('\x1b[?2004h');
     const feed = readKeys((key) => { this.onKey(key); this.draw(); });
     this.input.on('data', (chunk) => feed(chunk.toString('utf8')));
@@ -724,6 +729,12 @@ class Tui {
   // ------------------------------------------------------------------ keys
   onKey(key) {
     if (this.left) return;
+    if (key.name === 'wheel') { this.screen.scroll(key.by * WHEEL_ROWS); return; }
+    if (key.name === 'press' || key.name === 'drag' || key.name === 'release') { this.mouse(key); return; }
+    if (this.screen.selected && key.name === 'interrupt') { this.copySelected(); return; }
+    this.screen.selected = null;
+    if (key.name === 'pageup' || key.name === 'pagedown') { this.screen.page(key.name === 'pageup' ? -1 : 1); return; }
+    if (key.name === 'first' || key.name === 'last') { this.screen[key.name](); return; }
     if (key.name !== 'interrupt') this.hint = '';
     if (key.name === 'redraw') { this.screen.redraw(); return; }
     if (this.picker) { this.pickerKey(key); return; }
@@ -735,6 +746,7 @@ class Tui {
       return;
     }
     if (key.name === 'eof') { if (!this.editor.parts.length) this.leave(); return; }
+    if (key.name === 'enter' || key.name === 'expand') this.screen.last(); // to see what comes of it
     if (key.name === 'expand') { if (!this.script.expand()) this.flash('No command has run yet'); return; }
     const menu = this.menu;
     if (menu) {
@@ -760,6 +772,30 @@ class Tui {
     if (key.name === 'backspace' && !this.editor.parts.length && this.attached.length) { this.attached.pop(); return; }
     this.editor.key(key, this.boxWidth());
     this.findMenu();
+  }
+  // The terminal leaves the mouse to this window: what it did itself is here.
+  mouse({ name, button, x, y, ctrl }) {
+    const screen = this.screen;
+    if (button === 2) {
+      if (name !== 'press') return;
+      if (screen.selected) this.copySelected(); else if (!this.picker) this.pasteImage();
+      return;
+    }
+    if (button !== 0) return;
+    if (name === 'press') {
+      const link = ctrl ? /^[(<["']*(https?:\/\/[^\s<>"']+?)[)\]>"'.,;:!?]*$/i.exec(screen.word(x, y)) : null;
+      if (link) { browse(link[1]); return; }
+      const last = this.click;
+      const again = last && Date.now() - last.at < CLICK_MS && last.x === x && last.y === y;
+      this.click = { at: Date.now(), x, y, count: again ? last.count % 3 + 1 : 1 };
+      screen.press(x, y, this.click.count);
+    } else if (name === 'drag') screen.drag(x, y);
+    else if (screen.release()) this.copySelected(true);
+  }
+  copySelected(keep) {
+    const text = this.screen.text();
+    if (!keep) this.screen.selected = null;
+    if (text) copy(text).then((ok) => { if (this.left) return; this.flash(ok ? 'Copied' : 'Could not copy'); this.draw(); });
   }
   stopWork() {
     if (this.own) { const child = this.own; if (process.platform === 'win32') cp.spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); else child.kill(); return true; }

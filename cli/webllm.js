@@ -248,9 +248,11 @@ async function main(argv) {
   }
   const tui = new Tui({ input: keys, output: process.stdout, st: look(process.stdout), version: VERSION,
     options: { cwd, resume: o.resume, think: o.think, search: o.search, prompt: o.prompt, files: o.attached } });
-  const undo = () => { try { process.stdout.write('\x1b[?25h\x1b[?2004l'); } catch (_) { /* gone */ } };
+  // Also when it fails, and before the terminal shows why.
+  const undo = () => { try { tui.screen.restore(); process.stdout.write('\x1b[?25h\x1b[?2004l'); } catch (_) { /* gone */ } };
   process.on('exit', undo);
-  return tui.start();
+  process.on('uncaughtExceptionMonitor', undo);
+  try { return await tui.start(); } finally { undo(); }
 }
 
 if (require.main === module) {

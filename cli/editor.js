@@ -14,6 +14,7 @@ const { graphemes, charWidth } = require('./text');
 const SEQUENCES = {
   '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', 'OA': 'up', 'OB': 'down', 'OC': 'right', 'OD': 'left',
   '[H': 'home', '[F': 'end', '[1~': 'home', '[4~': 'end', '[7~': 'home', '[8~': 'end', 'OH': 'home', 'OF': 'end',
+  '[5~': 'pageup', '[6~': 'pagedown', '[1;5H': 'first', '[1;5F': 'last',
   '[3~': 'delete', '[1;5D': 'wordleft', '[1;5C': 'wordright', '[1;3D': 'wordleft', '[1;3C': 'wordright', b: 'wordleft', f: 'wordright',
   v: 'pasteimage', '\r': 'newline', '\n': 'newline', '[13;2u': 'newline', '[27;2;13~': 'newline', '\x7f': 'deleteword', '\b': 'deleteword', '[3;5~': 'deletenext'
 };
@@ -21,6 +22,13 @@ const CONTROLS = {
   '\r': 'enter', '\n': 'newline', '\t': 'tab', '\x7f': 'backspace', '\b': 'backspace', '\x01': 'home', '\x05': 'end', '\x02': 'left', '\x06': 'right',
   '\x03': 'interrupt', '\x04': 'eof', '\x0b': 'killend', '\x0c': 'redraw', '\x0f': 'expand', '\x10': 'up', '\x0e': 'down', '\x15': 'killstart', '\x16': 'pasteimage', '\x17': 'deleteword', '\x1a': 'undo'
 };
+
+// The mouse: { name: 'wheel', by } or { name: 'press' | 'drag' | 'release', button, x, y, ctrl }.
+function mouseKey([, code, x, y, end]) {
+  const n = Number(code);
+  if (n & 64) return n & 2 ? null : { name: 'wheel', by: n & 1 ? 1 : -1 };
+  return { name: end === 'm' ? 'release' : n & 32 ? 'drag' : 'press', button: n & 3, x: x - 1, y: y - 1, ctrl: Boolean(n & 16) };
+}
 
 // Turns what arrives into keys: { name } or { name: 'text' | 'paste', text }.
 // Enter waits a moment: when more text follows at once it was a line break in
@@ -35,7 +43,7 @@ function readKeys(onKey, { delay = 18, later = setTimeout, cancel = clearTimeout
     const was = held;
     held = '';
     timer = null;
-    if (was) onKey({ name: was === '\x1b' ? 'escape' : 'enter' });
+    if (was === '\x1b' || was === '\r') onKey({ name: was === '\r' ? 'enter' : 'escape' });
   };
   return function feed(chunk) {
     let s = held + String(chunk);
@@ -63,6 +71,14 @@ function readKeys(onKey, { delay = 18, later = setTimeout, cancel = clearTimeout
         flush();
         if (s.startsWith(PASTE_ON, i)) { pasting = ''; i += PASTE_ON.length; continue; }
         if (i + 1 === s.length) { held = '\x1b'; break; }
+        const mouse = /^\[<(\d+);(\d+);(\d+)([Mm])/.exec(s.slice(i + 1));
+        if (mouse) {
+          const key = mouseKey(mouse);
+          if (key) onKey(key);
+          i += 1 + mouse[0].length;
+          continue;
+        }
+        if (/^\[<?[\d;]*$/.test(s.slice(i + 1))) { held = s.slice(i); break; } // the rest is on its way
         const m = /^(?:\[[0-9;]*[ -/]*[@-~]|O[A-Z]|[\s\S])/.exec(s.slice(i + 1));
         if (m[0] === '\x1b') { onKey({ name: 'escape' }); i += 1; continue; }
         if (SEQUENCES[m[0]]) onKey({ name: SEQUENCES[m[0]] });

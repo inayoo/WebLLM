@@ -79,11 +79,17 @@ DeepSeek account you are signed in to does not have the chat, it goes on in a ne
 one that gets the summary with your next message. Delete a chat's folder to
 forget it.
 
+## Your own harness
+
+`webllm --stream` lets a program of yours use DeepSeek: your own instructions,
+tools and rules, with the answers as they are written. `/api harness` or `webllm
+docs harness` has all of it, and `cli/examples/harness.js` is one to start from.
+
 ## Your own phone app
 
 WebLLM has an API with which a phone app can do the sign-ins and human checks
 that wait on this computer. It is off until you turn it on in **Settings →
-Accounts**. `/api` or `webllm docs api` has all of it.
+Accounts**. `/api phone` or `webllm docs phone` has all of it.
 
 ## In the chat
 

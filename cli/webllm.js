@@ -20,6 +20,7 @@ const { styles, clean } = require('./text');
 const { OLD, connect, trusted, trust } = require('./client');
 const { readFiles } = require('./files');
 const { docs } = require('./commands');
+const { stream } = require('./stream');
 const { Tui } = require('./tui');
 
 const VERSION = require('../package.json').version;
@@ -33,7 +34,8 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   webllm login               sign in to DeepSeek
   webllm logout              sign out, to use another account
   webllm docs                the guide: known issues, and how agents use this
-  webllm docs api            the API for a phone app: sign-ins and human checks
+  webllm --stream            for programs: build your own harness on DeepSeek
+  webllm docs api            how: the harness API, and the one for a phone app
 
   -p, --print                answer on stdout, then exit
       --json                 with -p: one JSON object with the answer
@@ -69,6 +71,7 @@ function parseArgs(argv) {
     switch (arg) {
       case '-p': case '--print': o.print = true; break;
       case '--json': o.json = o.print = true; break;
+      case '--stream': o.stream = true; break;
       case '-q': case '--quiet': o.quiet = true; break;
       case '-c': case '--continue': o.resume = 'last'; break;
       case '-r': case '--resume': o.resume = 'pick'; break;
@@ -87,7 +90,8 @@ function parseArgs(argv) {
     }
   }
   if (o.words.length === 1 && /^(login|logout|help|version|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
-  if (/^docs api$/i.test(o.words.join(' '))) { o.docs = 'api'; o.words = []; }
+  const page = /^docs (api|harness|phone)$/i.exec(o.words.join(' '));
+  if (page) { o.docs = page[1].toLowerCase(); o.words = []; }
   o.prompt = o.words.join(' ').trim();
   return o;
 }
@@ -103,6 +107,15 @@ function keyboard() {
   } catch (_) {
     return null;
   }
+}
+// Without process.stdin, which this program does not always get right. A
+// terminal works too, for trying it by hand.
+function stdin() {
+  let kind = null;
+  try { kind = fs.fstatSync(0); } catch (_) { /* none */ }
+  if (kind && kind.isFile()) return fs.createReadStream(null, { fd: 0 });
+  if (kind && (kind.isFIFO() || kind.isSocket())) return new (require('net').Socket)({ fd: 0, readable: true, writable: false });
+  return keyboard() || process.stdin;
 }
 // What is piped in. Some programs leave an open pipe that never says
 // anything: with a task given, that is not waited for.
@@ -212,11 +225,16 @@ async function main(argv) {
   const o = parseArgs(argv);
   if (o.help) { process.stdout.write(USAGE); return 0; }
   if (o.version) { console.log(VERSION); return 0; }
-  if (o.docs) { process.stdout.write(docs(o.docs === 'api' ? 'api' : 'guide')); return 0; }
+  if (o.docs) { process.stdout.write(docs(o.docs === true ? 'guide' : o.docs)); return 0; }
   if (o.login) return login();
   if (o.logout) return logout();
   let cwd = path.resolve(o.cwd || '.');
   try { cwd = fs.realpathSync.native(cwd); if (!fs.statSync(cwd).isDirectory()) throw new Error(); } catch (_) { throw new Error('There is no folder ' + cwd + '.'); }
+  if (o.stream) {
+    if (o.prompt || o.files.length || o.resume || o.print) throw new Error('--stream takes what to do from stdin. See webllm docs harness.');
+    if (o.yes) trust(cwd);
+    return stream({ input: stdin(), output: process.stdout, connect: () => connect(), trusted, cwd, version: VERSION });
+  }
   o.attached = readFiles(o.files.map((f) => path.resolve(f)));
   if (o.yes) trust(cwd);
   const keys = o.print ? null : keyboard();

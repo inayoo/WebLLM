@@ -32,7 +32,7 @@ const COMMANDS = [
   { name: 'open', detail: 'Open this chat in your browser', also: ['browser'] },
   { name: 'status', detail: 'Chat, folder, settings and context', also: ['context', 'usage'] },
   { name: 'docs', detail: 'The guide, with known issues', also: ['issues', 'guide'] },
-  { name: 'api', detail: 'The API for a phone app: sign-ins and human checks' },
+  { name: 'api', detail: 'Build on WebLLM: your own harness, or a phone app', args: 'harness or phone' },
   { name: 'login', detail: 'Open DeepSeek’s sign-in window' },
   { name: 'logout', detail: 'Sign out of DeepSeek, to use another account' },
   { name: 'accounts', detail: 'Saved sign-ins, and forget one', also: ['account'] },
@@ -40,8 +40,9 @@ const COMMANDS = [
   { name: 'exit', detail: 'Leave', also: ['quit'] }
 ];
 // What /docs and /api show, and webllm docs prints.
-const DOCS = { guide: path.join(__dirname, 'GUIDE.md'), api: path.join(__dirname, '..', 'docs', 'REMOTE_API.md') };
-const docs = (which) => fs.readFileSync(DOCS[which], 'utf8');
+const PAGE = { guide: path.join(__dirname, 'GUIDE.md'), harness: path.join(__dirname, '..', 'docs', 'HARNESS_API.md'), phone: path.join(__dirname, '..', 'docs', 'REMOTE_API.md') };
+const DOCS = { guide: ['guide'], harness: ['harness'], phone: ['phone'], api: ['harness', 'phone'] };
+const docs = (which) => DOCS[which].map((name) => fs.readFileSync(PAGE[name], 'utf8')).join('\n');
 const command = (name) => COMMANDS.find((c) => c.name === name || (c.also || []).includes(name)) || null;
 
 // What to offer for the letters typed so far: names that start with them,

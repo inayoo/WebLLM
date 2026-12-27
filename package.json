@@ -68,6 +68,7 @@
       "bridge/mcp.example.json",
       "browser/**/*",
       "cli/**/*",
+      "docs/HARNESS_API.md",
       "docs/REMOTE_API.md",
       "webllm-home/**/*",
       "src/**/*"

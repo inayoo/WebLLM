@@ -276,7 +276,8 @@ function createCliService(deps) {
 
     // `fresh`: an earlier chat goes on in a new one right away; `summary` is
     // what DeepSeek wrote about it for that.
-    async open({ cwd, agentic, resume, fresh, summary, think, search }) {
+    // `instructions`: of a harness (cli/stream.js), for the first message.
+    async open({ cwd, agentic, resume, fresh, summary, think, search, instructions }) {
       let from = null;
       if (resume) {
         from = resume === 'last' ? earlier(cwd)[0] : earlier().find((c) => c.url === resume || c.id === resume);
@@ -285,6 +286,7 @@ function createCliService(deps) {
       }
       this.cwd = cwd;
       this.agentic = agentic !== false;
+      this.instructions = String(instructions || '');
       // A chat that was only a chat has not been told how commands work.
       this.task = from ? from.task : '';
       this.untold = Boolean(from) && from.agentic === false && this.agentic;
@@ -417,7 +419,7 @@ function createCliService(deps) {
         if (first && !this.carry) this.task = String(name || text || '').trim().slice(0, 200);
         const brief = this.agentic && (first || this.untold);
         const along = this.carry ? saved.carry(this.carry, this.tabId, this.agentic) : '';
-        const reply = await this.ask('send', { text: String(text || '') + (brief ? this.projectNotes() : '') + along, files: list, wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
+        const reply = await this.ask('send', { text: (first && this.instructions ? this.instructions + '\n\n' : '') + String(text || '') + (brief ? this.projectNotes() : '') + along, files: list, wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
         if (reply.ok) { this.untold = false; this.carry = null; }
         if (reply.code !== 'again') return reply;
         // You signed in, maybe to another account: is this chat still there?
@@ -645,7 +647,7 @@ function createCliService(deps) {
           if (msg.type === 'forget' && deps.accounts) deps.accounts.remove(String(msg.id || ''));
           chat.send({ type: 'accounts', saving: Boolean(deps.accounts && deps.accounts.saving()), accounts: deps.accounts ? deps.accounts.list(SITE).map(({ id, email }) => ({ id, email })) : [] });
           break;
-        case 'chats': chat.send({ type: 'chats', chats: earlier(msg.cwd ? String(msg.cwd) : undefined).slice(0, 200).map((c) => ({ url: c.url || c.id, title: c.title, task: c.task, cwd: c.cwd || '', agentic: c.agentic, at: c.at })) }); break;
+        case 'chats': chat.send({ type: 'chats', chats: earlier(msg.cwd ? String(msg.cwd) : undefined).slice(0, 200).map((c) => ({ id: c.id || '', url: c.url || c.id, title: c.title, task: c.task, cwd: c.cwd || '', agentic: c.agentic, at: c.at })) }); break;
         default: break;
       }
     });

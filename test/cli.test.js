@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
 import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
 import fs from 'fs';
 import cp from 'child_process';
 import net from 'net';
@@ -24,6 +25,7 @@ const { readClipboard } = require('../desktop/clipboard.js');
 const { createCliService } = require('../desktop/cliService.js');
 const { createSavedChats } = require('../desktop/savedChats.js');
 const { Tui } = require('../cli/tui.js');
+const { stream } = require('../cli/stream.js');
 
 const plain = styles({ color: false });
 const color = styles();
@@ -471,7 +473,7 @@ describe('the chat’s window', () => {
     fs.rmSync(here, { recursive: true, force: true });
   });
 
-  it('has the guide and the whole phone API, within any window', () => {
+  it('has the guide and both APIs, within any window', () => {
     const guide = chat();
     guide.tui.command('docs');
     expect(guide.printed.join('\n')).toContain('Known issues');
@@ -480,9 +482,10 @@ describe('the chat’s window', () => {
       const put = [];
       t.tui.script.put = (fn) => put.push(...fn());
       t.tui.command('api');
-      t.tui.command('docs', 'api');
+      t.tui.command('docs', 'harness');
+      t.tui.command('docs', 'phone');
       const text = put.join(' ').replace(/\s+/g, ' ');
-      for (const words of ['Phone API', 'fingerprint', 'webllm-pair://', 'not_waiting', 'Drags', 'An example']) expect(text.split(words).length).toBeGreaterThan(2);
+      for (const words of ['Harness API', 'not_allowed', 'A first run', 'Phone API', 'fingerprint', 'webllm-pair://', 'not_waiting', 'Drags', 'An example']) expect(text.split(words).length).toBeGreaterThan(2);
       expect(Math.max(...put.map(width))).toBeLessThan(columns);
     }
     // All that the app answers to is in it.
@@ -1035,6 +1038,33 @@ describe('the app’s side of the command', () => {
     there = false;
     c.send({ type: 'open', cwd: t.dir, resume: url });
     expect((await c.until('error')).message).toMatch('does not have that chat, and WebLLM has no copy');
+  });
+
+  it('gives a harness DeepSeek without WebLLM’s instructions, with its own in front of the first message', async () => {
+    const t = await setup();
+    fs.writeFileSync(path.join(t.dir, 'AGENTS.md'), '# Notes');
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const got = [];
+    readMessages(output, (m) => got.push(m));
+    const until = async (type) => { for (let i = 0; i < 400; i++) { const m = got.find((x) => x.type === type); if (m) return m; await new Promise((r) => setTimeout(r, 5)); } throw new Error('no ' + type + ' in ' + JSON.stringify(got)); };
+    const ended = stream({ input, output, connect: () => connect({ pipe: t.pipe }), trusted: () => false, cwd: t.dir, version: '1' });
+    input.write('{"type":"open","instructions":"Use my tools.","think":false}\n{"type":"send","text":"go"}\n');
+    await until('opened');
+    await until('sent');
+    expect(t.log.sent.some((m) => m.type === 'session.create')).toBe(false);
+    expect(t.log.requests).toContainEqual(['agentic', { on: false }]);
+    const texts = () => t.log.requests.filter((r) => r[0] === 'send').map((r) => r[1]);
+    expect(texts()).toEqual([{ text: 'Use my tools.\n\ngo', files: [], wait: true, brief: false }]);
+    // A command in the answer is only text: the turn ends, and nothing runs.
+    t.update([{ id: 'u0', role: 'user', markdown: 'go' }, { id: 'm1', role: 'model', markdown: '```powershell\nnpm test\n```', done: true }]);
+    expect(await until('done')).toMatchObject({ ok: true, commands: 0, text: expect.stringContaining('npm test') });
+    input.end('{"type":"send","text":"more"}\n');
+    for (let i = 0; i < 100 && texts().length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(texts()[1].text).toBe('more');
+    t.update([{ id: 'u2', role: 'user', markdown: 'more' }, { id: 'm3', role: 'model', markdown: 'Bye.', done: true }]);
+    expect(await ended).toBe(0);
+    expect(got.at(-1)).toMatchObject({ type: 'done', text: 'Bye.' });
   });
 
   it('points DeepSeek to the project’s notes, also in a chat that starts to run commands later', async () => {

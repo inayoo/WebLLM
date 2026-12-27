@@ -139,7 +139,7 @@ class Tui {
       ...point('It can be wrong, also when it says that something works.'),
       ...point('If DeepSeek wants a sign-in or a check that you are human, a small window opens.'),
       ...point('Agents and scripts: use webllm -p "task". webllm docs tells you how.'),
-      ...wrap(st.dim('Guide and known issues: /docs · API: /api · ' + DOCS), max, { first: '  ', rest: '  ' }), ''];
+      ...wrap(st.dim('Guide and known issues: /docs · Build your own: /api · ' + DOCS), max, { first: '  ', rest: '  ' }), ''];
   }
 
   async start() {
@@ -612,7 +612,7 @@ class Tui {
         script.note('Opened in your browser. It shows the chat if you are signed in there.');
         return;
       case 'docs': case 'api': {
-        const text = docs(name === 'api' || /^api$/i.test(rest) ? 'api' : 'guide');
+        const text = docs(/^(api|harness|phone)$/i.test(rest) ? rest.toLowerCase() : name === 'api' ? 'api' : 'guide');
         script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, this.st).map((l) => '  ' + l), '']), '']);
         return;
       }

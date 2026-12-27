@@ -297,6 +297,10 @@ in. The passwords are encrypted by Windows for your user, stay on this PC, and
 are never shown again. **Settings → Accounts** or `/accounts` removes one. This
 is for DeepSeek's email sign-in, not Google's or Apple's.
 
+**Your own harness.** `webllm --stream` lets a program of yours use DeepSeek with
+its own instructions, tools and rules, in JSON over stdin and stdout: see
+[Harness API](docs/HARNESS_API.md) and the example in `cli/examples/harness.js`.
+
 **From your phone.** **Settings → Accounts → Sign in from your phone** turns on an
 API with which a phone app can do the sign-ins and human checks that wait in
 WebLLM. It is off by default, and there is no such app yet: see
@@ -318,7 +322,7 @@ Some of the commands:
 | `/cd`, `/pwd` | Works in another folder, shows the one you are in |
 | `/apps` | What DeepSeek left running, to stop it |
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
-| `/docs`, `/api`, `/help` | The guide with known issues, the [phone API](docs/REMOTE_API.md), and the keys |
+| `/docs`, `/api`, `/help` | The guide with known issues, how to build on WebLLM, and the keys |
 
 The line under the message box shows DeepThink, Search, whether the sandbox is on
 (yellow), the folder's git branch and how many tokens the chat has left. While a command runs you can go on

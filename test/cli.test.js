@@ -78,9 +78,9 @@ describe('a picture on a line', () => {
     const screen = new Screen({ columns: 20, rows: 8, write: () => true });
     screen.on = true;
     screen.print(['one two three', 'four five six', 'seven', 'eight', 'nine', 'ten']);
-    const pet = { col: 5, on: 0, tall: 1, box: 'b┴x', rows: [[{ col: 0, text: 'zz', soft: true }], [{ col: 4, text: 'zz', soft: true }], [{ col: 0, text: 'WW', soft: false }]] };
+    const pet = { col: 5, on: 0, tall: 1, rows: [[{ col: 0, text: 'zz', soft: true }], [{ col: 4, text: 'zz', soft: true }], [{ col: 0, text: 'WW', soft: false }]] };
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
-    expect(screen.shown).toEqual(['seven', 'eight', 'nine', 'ten  zz', '         zz', '     WW', 'b┴x', 'line']);
+    expect(screen.shown).toEqual(['seven', 'eight', 'nine', 'ten  zz', '         zz', '     WW', 'box', 'line']);
     screen.scroll(-3);
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
     // What is soft goes behind the words.
@@ -92,7 +92,7 @@ describe('a picture on a line', () => {
     expect(screen.shown.slice(-3)).toEqual(['list', 'box', 'line']);
     screen.scroll(-3);
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
-    expect(screen.shown.join('')).not.toMatch(/WW|zz|┴/);
+    expect(screen.shown.join('')).not.toMatch(/WW|zz/);
   });
   it('has the text around it: to the edge above it, and down to the box beside it', () => {
     const words = 'aa bbb cccc dd eee ffff gg hhh iiii jj kkk llll mm nnn oooo pp qqq rrrr ss ttt uuuu';
@@ -637,14 +637,10 @@ describe('the chat’s window', () => {
     const t = chat();
     const frame = () => { t.tui.draw(); return t.frames.at(-1); };
     const pet = () => frame().pet;
-    // Its frame stands on the box, which goes to the right edge.
-    const box = () => frame().pet.box;
-    expect(box()).toMatch(/^╭─+┴─+┤$/);
-    expect(box().indexOf('┴')).toBe(pet().col);
-    expect(width(box())).toBe(100);
-    expect(width(frame().lower[pet().on])).toBe(100);
-    expect(pet().rows.at(-1)[0].text).toMatch(/^│ +│$/);
-    expect(pet().col + width(pet().rows.at(-1)[0].text)).toBe(100);
+    // It is on the end of the box, which goes to the right edge. No lines around it.
+    expect(frame().lower[pet().on]).toMatch(/^╭─{98}╮$/);
+    expect(pet().col + COLUMNS).toBe(99);
+    expect(JSON.stringify(pet().rows)).not.toMatch(/[│─╭╮]/);
     // It takes no rows from the chat.
     expect(frame().upper).toEqual([]);
     t.tui.attached = [{ name: 'a.txt' }];
@@ -663,14 +659,14 @@ describe('the chat’s window', () => {
     real.once = null;
     real.draw();
     const shown = real.screen.shown;
-    const at = shown.findIndex((l) => l.includes('┴'));
-    expect(shown[at - 1]).toMatch(/^ +│.{12}│$/); // the empty row below the answer
-    for (const row of [at - 2, at - 3]) expect(shown[row]).toMatch(/^ {2}(long|words) .*(long|words) +│.{12}│$/);
-    expect(shown[at - 4]).toMatch(/^ {2}(long|words) .*(long|words) +╭─{12}╮$/);
+    const at = shown.findIndex((l) => l.startsWith('╭'));
+    expect(shown[at - 1]).toMatch(/^ {80,}[▖-▟█▄▀▌▐ ]+$/); // the empty row below the answer
+    for (const row of [at - 2, at - 3]) expect(shown[row]).toMatch(/^ {2}(long|words) .*(long|words) {2,}[▖-▟█▄▀▌▐▂ ]+$/);
+    expect(width(shown[at - 4])).toBeLessThan(real.screen.columns - COLUMNS);
     for (let row = 1; row < at - 4; row++) expect(width(shown[row])).toBeGreaterThan(90);
     real.screen.scroll(-3);
     real.draw();
-    expect(real.screen.shown.join('')).not.toMatch(/┴/);
+    expect(real.screen.shown.join('')).not.toMatch(/[▙▟▛▜]/);
     expect(real.pet).toBe(null);
     t.tui.screen.height = 14;
     expect(pet()).toBe(null);

@@ -168,11 +168,11 @@ class Screen {
     return '\x1b[' + (at + 1) + ';1H' + line + (line.includes('\x1b') ? '\x1b[0m' : '') + (width(line) < this.columns ? '\x1b[K' : ''); // past the last column that would take it away
   }
   /**
-   * @param {{ upper?: string[], over?: string[], lower?: string[], cursor?: { row: number, col: number }, pet?: { rows: object[][], col: number, on: number, tall: number, box: string } }} parts
+   * @param {{ upper?: string[], over?: string[], lower?: string[], cursor?: { row: number, col: number }, pet?: { rows: object[][], col: number, on: number, tall: number } }} parts
    *   upper: follows the chat and still changes; lower: the last rows of the
    *   window; over: lies on the chat right above them, and moves nothing;
    *   pet: a picture (whale.js) that stands on row `on` of lower, at a column. The
-   *   chat goes around its last `tall` rows; box: that row of lower with it there.
+   *   chat goes around its last `tall` rows.
    */
   frame({ upper = [], over = [], lower = [], cursor = null, pet = null }) {
     const low = lower.slice(-(this.height - 1)).map((l) => this.fit(l));
@@ -192,7 +192,6 @@ class Screen {
     const all = [...chat, ...low];
     // Not while you read back, or under the list.
     if (pet && !below && !lid.length) {
-      all[room + pet.on - (lower.length - low.length)] = pet.box;
       const was = [...all];
       const top = this.height - lower.length + pet.on - pet.rows.length;
       pet.rows.forEach((runs, i) => {

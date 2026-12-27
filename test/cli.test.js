@@ -470,11 +470,12 @@ describe('the chat’s window', () => {
     expect(t.lower()).toMatch(/DeepThink\n.*better at hard tasks[\s\S]*› On[\s\S]*Off +now[\s\S]*↑↓ choose · enter to take it · esc to cancel/);
     await t.key('escape');
     expect(t.sent).toEqual([]);
-    expect(t.lower()).toContain('DeepThink off · Search on · sandbox on · main · 0 tokens');
+    expect(t.lower()).toContain('  Search · sandbox · main · 0 tokens');
+    expect(t.lower()).not.toContain('DeepThink');
     t.tui.command('think');
     await t.key('enter');
     expect(t.sent).toEqual([{ type: 'switch', id: 'deepthink', on: true }]);
-    expect(t.lower()).toContain('DeepThink on');
+    expect(t.lower()).toContain('DeepThink · ');
     // It is on: the cursor offers Off. Up to On, and it stays as it is.
     t.tui.command('search');
     expect(t.lower()).toMatch(/On +now[\s\S]*› Off/);
@@ -498,7 +499,7 @@ describe('the chat’s window', () => {
 
   it('counts tokens as they come, and keeps the line within the window', () => {
     const t = chat({ state: { usage: { tokens: 12000, max: 1048576 } } });
-    expect(t.lower()).toContain('DeepThink off · Search on · sandbox on · main · 1M tokens left (99%)');
+    expect(t.lower()).toContain('  Search · sandbox · main · 1M tokens left (99%)');
     t.tui.submit('hi');
     t.say({ type: 'sent' });
     t.say({ type: 'reply', id: 'm1', markdown: 'x'.repeat(4000), done: false, thinking: '' });
@@ -509,8 +510,11 @@ describe('the chat’s window', () => {
     expect(t.lower()).toContain(' 1M tokens left (99%)');
     // A new chat has all of it. The sandbox shows as the window has it now.
     t.say({ type: 'state', title: '', switches: [], usage: { tokens: 786432, max: 1048576 }, sandbox: false, queued: '', url: '' });
-    expect(t.lower()).toMatch(/sandbox off .* 262K tokens left \(25%\)/);
-    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox on · main · 1M tokens left (100%)');
+    expect(t.lower()).toContain('main · 262K tokens left (25%)');
+    expect(t.lower()).not.toMatch(/sandbox/i);
+    // What is on is the last to go when there is little room.
+    expect(chat({ columns: 30, state: { max: 1048576, sandbox: true } }).lower()).toContain('Search · sandbox');
+    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox · main · 1M tokens left (100%)');
     for (const columns of [120, 80, 60, 40, 24]) {
       const n = chat({ columns, state: { usage: { tokens: 900000, max: 1048576 } } });
       const line = n.lower().split('\n').at(-1);
@@ -681,6 +685,9 @@ describe('the chat’s window', () => {
     expect(boxes()).toEqual([false]);
     t.say({ type: 'sandbox', on: false });
     expect(t.lower()).toContain('Sandbox off');
+    t.tui.hint = '';
+    t.tui.draw();
+    expect(t.lower()).not.toMatch(/sandbox/i);
     // By its word at once, also while DeepSeek works; nothing when it is so already.
     t.tui.working = { at: Date.now() };
     await t.tui.command('sandbox', 'off');

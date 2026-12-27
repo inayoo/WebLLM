@@ -926,17 +926,17 @@ class Tui {
     if (this.hint) return st.yellow(cut('  ' + this.hint, room));
     const part = (keep, text, color = 'dim') => ({ keep, text, color });
     const known = (id) => s.switches.some((x) => x.id === id) || typeof this.want[id] === 'boolean';
-    const set = (keep, id, name) => (known(id) ? [part(keep, name + (this.isOn(id) ? ' on' : ' off'), this.isOn(id) ? 'blue' : 'dim')] : []);
+    // What is on is there, and what is off is not: a narrow window drops the rest first.
+    const set = (keep, id, name) => (known(id) && this.isOn(id) ? [part(keep, name, 'blue')] : []);
     // DeepSeek counts when an answer is done; until then the rest is estimated.
     const more = this.working ? Math.max(0, script.tokens() - this.counted) : 0;
     const used = (s.usage ? s.usage.tokens : 0) + more;
     const max = (s.usage && s.usage.max) || s.max || 0;
-    const parts = [...set(5, 'deepthink', 'DeepThink'), ...set(4, 'search', 'Search'),
-      this.sandboxed() ? part(3, 'sandbox on', 'yellow') : part(3, 'sandbox off'),
+    const parts = [...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
       ...(this.branch ? [part(1, this.branch)] : []),
       // A site that gives no count: then only what is coming in.
       ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + (max ? tokensLeft(used, max) : count(used) + ' tokens'))]),
-      ...(max && used / max >= 0.8 ? [part(7, '/compact makes room')] : []),
+      ...(max && used / max >= 0.8 ? [part(11, '/compact makes room')] : []),
       ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
     while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
     return '  ' + parts.map((p) => st[p.color](p.text)).join(st.dim(' · '));

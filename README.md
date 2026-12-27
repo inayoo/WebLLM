@@ -326,9 +326,9 @@ Some of the commands:
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
 | `/docs`, `/api`, `/help` | The guide with known issues, how to build on WebLLM, and the keys |
 
-The line under the message box shows DeepThink, Search, whether the sandbox is on
-(yellow), the folder's git branch and how many tokens the chat has left. While a command runs you can go on
-writing: DeepSeek answers, and the command's result follows.
+The line under the message box shows which of DeepThink, Search and the sandbox
+(yellow) are on, the folder's git branch and how many tokens the chat has left.
+While a command runs you can go on writing: DeepSeek answers, and the command's result follows.
 
 **Saved chats.** WebLLM keeps your DeepSeek chats on this PC, in
 `~\.WebLLM\chats`: the messages and a summary, one folder per chat. When the

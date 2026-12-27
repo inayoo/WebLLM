@@ -65,7 +65,8 @@ Fields of `open`:
 - `commands`: `"harness"` or `"webllm"`.
 - `folder`: where it works. The current folder if you leave it out.
 - `chat`: `"last"` for the last chat in that folder, or the id of one.
-- `think`, `search`: `true` or `false`. As they were if you leave them out.
+- `think`, `search`: DeepThink and web search, `true` or `false`. Both are on if
+  you leave them out.
 
 A file is `{ "path": "shot.png" }`, or `{ "name", "type", "data" }` with the
 data in base64. At most 10, 30 MB together.

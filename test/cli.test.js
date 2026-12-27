@@ -820,6 +820,7 @@ describe('the app’s side of the command', () => {
       ['prefs', { resultsAsText: true }],
       ['session', { sessionId: 's1', session: { id: 's1', cwd: t.dir }, workspace: t.dir }],
       ['switch', { id: 'deepthink', on: true }],
+      ['switch', { id: 'search', on: true }],
       ['agentic', { on: true }]
     ]);
     c.send({ type: 'send', text: 'fix it' });
@@ -1038,6 +1039,22 @@ describe('the app’s side of the command', () => {
     there = false;
     c.send({ type: 'open', cwd: t.dir, resume: url });
     expect((await c.until('error')).message).toMatch('does not have that chat, and WebLLM has no copy');
+  });
+
+  it('turns DeepThink and search on unless you said off, and keeps quiet when the page has none', async () => {
+    const t = await setup({ page: { on: (action) => (action === 'switch' ? { ok: false, message: 'DeepSeek shows no Search switch here.' } : null) } });
+    const switched = () => t.log.requests.filter((r) => r[0] === 'switch').map((r) => r[1]);
+    const c = await t.client();
+    c.send({ type: 'open', cwd: t.dir });
+    await c.until('opened');
+    expect(switched()).toEqual([{ id: 'deepthink', on: true }, { id: 'search', on: true }]);
+    expect(c.got.some((m) => m.type === 'notice')).toBe(false);
+    const d = await t.client();
+    d.send({ type: 'open', cwd: t.dir, search: false });
+    await d.until('opened');
+    expect(switched().slice(2)).toEqual([{ id: 'deepthink', on: true }, { id: 'search', on: false }]);
+    // You asked for this one.
+    expect(d.got.filter((m) => m.type === 'notice').map((m) => m.text)).toEqual(['DeepSeek shows no Search switch here.']);
   });
 
   it('gives a harness DeepSeek without WebLLM’s instructions, with its own in front of the first message', async () => {

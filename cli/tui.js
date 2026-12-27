@@ -339,7 +339,7 @@ class Tui {
       [{ label: 'On', detail: on ? 'now' : '', value: true }, { label: 'Off', detail: on ? '' : 'now', value: false }], on ? 1 : 0);
     return value === on ? null : value;
   }
-  isOn(id) { const s = this.state.switches.find((i) => i.id === id); return Boolean(s ? s.on : this.want[id]); }
+  isOn(id) { const s = this.state.switches.find((i) => i.id === id); return s ? s.on === true : this.want[id] !== false; }
   // A word below the box, not in the chat.
   flash(text) {
     this.hint = text;

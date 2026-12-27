@@ -316,13 +316,15 @@ function createCliService(deps) {
         }
       } else if (this.savedId) this.takeAlong();
       if (this.closed) return;
-      await this.arm({ deepthink: think, search });
+      // Both on, unless you said otherwise.
+      await this.arm({ deepthink: think !== false, search: search !== false }, { deepthink: think === undefined, search: search === undefined });
       this.opened = true;
       this.send({ type: 'opened', agentic: this.agentic, history, moved, carried: Boolean(this.carry), title: from ? from.title : '', task: this.task || '' });
       this.report(true);
     }
     // Commands, in the folder, and the switches: a page forgets them.
-    async arm(switches = {}) {
+    // `quiet`: those that nobody asked for, so nothing is said when the page has none.
+    async arm(switches = {}, quiet = {}) {
       if (this.agentic) {
         // A terminal session that starts in the folder; the sandbox keeps writes in it.
         if (!this.session) {
@@ -333,7 +335,7 @@ function createCliService(deps) {
         const took = await this.ask('session', { sessionId: this.session.id, session: this.session, workspace: this.session.cwd });
         if (!took.ok) throw new Error(took.message);
       }
-      for (const [id, on] of Object.entries(switches)) if (typeof on === 'boolean') await this.flip(id, on);
+      for (const [id, on] of Object.entries(switches)) if (typeof on === 'boolean') await this.flip(id, on, quiet[id]);
       const mode = await this.ask('agentic', { on: this.agentic });
       if (!mode.ok) throw new Error(mode.message || 'Could not turn on Agentic mode.');
     }
@@ -374,9 +376,9 @@ function createCliService(deps) {
       this.report(true);
     }
 
-    async flip(id, on) {
+    async flip(id, on, quiet) {
       const reply = await this.ask('switch', { id, on }, 8000);
-      if (!reply.ok) this.send({ type: 'notice', level: 'warn', text: reply.message || NAME + ' did not change ' + id + '.' });
+      if (!reply.ok && !quiet) this.send({ type: 'notice', level: 'warn', text: reply.message || NAME + ' did not change ' + id + '.' });
       this.report();
       return reply.ok;
     }

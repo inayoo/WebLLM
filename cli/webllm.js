@@ -43,8 +43,8 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   -c, --continue             the last chat in this folder
   -r, --resume               choose from the earlier chats
   -f, --file <path>          send a file along (can be repeated)
-      --think, --no-think    DeepThink on or off
-      --search, --no-search  web search on or off
+      --no-think             DeepThink off; it is on by default
+      --no-search            web search off; it is on by default
   -C, --cd <folder>          work in this folder
   -y, --yes                  allow commands in this folder without asking
   -h, --help   -v, --version

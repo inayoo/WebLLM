@@ -314,7 +314,7 @@ Some of the commands:
 | Command | What it does |
 | --- | --- |
 | `/new`, `/resume` | A new chat, or an earlier one of any folder; it goes on in that folder |
-| `/think`, `/search` | DeepThink and web search, on or off |
+| `/think`, `/search` | DeepThink and web search, on or off; both start on |
 | `/compact` | Goes on in a new chat with a summary of this one |
 | `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |
 | `/review`, `/diff` | Looks for mistakes in your changes, or shows them |

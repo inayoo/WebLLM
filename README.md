@@ -281,12 +281,24 @@ webllm docs                     # the guide, with known issues
 ```
 
 The message box stays on the last rows, also when you scroll up in the chat with
-the wheel or Page Up. Drag to select and copy, right-click to paste, Ctrl+click to
-open a link. When you leave, the chat stays in the terminal.
+the wheel or Page Up. Drag to select, then ctrl+c or a right-click copies it; with
+nothing selected a right-click pastes. Ctrl+click opens a link. When you leave, the chat stays in the terminal.
 
 DeepSeek runs commands by itself in the folder you are in; the first time in a
 folder, `webllm` asks if that is all right. It writes only inside that folder,
 unless you turn the sandbox off (`/sandbox`).
+
+**Only you.** Someone who is signed in to your DeepSeek account elsewhere could
+write in your chats and have DeepSeek answer with commands. WebLLM knows which
+messages were sent from this PC, by the app, the terminal or on the page it
+shows. With any other message in a chat, no command runs and nothing is sent
+there until you say that it was you. That is also so when you wrote it yourself
+on your phone. What a chat already held when WebLLM first opened it is not checked.
+
+**Messages that do not arrive.** DeepSeek sometimes shows a message as sent and
+then does not take it, for example because a file "may violate terms". WebLLM sees
+that, and sends a command's result again as text or without its output, so the
+task goes on. When it is your own message, it says so.
 
 If DeepSeek wants you to sign in or to confirm you are human, a small window
 opens. WebLLM itself does not have to be open.
@@ -323,11 +335,16 @@ Some of the commands:
 | `/attach` | Sends a file or picture along |
 | `/cd`, `/pwd` | Works in another folder, shows the one you are in |
 | `/apps` | What DeepSeek left running, to stop it |
+| `/whale` | The whale, on or off |
 | `/accounts`, `/logout` | The saved sign-ins, to forget one; signs out, to use another account |
 | `/docs`, `/api`, `/help` | The guide with known issues, how to build on WebLLM, and the keys |
 
-The line under the message box shows which of DeepThink, Search and the sandbox
-(yellow) are on, the folder's git branch and how many tokens the chat has left.
+The line under the message box ends with who has to do something now: `idle`,
+`waiting for DeepSeek`, `waiting for WebLLM` (a command runs, or its result is on
+its way) or `waiting for you`. Before that it shows which of DeepThink, Search and the
+sandbox (yellow) are on, the folder's git branch and how many tokens the chat has
+left. The whale on the box shows the same: it blows water when you send something
+or click on it, jumps when an answer is done, and sleeps when nothing happens.
 While a command runs you can go on writing: DeepSeek answers, and the command's result follows.
 
 **Saved chats.** WebLLM keeps your DeepSeek chats on this PC, in

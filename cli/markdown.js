@@ -88,15 +88,15 @@ function renderBlock(block, max, st) {
   if (block.type === 'code') {
     const lines = block.lines.map((l) => l.replace(/\t/g, '    '));
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-    return lines.flatMap((l) => wrap(l, max, { first: st.dim('│ '), rest: st.dim('│ ') }));
+    return lines.flatMap((l) => wrap(l, max, { first: st.dim('│ '), rest: st.dim('│ '), mark: st.flow }));
   }
-  if (block.type === 'heading') return wrap(st.bold(inline(block.lines[0].replace(/^\s*#+\s+|\s+#+\s*$/g, ''), st)), max);
+  if (block.type === 'heading') return wrap(st.bold(inline(block.lines[0].replace(/^\s*#+\s+|\s+#+\s*$/g, ''), st)), max, { mark: st.flow });
   if (block.type === 'rule') return [st.dim('─'.repeat(Math.min(max, 40)))];
   if (block.type === 'table') return table(block.lines, max, st);
   const out = [];
   let paragraph = '';
   let indent = { first: '', rest: '' };
-  const flush = () => { if (paragraph) out.push(...wrap(inline(paragraph, st), max, indent)); paragraph = ''; };
+  const flush = () => { if (paragraph) out.push(...wrap(inline(paragraph, st), max, { ...indent, mark: st.flow })); paragraph = ''; };
   for (const line of block.lines) {
     const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
     const quote = /^\s*>\s?(.*)$/.exec(line);

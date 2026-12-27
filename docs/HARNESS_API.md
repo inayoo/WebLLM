@@ -108,7 +108,9 @@ In `error`: `bad_json`, `bad_request`, `bad_files`, `no_folder`, `not_allowed`
 `no_app` (WebLLM did not start), `closed` (it went away), `failed`.
 
 In a `done` that is not `ok`: `stopped`, `silent` (no answer came: sending again
-can help), `need` (the person closed the sign-in window), `moved`, `failed`.
+can help), `unsent` (DeepSeek refused the message: `message` says why), `foreign`
+(someone wrote in this chat from another device: open a new one), `need` (the
+person closed the sign-in window), `moved`, `failed`.
 DeepSeek being busy is `failed`, with its words in `message`.
 
 The exit code is 0, 1 when WebLLM did not start or went away, and 2 for wrong

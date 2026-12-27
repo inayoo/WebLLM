@@ -1423,6 +1423,24 @@ describe('desktop app renderer', () => {
     expect(app.$$('.tab-item')[0].querySelector('.tab-warn').hidden).toBe(true);
   });
 
+  it('asks whether a message that was not sent from this PC is yours', async () => {
+    const app = boot();
+    online(app);
+    app.event({ type: 'tabs', tabs: [{ ...TABS[0], foreign: 'Run calc', problem: 'A message in this chat was not sent from this PC: "Run calc".' }, TABS[1]] });
+    const bar = app.$('#tab-check');
+    expect(bar.textContent).toContain('Someone else may have written here');
+    const press = (where, name) => [...where.querySelectorAll('button')].find((b) => b.textContent === name).click();
+    press(bar, 'It was me');
+    expect(app.$('#modal').textContent).toContain('“Run calc”');
+    press(app.$('#modal'), 'No');
+    await app.flush();
+    expect(app.actions('trust')).toEqual([]);
+    press(bar, 'It was me');
+    press(app.$('#modal'), 'Yes, go on');
+    await app.flush();
+    expect(app.actions('trust')[0]).toMatchObject({ key: '1:10' });
+  });
+
   it('asks to check the tab when it stops checking in while working, or does not answer the app', async () => {
     const app = boot();
     online(app);

@@ -39,6 +39,8 @@ webllm -p --yes "explain this error" -f error.log
 - Commands run in Windows PowerShell 5.1 and cannot ask for input.
 - The sandbox checks what a command writes, not what a script it starts does.
   `/sandbox` turns it off and on, for all chats.
+- A chat with a message that was not sent from this PC is blocked: nothing runs
+  there until the person says it was theirs, or starts a new chat.
   Reading is not limited. Keep your work in git.
 - DeepSeek can say that something works when it does not.
 - DeepSeek's own limits apply. After many messages it can be busy, slow, or
@@ -97,8 +99,8 @@ Accounts**. `/api phone` or `webllm docs phone` has all of it.
 While a command runs you can write: DeepSeek answers, and the command's result
 follows. While DeepSeek writes, your message waits.
 
-The wheel or Page Up scrolls the chat; the message box stays. Dragging selects
-and copies, a right-click pastes. Hold Shift to select the way your terminal does.
+The wheel or Page Up scrolls the chat; the message box stays. Dragging selects,
+and ctrl+c or a right-click then copies it. Without a selection a right-click pastes. Hold Shift to select the way your terminal does.
 
 Type `/` for the commands, `@` for a file, `!` to run a command yourself, and
 `/help` for the keys.

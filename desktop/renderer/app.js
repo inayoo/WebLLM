@@ -1290,6 +1290,13 @@
     note.textContent = 'Sending loads ' + SITES.local.name + ' into memory.';
   }
 
+  // A message in the open chat that was not sent from this PC: nothing runs
+  // there until you say it is yours.
+  function trustChat(text) {
+    confirmDialog('Did you write this?', ['“' + text + '”', 'It was not sent from this PC. If you go on, DeepSeek’s commands run here again.'], 'Yes, go on', 'No',
+      { warning: 'If it was not you, change your DeepSeek password and start a new chat.' })
+      .then(function (yes) { if (yes) tabRequest('trust', {}); });
+  }
   function renderTabCheck() {
     var box = $('tab-check');
     if (!box) return;
@@ -1304,11 +1311,12 @@
     icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/></svg>';
     box.appendChild(icon);
     var words = el('div', 'tab-check-text');
-    words.appendChild(el('div', 'tab-check-title', inAppKey(state.active) ? 'The chat is waiting' : 'Check the browser tab'));
+    var foreign = (state.tabs.get(key) || {}).foreign;
+    words.appendChild(el('div', 'tab-check-title', foreign ? 'Someone else may have written here' : inAppKey(state.active) ? 'The chat is waiting' : 'Check the browser tab'));
     words.appendChild(el('div', 'tab-check-detail', text));
     box.appendChild(words);
-    var open = button(inAppKey(state.active) ? 'Show the page' : 'Open the tab', 'btn small');
-    open.onclick = focusChat;
+    var open = button(foreign ? 'It was me' : inAppKey(state.active) ? 'Show the page' : 'Open the tab', 'btn small');
+    open.onclick = foreign ? function () { trustChat(foreign); } : focusChat;
     box.appendChild(open);
     var hide = button('', 'icon-btn tab-check-close', 'Hide this message');
     hide.setAttribute('aria-label', 'Hide this message');

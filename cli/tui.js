@@ -10,14 +10,15 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { cut, clean, width, wrap } = require('./text');
+const { cut, clean, width, wrap, indent } = require('./text');
 const { splitBlocks, renderBlock } = require('./markdown');
 const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
-const { OLD, connect, trusted, trust, history, remember } = require('./client');
+const { OLD, connect, trusted, trust, setting, set, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { logo } = require('./logo');
+const { whale, COLUMNS, BODY, SPLASH_MS, HOP_MS } = require('./whale');
 const { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -29,7 +30,8 @@ const HELP = [
   ['ctrl+v', 'paste, also a picture; alt+v where the terminal does not pass that on'],
   ['!command', 'run a command yourself; DeepSeek sees it with your next message'],
   ['wheel, pgup, pgdn', 'scroll the chat; ctrl+end goes back down'],
-  ['drag', 'select and copy; right-click pastes, ctrl+click opens a link'],
+  ['drag', 'select; ctrl+c or a right-click copies it'],
+  ['right-click', 'paste, when nothing is selected; ctrl+click opens a link'],
   ['ctrl+o', 'show all output of the last command'],
   ['ctrl+l', 'draw the window again'],
   ['ctrl+c twice', 'leave']
@@ -43,6 +45,9 @@ const SUMMARY_LINES = 6;
 const SLOW_MS = 15000; // no sign of an answer for this long: say so
 const STUCK_MS = 60000; // the same while the page says that DeepSeek works
 const CLIPBOARD_MS = 5000;
+const ASLEEP_MS = 45000; // the whale falls asleep when nothing happens for this long
+const BRANCH_MS = 2000;
+const QUICK_MS = 50; // between two pictures while it blows or jumps
 const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
 const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
 const DOCS = 'https://github.com/inayoo/WebLLM#7-in-a-terminal';
@@ -78,8 +83,11 @@ function count(n) {
 }
 function gitBranch(cwd) {
   for (let dir = cwd; ;) {
+    let at = path.join(dir, '.git');
     try {
-      const head = fs.readFileSync(path.join(dir, '.git', 'HEAD'), 'utf8').trim();
+      // In a worktree or submodule .git is a file that says where it is.
+      if (fs.statSync(at).isFile()) at = path.resolve(dir, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(at, 'utf8'))[1].trim());
+      const head = fs.readFileSync(path.join(at, 'HEAD'), 'utf8').trim();
       return head.startsWith('ref: refs/heads/') ? head.slice(16) : head.slice(0, 7);
     } catch (_) { /* not here */ }
     const up = path.dirname(dir);
@@ -97,7 +105,7 @@ class Tui {
     this.cwd = options.cwd;
     this.screen = new Screen(output, { more: (n) => st.dim('  ↓ ' + n + (n === 1 ? ' more line' : ' more lines') + ' · ctrl+end') });
     this.out = output;
-    this.script = new Transcript({ st, columns: () => this.screen.columns, print: (lines, again) => this.screen.print(lines, again) });
+    this.script = new Transcript({ st: { ...st, flow: true }, columns: () => this.screen.columns, print: (lines, again) => this.screen.print(lines, again) });
     this.script.cwd = options.cwd;
     this.typed = history();
     this.editor = new Editor(this.typed);
@@ -120,6 +128,8 @@ class Tui {
     this.hint = '';
     this.quietSince = 0;     // when DeepSeek last had something to answer
     this.unanswered = false; // your last message got no answer
+    this.whale = setting('whale', true) !== false;
+    this.began = this.awake = Date.now(); // when something last happened
     this.counted = 0;        // of this turn's tokens, those in DeepSeek's own count
     this.done = new Promise((resolve) => { this.finish = resolve; });
   }
@@ -128,14 +138,14 @@ class Tui {
   // which emits 'resize' when it has.
   look() { if (typeof this.out._refreshSize === 'function') { try { this.out._refreshSize(); } catch (_) { /* the size stays */ } } }
   // An empty window with what you should know.
-  fresh(notes = true) {
+  fresh({ notes = false, name = true } = {}) {
     this.screen.clear();
-    this.screen.print([], () => (notes ? this.welcome() : this.banner(false)));
+    this.screen.print([], () => (name ? this.welcome(notes) : this.banner(notes)));
     this.screen.redraw();
   }
   // The name in large letters above it, as large as the window has room for.
-  welcome() {
-    const text = this.banner(true);
+  welcome(notes = true) {
+    const text = this.banner(notes);
     const room = this.screen.height - text.length - BOX_ROWS;
     for (const size of ['large', 'small']) {
       const art = logo(size, this.st).map((l) => '  ' + l);
@@ -145,7 +155,7 @@ class Tui {
   }
   banner(notes) {
     const st = this.st;
-    const max = Math.min(this.screen.columns - 1, 100);
+    const max = Math.min(this.script.max, 100);
     const point = (text) => wrap(st.dim(text), max, { first: st.dim('  · '), rest: '    ' });
     const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), ...wrap(st.dim('/ for commands · @ for files · ctrl+v for pictures · ! runs a command'), max, { first: '  ', rest: '  ' }), ''];
     if (!notes) return lines;
@@ -171,12 +181,17 @@ class Tui {
       this.resizing = setTimeout(() => { this.resizing = null; if (!this.left) { this.screen.redraw(); this.draw(); } }, 80);
     });
     this.branch = gitBranch(this.cwd);
-    this.timer = setInterval(() => { this.look(); this.draw(); }, 120);
+    this.timer = setInterval(() => {
+      this.look();
+      // It can change outside this window.
+      if (Date.now() - (this.lookedAt || 0) >= BRANCH_MS) { this.lookedAt = Date.now(); this.branch = gitBranch(this.cwd); }
+      this.draw();
+    }, 120);
     this.look();
     this.status = 'Starting';
     clearTimeout(this.resizing);
     this.resizing = null;
-    this.fresh();
+    this.fresh({ notes: true });
     this.draw();
     // A chat you pick has its own folder; without one it is this folder.
     if (this.options.resume === 'pick' && await this.resume()) {
@@ -240,6 +255,7 @@ class Tui {
   // ---------------------------------------------------------- from the app
   onMessage(msg) {
     const script = this.script;
+    this.awake = Date.now();
     switch (msg.type) {
       case 'status': this.status = msg.text; break;
       case 'sandbox': this.state.sandbox = msg.on; this.flash(msg.on ? 'Sandbox on: commands write only in this folder' : 'Sandbox off: commands can write anywhere'); break;
@@ -256,6 +272,7 @@ class Tui {
       case 'state':
         if (msg.usage && msg.usage.tokens !== (this.state.usage || {}).tokens) this.counted = script.tokens();
         this.state = msg;
+        if (!msg.foreign) this.asked = '';
         this.out.write('\x1b]0;' + clean(msg.title && this.chatted ? msg.title : 'WebLLM').replace(/\n/g, ' ').slice(0, 80) + '\x07');
         break;
       case 'sent': this.quietSince = Date.now(); if (this.working) this.working.sent = true; break;
@@ -333,11 +350,12 @@ class Tui {
     this.branch = gitBranch(this.cwd);
     this.working = null;
     this.need = '';
+    if (msg.ok) this.play('hop');
     if (this.compacting) { this.compacted(msg); return; }
     if (msg.stopped) script.note('Stopped.');
     else if (!msg.ok) {
       this.unanswered = !msg.text && msg.code !== 'need';
-      if (msg.code !== 'silent' || !this.unanswered) script.problem(msg.message || 'DeepSeek did not answer.');
+      if (msg.code === 'foreign') { this.asked = ''; this.unanswered = false; } else if (msg.code !== 'silent' || !this.unanswered) script.problem(msg.message || 'DeepSeek did not answer.');
     }
     else if (msg.commands || msg.ms > 20000) script.note('Worked for ' + seconds(msg.ms));
     const next = this.next;
@@ -381,6 +399,17 @@ class Tui {
     trust(dir);
     return true;
   }
+  // A message in this chat was not sent from this PC.
+  async foreignQuestion() {
+    const text = this.asked = this.state.foreign;
+    const max = Math.min(this.screen.columns - 1, 100) - 4;
+    const answer = await this.ask([this.st.yellow(this.st.bold('Someone else may have written in this chat')), ...wrap('“' + clean(text) + '”', max),
+      ...wrap(this.st.dim('This message was not sent from this PC, so nothing runs here now. If it was not you, change your DeepSeek password and start a new chat.'), max)],
+    [{ label: 'Start a new chat', value: 'new' }, { label: 'It was me, go on here', value: 'trust' }]);
+    if (answer === 'new') this.command('new');
+    else if (answer === 'trust' && this.connection) { this.state.foreign = ''; this.connection.send({ type: 'trust' }); }
+    this.draw();
+  }
   async heldQuestion(held) {
     const lines = held.command.split('\n');
     const answer = await this.ask([this.st.bold('Run this command?'), this.st.yellow('It would ' + held.reason + ', so WebLLM held it.'),
@@ -393,6 +422,7 @@ class Tui {
 
   // -------------------------------------------------------------- messages
   submit(text, files, shown = text) {
+    this.play('splash');
     const before = this.summary ? 'Where we are, summed up from our earlier chat:\n\n' + this.summary + '\n\nMy next message:\n\n' : '';
     this.summary = '';
     const own = before + (this.ran.length ? this.ran.map((r) => 'I ran `' + r.command + '` in ' + this.cwd + ':\n```\n' + r.output + '\n```').join('\n\n') + '\n\n' : '');
@@ -502,7 +532,7 @@ class Tui {
   }
 
   // Leaves this chat behind, for a new or an earlier one.
-  leaveChat({ notes = false } = {}) {
+  leaveChat({ name = false } = {}) {
     this.images = 0;
     this.script.reset();
     this.log = new Map();
@@ -511,7 +541,7 @@ class Tui {
     this.chatted = this.chattedBefore = false;
     this.unanswered = false;
     this.state = { title: '', switches: this.state.switches, usage: null, queued: '', sandbox: this.state.sandbox, max: this.state.max };
-    this.fresh(notes);
+    this.fresh({ name });
   }
   compacted(msg) {
     this.compacting = false;
@@ -522,9 +552,9 @@ class Tui {
     const { script, st } = this;
     script.note('A new chat. Your next message takes along this summary' + (id ? ' and the end of the last one:' : ' of the last one:'));
     script.put(() => {
-      const lines = splitBlocks(msg.text).flatMap((b) => [...renderBlock(b, script.max - 2, st), '']);
+      const lines = splitBlocks(msg.text).flatMap((b) => [...renderBlock(b, script.max - 2, script.st), '']);
       const more = lines.length - SUMMARY_LINES;
-      return [...lines.slice(0, SUMMARY_LINES).map((l) => '  ' + l), ...(more > 1 ? [st.dim('  … ' + more + ' more lines')] : []), ''];
+      return [...lines.slice(0, SUMMARY_LINES).map((l) => indent('  ', l)), ...(more > 1 ? [st.dim('  … ' + more + ' more lines')] : []), ''];
     });
     if (!id) { this.open(null); return; }
     // The same chat goes on, in a new one on DeepSeek.
@@ -566,7 +596,7 @@ class Tui {
       case 'new':
         if (busy()) return;
         this.summary = '';
-        this.leaveChat();
+        this.leaveChat({ name: true });
         this.open(null);
         return;
       case 'compact':
@@ -582,7 +612,7 @@ class Tui {
       case 'diff': {
         const found = await diff(this.cwd, this.st);
         if (found.note) script.note(found.note);
-        else script.put(() => [...found.lines.flatMap((l) => wrap(l, script.max, { first: '  ', rest: '    ' })), '']);
+        else script.put(() => [...found.lines.flatMap((l) => wrap(l, script.max, { first: '  ', rest: '    ', mark: true })), '']);
         this.draw();
         return;
       }
@@ -598,7 +628,7 @@ class Tui {
         this.cwd = script.cwd = dir;
         this.branch = gitBranch(dir);
         this.summary = '';
-        this.leaveChat();
+        this.leaveChat({ name: true });
         this.open(null);
         return;
       }
@@ -631,7 +661,7 @@ class Tui {
         return;
       case 'docs': case 'api': {
         const text = docs(/^(api|harness|phone)$/i.test(rest) ? rest.toLowerCase() : name === 'api' ? 'api' : 'guide');
-        script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, this.st).map((l) => '  ' + l), '']), '']);
+        script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, script.st).map((l) => indent('  ', l)), '']), '']);
         return;
       }
       case 'pwd': script.note(this.cwd + (this.branch ? ' (' + this.branch + ')' : '')); return;
@@ -648,6 +678,11 @@ class Tui {
       case 'resume': {
         if (busy()) return;
         await this.resume();
+        return;
+      }
+      case 'whale': {
+        const on = await this.choose('Whale', 'It shows what DeepSeek does, and sleeps when there is nothing to do.', this.whale, rest);
+        if (on !== null) { this.whale = on; set('whale', on); this.screen.redraw(); this.draw(); }
         return;
       }
       case 'think': case 'search': {
@@ -745,9 +780,11 @@ class Tui {
   // ------------------------------------------------------------------ keys
   onKey(key) {
     if (this.left) return;
+    if (this.mood() === 'sleep') this.play('hop'); // you woke it up
+    this.awake = Date.now();
     if (key.name === 'wheel') { this.screen.scroll(key.by * WHEEL_ROWS); return; }
     if (key.name === 'press' || key.name === 'drag' || key.name === 'release') { this.mouse(key); return; }
-    if (this.screen.selected && key.name === 'interrupt') { this.copySelected(); return; }
+    if (this.screen.selected && key.name === 'interrupt') { this.hint = ''; this.copySelected(); return; }
     this.screen.selected = null;
     if (key.name === 'pageup' || key.name === 'pagedown') { this.screen.page(key.name === 'pageup' ? -1 : 1); return; }
     if (key.name === 'first' || key.name === 'last') { this.screen[key.name](); return; }
@@ -786,12 +823,16 @@ class Tui {
     // A picture or PDF dropped on the window arrives as its path.
     if (key.name === 'paste' && isMedia(unquote(key.text))) { this.attach(unquote(key.text)); return; }
     if (key.name === 'backspace' && !this.editor.parts.length && this.attached.length) { this.attached.pop(); return; }
+    this.wrote = Date.now(); // the whale looks at it
     this.editor.key(key, this.boxWidth());
     this.findMenu();
   }
   // The terminal leaves the mouse to this window: what it did itself is here.
   mouse({ name, button, x, y, ctrl }) {
     const screen = this.screen;
+    // A click on the whale makes it blow.
+    const at = this.pet;
+    if (at && name === 'press' && button === 0 && x > at.col && y >= at.row && y < at.row + BODY && x < at.col + COLUMNS) { this.play('splash'); return; }
     if (button === 2) {
       if (name !== 'press') return;
       if (screen.selected) this.copySelected(); else if (!this.picker) this.pasteImage();
@@ -806,11 +847,12 @@ class Tui {
       this.click = { at: Date.now(), x, y, count: again ? last.count % 3 + 1 : 1 };
       screen.press(x, y, this.click.count);
     } else if (name === 'drag') screen.drag(x, y);
-    else if (screen.release()) this.copySelected(true);
+    else if (screen.release()) this.flash('ctrl+c copies it');
   }
-  copySelected(keep) {
+  // Only when you ask for it: selecting leaves the clipboard as it is.
+  copySelected() {
     const text = this.screen.text();
-    if (!keep) this.screen.selected = null;
+    this.screen.selected = null;
     if (text) copy(text).then((ok) => { if (this.left) return; this.flash(ok ? 'Copied' : 'Could not copy'); this.draw(); });
   }
   stopWork() {
@@ -891,7 +933,7 @@ class Tui {
   }
 
   // --------------------------------------------------------------- drawing
-  boxWidth() { return Math.max(10, Math.min(this.screen.columns - 1, 120) - 6); }
+  boxWidth() { return Math.max(10, this.screen.columns - 6); }
   list(items, at, keys, most = 0) {
     const st = this.st;
     const room = Math.max(3, Math.min(MENU_ROWS, this.screen.height - 9));
@@ -911,6 +953,7 @@ class Tui {
     const pulse = PULSE[Math.floor(Date.now() / 240) % PULSE.length];
     if (this.compacting && this.working && !this.need) return st.blue(pulse + ' Summing up the chat…') + st.dim('  ' + seconds(Date.now() - this.working.at) + ' · esc to stop');
     if (this.need) return st.yellow('● ' + this.need + ' in the small window') + st.dim(this.working ? ' to go on' : '');
+    if (this.state.foreign) return st.yellow('● Blocked: a message here was not sent from this PC.') + st.dim(' /new starts a new chat');
     const waited = this.working && !this.working.stopping && this.quietSince && !this.script.run ? Date.now() - this.quietSince : 0;
     if (waited >= (this.state.busy ? STUCK_MS : SLOW_MS)) return st.yellow('● ' + (this.script.sizes.size ? 'DeepSeek has the result, but has not gone on yet' : 'Sent, but DeepSeek has not started to answer')) + st.dim('  ' + seconds(waited) + ' · esc to stop');
     const what = this.working && this.working.stopping ? 'Stopping' : this.opening ? this.status || 'Opening DeepSeek' : this.working ? this.script.doing() || (this.ready && !this.working.sent ? 'Sending' : 'Waiting for DeepSeek') : this.own ? 'Running' : '';
@@ -918,12 +961,51 @@ class Tui {
     const tokens = this.script.tokens();
     return st.blue(pulse + ' ' + what + '…') + (this.working ? st.dim('  ' + seconds(Date.now() - this.working.at) + (tokens ? ' · ↓ ' + count(tokens) + ' tokens' : '') + ' · esc to stop') : this.own ? st.dim('  esc to stop') : '');
   }
+  // Who has to do something now, for the line below the box.
+  turn() {
+    if (this.need || this.state.foreign || (!this.working && this.unanswered)) return ['waiting for you', 'yellow'];
+    if (this.opening && !this.working) return ['starting', 'blue'];
+    if (this.own || (this.working && (!this.ready || this.script.run || this.state.turn === 'app'))) return ['waiting for WebLLM', 'green'];
+    return this.working ? ['waiting for DeepSeek', 'blue'] : ['idle', 'dim'];
+  }
+  // The same as the whale shows it.
+  mood() {
+    const [whose] = this.turn();
+    if (whose === 'waiting for you') return 'alert';
+    if (whose === 'idle') return Date.now() - this.awake > ASLEEP_MS ? 'sleep' : 'idle';
+    if (whose === 'waiting for WebLLM') return 'wait';
+    return whose === 'starting' || /^Writing/.test(this.script.doing()) ? 'swim' : 'think';
+  }
+  // Something it does once: 'splash' or 'hop'. That takes more pictures than usual.
+  play(what) {
+    this.once = { what, at: Date.now() };
+    clearInterval(this.quick);
+    if (!this.whale || !this.timer || this.left) return;
+    this.quick = setInterval(() => {
+      if (Date.now() - this.once.at > (what === 'hop' ? HOP_MS : SPLASH_MS)) clearInterval(this.quick);
+      this.draw();
+    }, QUICK_MS);
+  }
+  // A small window has no room for the whale.
+  roomy() { return this.whale && this.screen.columns >= 80 && this.screen.height >= 18; }
+  // What happens now, below the chat, and the whale on the right end of the box.
+  // The chat goes around it, with some space between them.
+  scene(status, on, below) {
+    this.pet = null;
+    const foot = status ? [...wrap(status, this.script.max, { mark: true }), ''] : [];
+    if (!this.roomy()) return { foot, pet: null };
+    const col = this.boxWidth() + 5 - COLUMNS;
+    const now = Date.now();
+    const once = this.once ? { [this.once.what]: now - this.once.at } : {};
+    const rows = whale(this.mood(), now - this.began, this.st, { ...once, left: now - (this.wrote || 0) < 1500 });
+    if (!this.menu && this.screen.top === null) this.pet = { col, row: this.screen.height - below + on - BODY };
+    return { foot, pet: { rows, col, on, tall: BODY + 1 } };
+  }
   // How things are set, and how much room the chat has. A narrow window leaves out
   // what matters least.
   footer() {
     const { st, state: s, script } = this;
     const room = this.screen.columns - 3;
-    if (this.hint) return st.yellow(cut('  ' + this.hint, room));
     const part = (keep, text, color = 'dim') => ({ keep, text, color });
     const known = (id) => s.switches.some((x) => x.id === id) || typeof this.want[id] === 'boolean';
     // What is on is there, and what is off is not: a narrow window drops the rest first.
@@ -932,17 +1014,23 @@ class Tui {
     const more = this.working ? Math.max(0, script.tokens() - this.counted) : 0;
     const used = (s.usage ? s.usage.tokens : 0) + more;
     const max = (s.usage && s.usage.max) || s.max || 0;
-    const parts = [...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
-      ...(this.branch ? [part(1, this.branch)] : []),
+    // Who has to do something is on the right, below the end of the box.
+    const whose = part(12, '● ' + this.turn()[0], this.turn()[1]);
+    const parts = this.hint ? [part(13, cut(this.hint, room), 'yellow'), whose] : [whose, ...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
+      ...(this.branch ? [part(7, 'git:' + this.branch)] : []),
       // A site that gives no count: then only what is coming in.
       ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + (max ? tokensLeft(used, max) : count(used) + ' tokens'))]),
-      ...(max && used / max >= 0.8 ? [part(11, '/compact makes room')] : []),
+      ...(max && used / max >= 0.8 ? [part(13, '/compact makes room')] : []),
       ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
     while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
-    return '  ' + parts.map((p) => st[p.color](p.text)).join(st.dim(' · '));
+    const left = parts.filter((p) => p !== whose);
+    const line = '  ' + left.map((p) => st[p.color](p.text)).join(st.dim(' · '));
+    if (left.length === parts.length) return line;
+    return line + ' '.repeat(Math.max(left.length ? 2 : 0, this.boxWidth() + 5 - width(line) - width(whose.text))) + st[whose.color](whose.text);
   }
   draw() {
     if (this.left || this.resizing) return;
+    if (this.state.foreign && this.asked !== this.state.foreign && !this.picker && !this.working && this.ready) { this.foreignQuestion(); return; }
     const st = this.st;
     const lines = [];
     if (this.picker) {
@@ -960,8 +1048,9 @@ class Tui {
     const status = this.statusLine();
     // The list lies on the chat, so the box stays where it is.
     const over = this.menu ? ['', ...this.list(this.menu.items, this.menu.at, '↑↓ choose · tab complete · enter ' + (this.menu.kind === 'command' ? 'run' : 'take'))] : [];
-    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map(fileMark).join(' ')), inner) + st.dim('  backspace removes'));
-    if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), inner) + st.dim('  waits for DeepSeek · ↑ to edit'), '');
+    const free = inner - 28 - (this.roomy() ? COLUMNS + 2 : 0);
+    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map(fileMark).join(' ')), free) + st.dim('  backspace removes'));
+    if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), free) + st.dim('  waits for DeepSeek · ↑ to edit'), '');
     const edge = st[this.working ? 'dim' : 'blue'];
     lines.push(edge('╭' + '─'.repeat(inner + 4) + '╮'));
     const top = lines.length;
@@ -972,9 +1061,9 @@ class Tui {
       lines.push(edge('│ ') + (first ? st.blue('› ') : '  ') + words + ' '.repeat(Math.max(0, inner - width(words))) + edge(' │'));
     });
     lines.push(edge('╰' + '─'.repeat(inner + 4) + '╯'), this.footer());
-    const foot = status ? [status, ''] : [];
+    const { foot, pet } = this.scene(status, top - 1, lines.length);
     const upper = [...this.script.live(this.screen.height - lines.length - foot.length), ...foot];
-    this.screen.frame({ upper, over, lower: lines, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
+    this.screen.frame({ upper, over, lower: lines, pet, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
   }
 
   leave() {
@@ -982,6 +1071,7 @@ class Tui {
     this.script.settle();
     this.left = true;
     clearInterval(this.timer);
+    clearInterval(this.quick);
     this.screen.end();
     if (this.own) this.own.kill();
     for (const app of this.state.apps || []) this.out.write(this.st.dim('  Stopped ' + clean(app.command).split('\n')[0]) + '\n');
@@ -1009,4 +1099,4 @@ function copy(text) {
   });
 }
 
-module.exports = { Tui };
+module.exports = { Tui, gitBranch };

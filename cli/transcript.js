@@ -7,7 +7,7 @@
  * through print(), once; live() gives the part still changing.
  */
 
-const { wrap, cut, clean } = require('./text');
+const { wrap, cut, clean, indent } = require('./text');
 const { splitBlocks, renderBlock, isCommand, signature } = require('./markdown');
 const { follow } = require('./actions');
 
@@ -34,20 +34,20 @@ class Transcript {
     this.reset();
   }
   reset() { this.replies = new Map(); this.sizes = new Map(); this.current = null; this.run = null; this.lastRun = null; this.answer = ''; }
-  get max() { return Math.min(this.columns() - 1, 120); }
+  get max() { return this.columns() - 1; }
 
   user(text) {
     const st = this.st;
     this.put(() => {
-      const lines = clean(text).split('\n').flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ' }));
+      const lines = clean(text).split('\n').flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ', mark: this.st.flow }));
       lines[0] = st.blue('› ') + st.bold(lines[0].slice(2));
       return [...lines, ''];
     });
   }
-  note(text, color = 'dim') { this.put(() => [...String(text).split('\n').flatMap((l) => wrap(this.st[color](clean(l)), this.max, { first: '  ', rest: '  ' })), '']); }
+  note(text, color = 'dim') { this.put(() => [...String(text).split('\n').flatMap((l) => wrap(this.st[color](clean(l)), this.max, { first: '  ', rest: '  ', mark: this.st.flow })), '']); }
   problem(text) {
     this.settle();
-    this.put(() => [...wrap(clean(text), this.max, { first: this.st.red('● '), rest: '  ' }), '']);
+    this.put(() => [...wrap(clean(text), this.max, { first: this.st.red('● '), rest: '  ', mark: this.st.flow }), '']);
   }
 
   // ------------------------------------------------------------- replies
@@ -91,7 +91,7 @@ class Transcript {
   }
   lines(started, block) {
     const body = renderBlock(block, this.max - 2, this.st);
-    return body.map((l, i) => (i || started ? '  ' : '● ') + l);
+    return body.map((l, i) => indent(i || started ? '  ' : '● ', l));
   }
   block(r, block) {
     const started = r.started;
@@ -185,13 +185,13 @@ class Transcript {
     const end = status === 'stopped' ? 'stopped' : timedOut ? 'timed out after ' + took : ok ? took : 'exit ' + code + ' · ' + took;
     this.lastRun = run;
     this.put(() => [...this.head(run, ok ? 'green' : 'red'), ...this.tail(run, end),
-      ...(files || []).flatMap((f) => wrap(this.st.blue(clean(f)), this.max, { first: '    ', rest: '    ' })), '']);
+      ...(files || []).flatMap((f) => wrap(this.st.blue(clean(f)), this.max, { first: '    ', rest: '    ', mark: this.st.flow })), '']);
   }
   expand() {
     const run = this.lastRun;
     if (!run) return false;
     const lines = clean(run.output).replace(/\s+$/, '').split('\n');
-    this.put(() => [this.st.bold('  $ ') + cut(run.command.split('\n')[0], this.max - 4), ...lines.slice(-2000).flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ' })), '']);
+    this.put(() => [this.st.bold('  $ ') + cut(run.command.split('\n')[0], this.max - 4), ...lines.slice(-2000).flatMap((l) => wrap(l, this.max, { first: '  ', rest: '  ', mark: this.st.flow })), '']);
     return true;
   }
 

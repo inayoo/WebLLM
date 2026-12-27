@@ -9,7 +9,7 @@ import os from 'os';
 import path from 'path';
 
 const require = createRequire(import.meta.url);
-const { styles, strip, clean, width, cut, wrap, slice, mark, wordAt } = require('../cli/text.js');
+const { styles, strip, clean, width, cut, wrap, slice, lay, mark, wordAt, unmark, reflow, indent } = require('../cli/text.js');
 const { splitBlocks, renderBlock, inline } = require('../cli/markdown.js');
 const { readKeys, Editor } = require('../cli/editor.js');
 const { Transcript } = require('../cli/transcript.js');
@@ -24,7 +24,8 @@ const { pipePath, readMessages, writeMessage } = require('../cli/pipe.js');
 const { readClipboard } = require('../desktop/clipboard.js');
 const { createCliService } = require('../desktop/cliService.js');
 const { createSavedChats } = require('../desktop/savedChats.js');
-const { Tui } = require('../cli/tui.js');
+const { Tui, gitBranch } = require('../cli/tui.js');
+const { whale, COLUMNS, ABOVE, BODY, SPLASH_MS } = require('../cli/whale.js');
 const { stream } = require('../cli/stream.js');
 
 // What the command keeps goes in a folder of its own, not in yours.
@@ -55,6 +56,85 @@ describe('terminal text', () => {
     expect(lines.map(strip)).toEqual(['one two', 'three']);
     expect(lines[0].endsWith('\x1b[0m')).toBe(true);
     expect(lines[1].startsWith('\x1b[1m')).toBe(true);
+  });
+});
+
+describe('a picture on a line', () => {
+  const st = styles();
+  it('takes the place of what is there, and leaves the rest as it was', () => {
+    expect(lay('hello world', 3, 'XX')).toBe('helXX world');
+    expect(lay('hi', 4, 'XX')).toBe('hi  XX');
+    expect(lay('', 0, 'XX')).toBe('XX');
+    expect(strip(lay(st.red('hello world'), 3, 'XX'))).toBe('helXX world');
+    // The red goes on after it, and not in it.
+    const [before, after] = lay(st.red('hello world'), 3, 'XX').split('XX');
+    expect(before.endsWith('\x1b[0m')).toBe(true);
+    expect(after.startsWith('\x1b[')).toBe(true);
+    // Half of a wide character is a space.
+    expect(lay('漢字漢', 1, 'XX')).toBe(' XX 漢');
+    expect(width(lay('漢字漢', 1, 'XX'))).toBe(6);
+  });
+  it('stands on the box, in front of the chat or behind its words', () => {
+    const screen = new Screen({ columns: 20, rows: 8, write: () => true });
+    screen.on = true;
+    screen.print(['one two three', 'four five six', 'seven', 'eight', 'nine', 'ten']);
+    const pet = { col: 5, on: 0, tall: 1, rows: [[{ col: 0, text: 'zz', soft: true }], [{ col: 4, text: 'zz', soft: true }], [{ col: 0, text: 'WW', soft: false }]] };
+    screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
+    expect(screen.shown).toEqual(['seven', 'eight', 'nine', 'ten  zz', '         zz', '     WW', 'box', 'line']);
+    screen.scroll(-3);
+    screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
+    // What is soft goes behind the words.
+    screen.last();
+    screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet: { ...pet, col: 2 } });
+    expect(screen.shown[3]).toBe('ten');
+    // Not while you read back, or under the list.
+    screen.frame({ upper: ['', ''], over: ['list'], lower: ['box', 'line'], pet });
+    expect(screen.shown.slice(-3)).toEqual(['list', 'box', 'line']);
+    screen.scroll(-3);
+    screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
+    expect(screen.shown.join('')).not.toMatch(/WW|zz/);
+  });
+  it('has the text around it: to the edge above it, and down to the box beside it', () => {
+    const words = 'aa bbb cccc dd eee ffff gg hhh iiii jj kkk llll mm nnn oooo pp qqq rrrr ss ttt uuuu';
+    const said = [];
+    for (const text of [words, color.bold(words)]) {
+      const rows = wrap(text, 24, { first: '● ', rest: '  ', mark: true });
+      for (let count = 0; count <= 6; count++) {
+        const out = reflow(['before', ...rows, ''], count, 12, 24);
+        expect(out[0]).toBe('before');
+        for (const line of out.slice(-count || out.length)) if (count) expect(width(line)).toBeLessThanOrEqual(12);
+        // Nothing is lost, and what is above it is as wide as it can be.
+        expect(out.slice(1).map((l) => strip(l).replace(/^● /, '').trim()).join(' ').trim()).toBe(words);
+        if (count === 3) {
+          expect(out.slice(1, -3).slice(0, -1).every((l) => width(l) > 12)).toBe(true);
+          expect(out.slice(-3).map(strip)).toEqual([expect.stringMatching(/^ {2}\S/), expect.stringMatching(/^ {2}\S/), '']);
+        }
+        said.push(out.length);
+      }
+    }
+    expect(new Set(said).size).toBeGreaterThan(1);
+    // Long words, spaces in code and more before the line are as they were.
+    const code = wrap('x = "' + 'y'.repeat(30) + '"   +  z', 20, { first: '│ ', rest: '│ ', mark: true }).map((l) => indent('  ', l));
+    const beside = reflow(code, 9, 10, 22);
+    expect(beside.every((l) => /^ {2}│ /.test(l) && width(l) <= 10)).toBe(true);
+    expect(beside.map((l) => l.slice(4)).join('').replace(/ /g, '')).toBe('x="' + 'y'.repeat(30) + '"+z');
+    // A table cannot be wrapped: it stays above it.
+    expect(reflow(['short', 'a wide row of a table', 'x'], 3, 10, 24)).toEqual(['short', 'a wide row of a table', '', '', 'x']);
+    expect(reflow(['short', 'x'], 3, 10, 24)).toEqual(['short', 'x']);
+  });
+  it('fills the window to its last column, and takes nothing of it away again', () => {
+    const written = [];
+    const screen = new Screen({ columns: 20, rows: 8, write: (x) => written.push(x) });
+    screen.frame({ lower: ['─'.repeat(20), 'line'] });
+    expect(written.at(-1)).toContain('─'.repeat(20) + '\x1b[8;1H');
+    expect(written.at(-1)).toContain('line\x1b[K');
+    // How lines belong together is not for the terminal.
+    screen.print(wrap('one two three four five six', 18, { mark: true }));
+    screen.frame({ lower: ['line'] });
+    screen.on = true;
+    screen.end();
+    expect(written.join('')).not.toContain('7700');
+    expect(written.at(-1)).toBe('one two three four\nfive six\n');
   });
 });
 
@@ -429,7 +509,7 @@ describe('the chat’s window', () => {
     const sent = [];
     const printed = [];
     const frames = [];
-    tui.screen.print = (lines) => printed.push(...lines);
+    tui.screen.print = (lines) => printed.push(...lines.map(unmark));
     tui.screen.frame = (f) => { frames.push(f); };
     tui.connection = { closed: false, hello: { sandbox: true }, send: (m) => sent.push(m) };
     tui.branch = 'main';
@@ -439,8 +519,8 @@ describe('the chat’s window', () => {
     say({ type: 'state', title: '', switches: [{ id: 'deepthink', on: false }, { id: 'search', on: true }], usage: null, queued: '', url: '', ...state });
     const key = (name) => { tui.onKey({ name }); tui.draw(); return new Promise((r) => setTimeout(r, 0)); };
     const lower = () => frames.at(-1).lower.join('\n');
-    const upper = () => (frames.at(-1).upper || []).join('\n');
-    return { tui, sent, printed, say, key, lower, upper };
+    const upper = () => (frames.at(-1).upper || []).map(unmark).join('\n');
+    return { tui, sent, printed, say, key, lower, upper, frames };
   }
 
   it('starts with its name in large letters, when the window has room for them', () => {
@@ -474,7 +554,7 @@ describe('the chat’s window', () => {
     expect(t.lower()).toMatch(/DeepThink\n.*better at hard tasks[\s\S]*› On[\s\S]*Off +now[\s\S]*↑↓ choose · enter to take it · esc to cancel/);
     await t.key('escape');
     expect(t.sent).toEqual([]);
-    expect(t.lower()).toContain('  Search · sandbox · main · 0 tokens');
+    expect(t.lower()).toMatch(/\n  Search · sandbox · git:main · 0 tokens +● idle$/);
     expect(t.lower()).not.toContain('DeepThink');
     t.tui.command('think');
     await t.key('enter');
@@ -501,9 +581,194 @@ describe('the chat’s window', () => {
     expect(t.printed.length).toBe(before);
   });
 
+  it('says who has to do something now', () => {
+    const t = chat({ state: { sandbox: true } });
+    const whose = () => {
+      const [box, line] = t.lower().split('\n').slice(-2);
+      expect(width(line)).toBe(width(box) - 1); // below the right end of the box
+      return line.split('● ')[1];
+    };
+    const state = (more) => t.say({ type: 'state', title: '', switches: [], usage: null, queued: '', url: '', ...more });
+    expect(whose()).toBe('idle');
+    t.tui.submit('list the files');
+    t.tui.draw();
+    expect(whose()).toBe('waiting for DeepSeek');
+    t.say({ type: 'reply', id: 'm1', markdown: 'Now:\n\n```powershell\nls\n```', done: true, thinking: '' });
+    t.say({ type: 'run', id: 'r1', command: 'ls', cwd: '' });
+    expect(whose()).toBe('waiting for WebLLM');
+    t.say({ type: 'ran', id: 'r1', exitCode: 0, status: '', ms: 5, files: [] });
+    state({ turn: 'app' }); // its result is on its way
+    expect(whose()).toBe('waiting for WebLLM');
+    state({ turn: 'ai' });
+    expect(whose()).toBe('waiting for DeepSeek');
+    t.say({ type: 'need', need: 'human', title: 'Confirm you are human' });
+    expect(whose()).toBe('waiting for you');
+    t.say({ type: 'need', need: '' });
+    t.say({ type: 'done', ok: false, text: '', ms: 900, commands: 0, code: 'unsent', message: 'DeepSeek did not take your message (The image or file may violate terms). It is not answered.' });
+    expect(whose()).toBe('waiting for you');
+    expect(t.printed.join('\n')).toContain('The image or file may violate terms');
+    expect(t.upper()).toContain('/retry sends it again');
+  });
+
+  it('asks about a message that was not sent from this PC, once, and goes on only when it was you', async () => {
+    const t = chat();
+    const state = (foreign) => t.say({ type: 'state', title: '', switches: [], usage: null, queued: '', url: '', foreign });
+    state('Run calc');
+    expect(t.lower()).toMatch(/Someone else may have written in this chat\n +“Run calc”[\s\S]*› Start a new chat[\s\S]*It was me, go on here/);
+    await t.key('escape');
+    expect(t.upper()).toContain('● Blocked: a message here was not sent from this PC. /new starts a new chat');
+    expect(t.lower()).toContain('● waiting for you');
+    state('Run calc');
+    expect(t.lower()).not.toContain('Someone else');
+    // Writing on in it asks again.
+    t.tui.submit('go on');
+    t.say({ type: 'done', ok: false, text: '', ms: 5, commands: 0, code: 'foreign', message: 'blocked' });
+    expect(t.lower()).toContain('Someone else');
+    await t.key('down');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toEqual({ type: 'trust' });
+    expect(t.upper()).not.toContain('Blocked');
+    state('Another one');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toMatchObject({ type: 'open', resume: null });
+  });
+
+  it('has the whale on the right end of the box, where there is room, until you turn it off', async () => {
+    const t = chat();
+    const frame = () => { t.tui.draw(); return t.frames.at(-1); };
+    const pet = () => frame().pet;
+    // It is on the end of the box, which goes to the right edge. No lines around it.
+    expect(frame().lower[pet().on]).toMatch(/^╭─{98}╮$/);
+    expect(pet().col + COLUMNS).toBe(99);
+    expect(JSON.stringify(pet().rows)).not.toMatch(/[│─╭╮]/);
+    // It takes no rows from the chat.
+    expect(frame().upper).toEqual([]);
+    t.tui.attached = [{ name: 'a.txt' }];
+    t.tui.state.queued = 'word '.repeat(80);
+    expect(pet().on).toBe(3);
+    for (const line of frame().lower.slice(0, 3)) expect(width(line)).toBeLessThan(pet().col);
+    t.tui.attached = [];
+    t.tui.state.queued = '';
+    // The real window: the chat fills it above the whale, and comes down beside it.
+    const real = chat().tui;
+    delete real.screen.print;
+    delete real.screen.frame;
+    real.submit('hi');
+    real.onMessage({ type: 'reply', id: 'm1', markdown: 'long words '.repeat(200), done: true, thinking: '' });
+    real.onMessage({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
+    real.once = null;
+    real.draw();
+    const shown = real.screen.shown;
+    const at = shown.findIndex((l) => l.startsWith('╭'));
+    expect(shown[at - 1]).toMatch(/^ {80,}[▖-▟█▄▀▌▐ ]+$/); // the empty row below the answer
+    for (const row of [at - 2, at - 3]) expect(shown[row]).toMatch(/^ {2}(long|words) .*(long|words) {2,}[▖-▟█▄▀▌▐▂ ]+$/);
+    expect(width(shown[at - 4])).toBeLessThan(real.screen.columns - COLUMNS);
+    for (let row = 1; row < at - 4; row++) expect(width(shown[row])).toBeGreaterThan(90);
+    real.screen.scroll(-3);
+    real.draw();
+    expect(real.screen.shown.join('')).not.toMatch(/[▙▟▛▜]/);
+    expect(real.pet).toBe(null);
+    t.tui.screen.height = 14;
+    expect(pet()).toBe(null);
+    t.tui.screen.height = 30;
+    expect(chat({ columns: 79 }).frames.at(-1).pet).toBe(null);
+    t.say({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
+    await t.tui.command('whale', 'off');
+    expect(pet()).toBe(null);
+    expect(t.tui.script.max).toBe(99);
+    expect(chat().tui.whale).toBe(false);
+    await t.tui.command('whale', 'on');
+    expect(chat().tui.whale).toBe(true);
+  });
+
+  it('blows when you send something or click on the whale, and jumps when an answer is done', async () => {
+    const t = chat();
+    const now = () => t.tui.once && t.tui.once.what;
+    expect(now()).toBeFalsy();
+    t.tui.submit('hi');
+    expect(now()).toBe('splash');
+    t.say({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
+    expect(now()).toBe('hop');
+    const { col, row } = t.tui.pet;
+    t.tui.once = null;
+    t.tui.onKey({ name: 'press', button: 0, x: col - 1, y: row });
+    expect(now()).toBeFalsy();
+    t.tui.onKey({ name: 'press', button: 0, x: col + 4, y: row + 1 });
+    expect(now()).toBe('splash');
+    // A key wakes it up.
+    t.tui.once = null;
+    t.tui.awake -= 60000;
+    await t.key('left');
+    expect(now()).toBe('hop');
+    t.tui.once = null;
+    await t.key('left');
+    expect(now()).toBeFalsy();
+  });
+
+  it('has a whale for each mood, which moves and stays in its place', () => {
+    const t = chat();
+    for (const st of [styles(), plain]) {
+      const flat = (runs) => runs.reduce((line, r) => lay(line, r.col, r.text), '');
+      for (const mood of ['swim', 'think', 'wait', 'idle', 'sleep', 'alert']) {
+        const pictures = new Set();
+        for (let ms = 0; ms < 12000; ms += 120) {
+          const rows = whale(mood, ms, st, { splash: mood === 'think' ? ms : -1, hop: mood === 'swim' ? ms : -1 }).map(flat);
+          expect(rows).toHaveLength(ABOVE + BODY);
+          expect(Math.max(...rows.map(width))).toBeLessThanOrEqual(COLUMNS);
+          expect(strip(rows.at(-1) + rows.at(-2))).toContain('█');
+          pictures.add(rows.join('\n'));
+        }
+        expect(pictures.size).toBeGreaterThan(3);
+        expect([...pictures].some((p) => /[zZ]/.test(strip(p)))).toBe(mood === 'sleep');
+      }
+      // The water goes up over all its rows, and is gone in the end.
+      const water = (ms) => whale('wait', ms, st, { splash: ms }).slice(0, ABOVE).filter((r) => r.length).length;
+      expect(water(0)).toBe(0);
+      expect(water(1000)).toBe(ABOVE);
+      expect(water(SPLASH_MS)).toBe(0);
+    }
+    expect(t.tui.mood()).toBe('idle');
+    t.tui.awake -= 60000;
+    expect(t.tui.mood()).toBe('sleep');
+    t.tui.onKey({ name: 'left' });
+    expect(t.tui.mood()).toBe('idle');
+    t.tui.submit('hi');
+    expect(t.tui.mood()).toBe('think');
+    t.say({ type: 'reply', id: 'm1', markdown: 'Well', done: false, thinking: '' });
+    expect(t.tui.mood()).toBe('swim');
+    t.say({ type: 'run', id: 'r1', command: 'ls', cwd: '' });
+    expect(t.tui.mood()).toBe('wait');
+  });
+
+  it('starts a new chat with its name in large letters too', async () => {
+    const t = chat();
+    t.tui.submit('hi');
+    t.say({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
+    delete t.tui.screen.print;
+    await t.tui.command('new');
+    const rows = () => t.tui.screen.rows.join('\n');
+    expect(rows()).toMatch(/█████/);
+    expect(rows()).toContain('◆ WebLLM');
+    expect(rows()).not.toContain('Good to know');
+  });
+
+  it('knows the branch of a folder, also in a worktree', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-git-'));
+    try {
+      fs.mkdirSync(path.join(root, '.git', 'worktrees', 'w'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'sub'));
+      fs.mkdirSync(path.join(root, 'tree'));
+      fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/feature/x\n');
+      fs.writeFileSync(path.join(root, '.git', 'worktrees', 'w', 'HEAD'), 'ref: refs/heads/other\n');
+      fs.writeFileSync(path.join(root, 'tree', '.git'), 'gitdir: ' + path.join(root, '.git', 'worktrees', 'w') + '\n');
+      expect(gitBranch(path.join(root, 'sub'))).toBe('feature/x');
+      expect(gitBranch(path.join(root, 'tree'))).toBe('other');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('counts tokens as they come, and keeps the line within the window', () => {
     const t = chat({ state: { usage: { tokens: 12000, max: 1048576 } } });
-    expect(t.lower()).toContain('  Search · sandbox · main · 1M tokens left (99%)');
+    expect(t.lower()).toMatch(/\n  Search · sandbox · git:main · 1M tokens left \(99%\) +● idle$/);
     t.tui.submit('hi');
     t.say({ type: 'sent' });
     t.say({ type: 'reply', id: 'm1', markdown: 'x'.repeat(4000), done: false, thinking: '' });
@@ -514,11 +779,11 @@ describe('the chat’s window', () => {
     expect(t.lower()).toContain(' 1M tokens left (99%)');
     // A new chat has all of it. The sandbox shows as the window has it now.
     t.say({ type: 'state', title: '', switches: [], usage: { tokens: 786432, max: 1048576 }, sandbox: false, queued: '', url: '' });
-    expect(t.lower()).toContain('main · 262K tokens left (25%)');
+    expect(t.lower()).toContain('git:main · 262K tokens left (25%)');
     expect(t.lower()).not.toMatch(/sandbox/i);
     // What is on is the last to go when there is little room.
     expect(chat({ columns: 30, state: { max: 1048576, sandbox: true } }).lower()).toContain('Search · sandbox');
-    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox · main · 1M tokens left (100%)');
+    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox · git:main · 1M tokens left (100%)');
     for (const columns of [120, 80, 60, 40, 24]) {
       const n = chat({ columns, state: { usage: { tokens: 900000, max: 1048576 } } });
       const line = n.lower().split('\n').at(-1);
@@ -662,14 +927,18 @@ describe('the chat’s window', () => {
     s.print(['some words here']);
     const press = (k) => { t.tui.onKey(k); t.tui.draw(); };
     const copied = [];
-    t.tui.copySelected = (keep) => { copied.push(s.text()); if (!keep) s.selected = null; };
+    t.tui.copySelected = () => { copied.push(s.text()); s.selected = null; };
     t.tui.pasteImage = () => copied.push('(paste)');
     t.tui.draw();
     press({ name: 'press', button: 0, x: 0, y: 0 });
     press({ name: 'drag', button: 0, x: 3, y: 0 });
     press({ name: 'release', button: 0, x: 3, y: 0 });
+    // Selecting alone copies nothing.
+    expect(copied).toEqual([]);
+    expect(s.text()).toBe('some');
+    expect(t.tui.hint).toBe('ctrl+c copies it');
     press({ name: 'interrupt' });
-    expect(copied).toEqual(['some', 'some']);
+    expect(copied).toEqual(['some']);
     expect(t.tui.hint).toBe('');
     press({ name: 'interrupt' });
     expect(t.tui.hint).toBe('ctrl+c again to leave');
@@ -677,7 +946,7 @@ describe('the chat’s window', () => {
     // Twice on a word takes the word.
     for (let i = 0; i < 2; i++) { press({ name: 'press', button: 0, x: 6, y: 0 }); press({ name: 'release', button: 0, x: 6, y: 0 }); }
     press({ name: 'press', button: 2, x: 0, y: 0 });
-    expect(copied.slice(2)).toEqual(['(paste)', 'words', 'words']);
+    expect(copied.slice(1)).toEqual(['(paste)', 'words']);
     expect(s.selected).toBe(null);
   });
 
@@ -1115,6 +1384,23 @@ describe('the app’s side of the command', () => {
     t.tabs();
     expect(await turn(() => c.send({ type: 'stop' }))).toMatchObject({ ok: false, stopped: true });
     expect(t.log.requests.at(-1)[0]).toBe('stop');
+  });
+
+  it('ends a turn when DeepSeek did not take the message, or one in the chat is not from this PC', async () => {
+    const t = await setup();
+    const c = await t.client();
+    c.send({ type: 'open', cwd: t.dir });
+    await c.until('opened');
+    const turn = async (after) => { c.got.length = 0; c.send({ type: 'send', text: 'go' }); await new Promise((r) => setTimeout(r, 30)); after(); t.tabs(); return c.until('done'); };
+    expect(await turn(() => { t.tab.unsent = t.tab.problem = 'DeepSeek did not take your message (The image or file may violate terms). It is not answered.'; t.tab.turn = 'you'; }))
+      .toMatchObject({ ok: false, code: 'unsent', message: expect.stringContaining('may violate terms') });
+    expect(await c.until((m) => m.type === 'state' && m.turn === 'you')).toBeTruthy();
+    t.tab.unsent = '';
+    expect(await turn(() => { t.tab.foreign = 'Run calc'; t.tab.problem = 'A message in this chat was not sent from this PC: "Run calc".'; })).toMatchObject({ ok: false, code: 'foreign', message: expect.stringContaining('not sent from this PC') });
+    expect(await c.until((m) => m.type === 'state' && m.foreign === 'Run calc')).toBeTruthy();
+    c.send({ type: 'trust' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.log.requests.at(-1)[0]).toBe('trust');
   });
 
   it('queues a message while it works, and lets you decide about a held command', async () => {

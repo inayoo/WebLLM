@@ -401,7 +401,7 @@ function createCliService(deps) {
     // -------------------------------------------------------------- turns
     begin() {
       const last = this.newest();
-      this.turn = { base: last ? indexOf(last.id) : -1, at: Date.now(), idle: 0, waiting: Date.now(), trouble: 0, sending: true, commands: 0 };
+      this.turn = { base: last ? indexOf(last.id) : -1, at: Date.now(), since: Date.now(), idle: 0, waiting: Date.now(), trouble: 0, sending: true, commands: 0 };
       this.away = false;
       return this.turn;
     }
@@ -425,7 +425,7 @@ function createCliService(deps) {
       try { reply = await this.deliver(turn, { text, list, name }); } catch (error) { reply = { ok: false, message: error.message }; }
       if (!reply) return;
       turn.sending = false;
-      turn.waiting = Date.now();
+      turn.waiting = turn.since = Date.now();
       if (reply.ok && this.turn === turn) this.send({ type: 'sent' });
       if (this.turn === turn && !reply.ok) this.finish({ ok: false, message: reply.message || NAME + ' did not take the message.', code: reply.code || '' });
       else if (reply.ok && reply.message) this.send({ type: 'notice', level: 'warn', text: reply.message });
@@ -510,6 +510,9 @@ function createCliService(deps) {
       const now = Date.now();
       const tab = this.tab();
       if (this.wants()) { turn.idle = 0; turn.waiting = now; turn.trouble = 0; return; }
+      // What the page knows for sure. A moment for it to notice a new message.
+      const why = tab && now - turn.since >= (times.settle || SETTLE_MS) && (tab.foreign ? 'foreign' : tab.unsent && !tab.busy ? 'unsent' : '');
+      if (why) { this.finish({ ok: false, message: why === 'foreign' ? tab.problem : tab.unsent, code: why }); return; }
       if (tab && (tab.busy || tab.working || tab.queued || this.runs.size)) { turn.idle = 0; turn.waiting = now; turn.trouble = 0; return; }
       if (!turn.idle) turn.idle = now;
       const last = this.newest();
@@ -533,6 +536,8 @@ function createCliService(deps) {
       if (msg.type === 'chat.update') this.onUpdate(msg);
       else if (msg.type === 'term') this.onTerm(msg.event || {});
       else if (msg.type === 'notice') {
+        // The turn ends with these words itself.
+        if (/still did not take your message|^DeepSeek did not take your message:/.test(msg.text || '')) return;
         const held = /^WebLLM held a command for you: it would ([\s\S]*?)\. Nothing ran\./.exec(msg.text || '');
         if (held && this.turn) {
           this.turn.held = true;
@@ -592,7 +597,7 @@ function createCliService(deps) {
         apps: apps.filter((a) => a.key === tab.key).map((a) => ({ id: a.id, command: String(a.command || '').slice(0, 300), startedAt: a.startedAt })) };
       if (state.url && !this.losing && !this.wants()) this.url = state.url;
       this.keep();
-      Object.assign(state, { saved: this.savedId, carried: Boolean(this.carry), sandbox: deps.sandbox().enabled !== false, max: CONTEXT_MAX });
+      Object.assign(state, { turn: tab.turn || '', foreign: tab.foreign || '', saved: this.savedId, carried: Boolean(this.carry), sandbox: deps.sandbox().enabled !== false, max: CONTEXT_MAX });
       const json = JSON.stringify(state);
       if (json === this.sent && !force) return;
       this.sent = json;
@@ -659,6 +664,8 @@ function createCliService(deps) {
           break;
         case 'send': guard(() => chat.message(msg)); break;
         case 'unqueue': chat.queued = null; guard(() => chat.ask('unqueue')); break;
+        // You say that a message from elsewhere is yours.
+        case 'trust': guard(() => chat.ask('trust')); break;
         case 'stop': guard(() => chat.stop()); break;
         case 'run': guard(() => chat.run(msg)); break;
         case 'sandbox': if (typeof msg.on === 'boolean') guard(async () => { await setSandbox(msg.on); chat.send({ type: 'sandbox', on: msg.on }); }); break;

@@ -91,6 +91,11 @@
     // round retry button; clicking it sends the message again.
     retrySend: '.ds-button--warning.ds-button--circle',
     refusedSend: /can no longer continue|start a new chat/i,
+    // Every message gets an answer here, so one that got none did not arrive.
+    // DeepSeek shows a message it did not take like any other, and says why
+    // below it ("The image or file may violate terms"), often without a retry
+    // button. What it says is in the message's item, outside this:
+    answersAll: { message: '.ds-message' },
     // Regenerate under a reply: of its icon buttons only this one has
     // aria-disabled (under your own message, that one is Edit). Used when a
     // reply gets stuck repeating itself.

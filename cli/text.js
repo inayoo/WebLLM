@@ -70,16 +70,19 @@ function cut(s, max, more = '…') {
 
 // Wraps one styled line at spaces, words longer than the line anywhere.
 // Styles that are on at a break are closed there and opened again.
-function wrap(s, max, { first = '', rest = '' } = {}) {
+// max can also be a function that says how wide each line may be. With `mark` the
+// lines say how they belong together, for reflow().
+function wrap(s, max, { first = '', rest = '', mark: marked = false } = {}) {
   const lines = [];
   let on = [];
   let line = '';
   let used = 0;
   let blank = '';
   const prefix = () => (lines.length ? rest : first);
-  const room = () => Math.max(4, max - width(prefix()));
+  const room = () => Math.max(4, (typeof max === 'function' ? max(lines.length) : max) - width(prefix()));
+  const end = (next) => (on.length ? '\x1b[0m' : '') + (marked ? '\x1b[' + MARK + ';' + width(rest) + ';' + next + 'm' : '');
   const push = () => {
-    lines.push(prefix() + line + (on.length ? '\x1b[0m' : ''));
+    lines.push(prefix() + line + end(blank.length + 1));
     line = on.join('');
     used = 0;
     blank = '';
@@ -110,8 +113,56 @@ function wrap(s, max, { first = '', rest = '' } = {}) {
       }
     }
   }
-  lines.push(prefix() + line + (on.length ? '\x1b[0m' : ''));
+  lines.push(prefix() + line + end(0));
   return lines;
+}
+
+// ------------------------------------------- lines around something else
+// The mark at the end of a line: how wide what is before the text of the next one
+// is, and how many spaces were at the break, plus one; 0 when no line follows.
+// It never gets to the terminal.
+const MARK = 7700;
+// eslint-disable-next-line no-control-regex
+const MARKS = /\x1b\[7700;(\d+);(\d+)m/;
+const unmark = (s) => (s.includes('\x1b[7700;') ? s.replace(MARKS, '') : s);
+const marks = (s) => { const m = MARKS.exec(s); return m ? { rest: Number(m[1]), next: Number(m[2]) } : null; };
+// Something more before a line, of the same width for all that belong together.
+const indent = (before, s) => before + s.replace(MARKS, (_all, rest, next) => '\x1b[7700;' + (Number(rest) + width(before)) + ';' + next + 'm');
+// The first columns of a styled line, and the rest of it.
+function split(s, at) {
+  let col = 0;
+  let [before, after] = ['', ''];
+  for (const part of s.split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith('\x1b[')) { if (col < at) before += part; else after += part; continue; }
+    for (const g of graphemes(part)) { if (col < at) before += g; else after += g; col += charWidth(g); }
+  }
+  return [before + (before.includes('\x1b') ? '\x1b[0m' : ''), after];
+}
+// The same rows with the last `count` no wider than `max`, and the others up to
+// `wide`: the text goes around something in the corner. Rows that cannot be
+// wrapped, as of a table, stay above it.
+function reflow(rows, count, max, wide) {
+  const out = [];
+  let end = rows.length;
+  while (end > 0 && out.length < count) {
+    let from = end - 1;
+    while (from > 0 && (marks(rows[from - 1]) || { next: 0 }).next) from--;
+    const group = rows.slice(from, end);
+    end = from;
+    const low = count - out.length; // so many of these are beside it
+    if (group.slice(-low).every((l) => width(l) <= max)) { out.unshift(...group); continue; }
+    const mark = marks(group[0]);
+    if (!mark) { while (out.length < count) out.unshift(''); out.unshift(...group); continue; }
+    const before = group.length > 1 ? split(group[1], mark.rest)[0] : ' '.repeat(mark.rest);
+    const text = group.map((l, i) => { const { next } = marks(l) || { next: 0 }; return (i ? split(unmark(l), mark.rest)[1] : unmark(l)) + ' '.repeat(Math.max(0, next - 1)); }).join('');
+    for (let full = group.length; full >= 0; full--) {
+      const lines = wrap(text, (i) => (i < full ? wide : max), { rest: before });
+      if (full && full > lines.length - low) continue;
+      out.unshift(...lines);
+      break;
+    }
+  }
+  return [...rows.slice(0, end), ...out];
 }
 
 // ------------------------------------------- parts of a line, by its columns
@@ -178,4 +229,4 @@ function wordAt(s, at) {
   return null;
 }
 
-module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap, slice, lay, mark, wordAt };
+module.exports = { styles, strip, clean, graphemes, charWidth, width, cut, wrap, unmark, indent, reflow, slice, lay, mark, wordAt };

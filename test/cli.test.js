@@ -9,7 +9,7 @@ import os from 'os';
 import path from 'path';
 
 const require = createRequire(import.meta.url);
-const { styles, strip, clean, width, cut, wrap, slice, lay, mark, wordAt } = require('../cli/text.js');
+const { styles, strip, clean, width, cut, wrap, slice, lay, mark, wordAt, unmark, reflow, indent } = require('../cli/text.js');
 const { splitBlocks, renderBlock, inline } = require('../cli/markdown.js');
 const { readKeys, Editor } = require('../cli/editor.js');
 const { Transcript } = require('../cli/transcript.js');
@@ -78,16 +78,63 @@ describe('a picture on a line', () => {
     const screen = new Screen({ columns: 20, rows: 8, write: () => true });
     screen.on = true;
     screen.print(['one two three', 'four five six', 'seven', 'eight', 'nine', 'ten']);
-    const pet = { col: 5, on: 0, rows: [[{ col: 0, text: 'zz', soft: true }], [{ col: 4, text: 'zz', soft: true }], [{ col: 0, text: 'WW', soft: false }]] };
+    const pet = { col: 5, on: 0, tall: 1, box: 'b┴x', rows: [[{ col: 0, text: 'zz', soft: true }], [{ col: 4, text: 'zz', soft: true }], [{ col: 0, text: 'WW', soft: false }]] };
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
-    expect(screen.shown).toEqual(['seven', 'eight', 'nine', 'ten  zz', '         zz', '     WW', 'box', 'line']);
+    expect(screen.shown).toEqual(['seven', 'eight', 'nine', 'ten  zz', '         zz', '     WW', 'b┴x', 'line']);
     screen.scroll(-3);
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
-    // It stays there while you read back.
-    expect(screen.shown).toEqual(['one two three', 'four five six', 'seven', 'eightzz', 'nine     zz', '↓ 3 mWWe lines', 'box', 'line']);
     // What is soft goes behind the words.
+    screen.last();
     screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet: { ...pet, col: 2 } });
-    expect(screen.shown[3]).toBe('eight');
+    expect(screen.shown[3]).toBe('ten');
+    // Not while you read back, or under the list.
+    screen.frame({ upper: ['', ''], over: ['list'], lower: ['box', 'line'], pet });
+    expect(screen.shown.slice(-3)).toEqual(['list', 'box', 'line']);
+    screen.scroll(-3);
+    screen.frame({ upper: ['', ''], lower: ['box', 'line'], pet });
+    expect(screen.shown.join('')).not.toMatch(/WW|zz|┴/);
+  });
+  it('has the text around it: to the edge above it, and down to the box beside it', () => {
+    const words = 'aa bbb cccc dd eee ffff gg hhh iiii jj kkk llll mm nnn oooo pp qqq rrrr ss ttt uuuu';
+    const said = [];
+    for (const text of [words, color.bold(words)]) {
+      const rows = wrap(text, 24, { first: '● ', rest: '  ', mark: true });
+      for (let count = 0; count <= 6; count++) {
+        const out = reflow(['before', ...rows, ''], count, 12, 24);
+        expect(out[0]).toBe('before');
+        for (const line of out.slice(-count || out.length)) if (count) expect(width(line)).toBeLessThanOrEqual(12);
+        // Nothing is lost, and what is above it is as wide as it can be.
+        expect(out.slice(1).map((l) => strip(l).replace(/^● /, '').trim()).join(' ').trim()).toBe(words);
+        if (count === 3) {
+          expect(out.slice(1, -3).slice(0, -1).every((l) => width(l) > 12)).toBe(true);
+          expect(out.slice(-3).map(strip)).toEqual([expect.stringMatching(/^ {2}\S/), expect.stringMatching(/^ {2}\S/), '']);
+        }
+        said.push(out.length);
+      }
+    }
+    expect(new Set(said).size).toBeGreaterThan(1);
+    // Long words, spaces in code and more before the line are as they were.
+    const code = wrap('x = "' + 'y'.repeat(30) + '"   +  z', 20, { first: '│ ', rest: '│ ', mark: true }).map((l) => indent('  ', l));
+    const beside = reflow(code, 9, 10, 22);
+    expect(beside.every((l) => /^ {2}│ /.test(l) && width(l) <= 10)).toBe(true);
+    expect(beside.map((l) => l.slice(4)).join('').replace(/ /g, '')).toBe('x="' + 'y'.repeat(30) + '"+z');
+    // A table cannot be wrapped: it stays above it.
+    expect(reflow(['short', 'a wide row of a table', 'x'], 3, 10, 24)).toEqual(['short', 'a wide row of a table', '', '', 'x']);
+    expect(reflow(['short', 'x'], 3, 10, 24)).toEqual(['short', 'x']);
+  });
+  it('fills the window to its last column, and takes nothing of it away again', () => {
+    const written = [];
+    const screen = new Screen({ columns: 20, rows: 8, write: (x) => written.push(x) });
+    screen.frame({ lower: ['─'.repeat(20), 'line'] });
+    expect(written.at(-1)).toContain('─'.repeat(20) + '\x1b[8;1H');
+    expect(written.at(-1)).toContain('line\x1b[K');
+    // How lines belong together is not for the terminal.
+    screen.print(wrap('one two three four five six', 18, { mark: true }));
+    screen.frame({ lower: ['line'] });
+    screen.on = true;
+    screen.end();
+    expect(written.join('')).not.toContain('7700');
+    expect(written.at(-1)).toBe('one two three four\nfive six\n');
   });
 });
 
@@ -462,7 +509,7 @@ describe('the chat’s window', () => {
     const sent = [];
     const printed = [];
     const frames = [];
-    tui.screen.print = (lines) => printed.push(...lines);
+    tui.screen.print = (lines) => printed.push(...lines.map(unmark));
     tui.screen.frame = (f) => { frames.push(f); };
     tui.connection = { closed: false, hello: { sandbox: true }, send: (m) => sent.push(m) };
     tui.branch = 'main';
@@ -472,7 +519,7 @@ describe('the chat’s window', () => {
     say({ type: 'state', title: '', switches: [{ id: 'deepthink', on: false }, { id: 'search', on: true }], usage: null, queued: '', url: '', ...state });
     const key = (name) => { tui.onKey({ name }); tui.draw(); return new Promise((r) => setTimeout(r, 0)); };
     const lower = () => frames.at(-1).lower.join('\n');
-    const upper = () => (frames.at(-1).upper || []).join('\n');
+    const upper = () => (frames.at(-1).upper || []).map(unmark).join('\n');
     return { tui, sent, printed, say, key, lower, upper, frames };
   }
 
@@ -590,33 +637,41 @@ describe('the chat’s window', () => {
     const t = chat();
     const frame = () => { t.tui.draw(); return t.frames.at(-1); };
     const pet = () => frame().pet;
-    // Its frame stands on the box, and ends where the box does.
-    const top = () => frame().lower[pet().on];
-    expect(top()).toMatch(/^╭─+┴─+┤$/);
-    expect(top().indexOf('┴')).toBe(pet().col);
+    // Its frame stands on the box, which goes to the right edge.
+    const box = () => frame().pet.box;
+    expect(box()).toMatch(/^╭─+┴─+┤$/);
+    expect(box().indexOf('┴')).toBe(pet().col);
+    expect(width(box())).toBe(100);
+    expect(width(frame().lower[pet().on])).toBe(100);
     expect(pet().rows.at(-1)[0].text).toMatch(/^│ +│$/);
-    expect(pet().col + width(pet().rows.at(-1)[0].text)).toBe(width(top()));
-    // It takes no rows from the chat: that comes down to the box beside it.
+    expect(pet().col + width(pet().rows.at(-1)[0].text)).toBe(100);
+    // It takes no rows from the chat.
     expect(frame().upper).toEqual([]);
-    const said = [];
-    t.tui.screen.print = (lines) => said.push(...lines);
-    t.tui.submit('word '.repeat(80).trim());
-    expect(frame().upper).toEqual([expect.stringMatching(/^[·•●] Sending/), '']);
-    t.say({ type: 'reply', id: 'm1', markdown: 'long '.repeat(80) + '\n\n```\n' + 'x'.repeat(200) + '\n```', done: true, thinking: '' });
-    expect(said.length).toBeGreaterThan(10);
-    for (const line of [...said, ...frame().upper]) expect(width(line)).toBeLessThan(pet().col);
     t.tui.attached = [{ name: 'a.txt' }];
     t.tui.state.queued = 'word '.repeat(80);
-    expect(top()).toMatch(/^╭─+┴─+┤$/);
-    for (const line of frame().lower.slice(0, pet().on)) expect(width(line)).toBeLessThan(pet().col);
+    expect(pet().on).toBe(3);
+    for (const line of frame().lower.slice(0, 3)) expect(width(line)).toBeLessThan(pet().col);
     t.tui.attached = [];
     t.tui.state.queued = '';
-    // On the list there is no frame, and no gap in the box.
-    t.tui.onKey({ name: 'text', text: '/' });
-    expect(pet()).toBe(null);
-    expect(frame().lower[0]).toMatch(/^╭─+╮$/);
-    await t.key('escape');
-    t.tui.editor.clear();
+    // The real window: the chat fills it above the whale, and comes down beside it.
+    const real = chat().tui;
+    delete real.screen.print;
+    delete real.screen.frame;
+    real.submit('hi');
+    real.onMessage({ type: 'reply', id: 'm1', markdown: 'long words '.repeat(200), done: true, thinking: '' });
+    real.onMessage({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
+    real.once = null;
+    real.draw();
+    const shown = real.screen.shown;
+    const at = shown.findIndex((l) => l.includes('┴'));
+    expect(shown[at - 1]).toMatch(/^ +│.{12}│$/); // the empty row below the answer
+    for (const row of [at - 2, at - 3]) expect(shown[row]).toMatch(/^ {2}(long|words) .*(long|words) +│.{12}│$/);
+    expect(shown[at - 4]).toMatch(/^ {2}(long|words) .*(long|words) +╭─{12}╮$/);
+    for (let row = 1; row < at - 4; row++) expect(width(shown[row])).toBeGreaterThan(90);
+    real.screen.scroll(-3);
+    real.draw();
+    expect(real.screen.shown.join('')).not.toMatch(/┴/);
+    expect(real.pet).toBe(null);
     t.tui.screen.height = 14;
     expect(pet()).toBe(null);
     t.tui.screen.height = 30;

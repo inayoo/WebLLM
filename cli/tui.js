@@ -30,7 +30,8 @@ const HELP = [
   ['ctrl+v', 'paste, also a picture; alt+v where the terminal does not pass that on'],
   ['!command', 'run a command yourself; DeepSeek sees it with your next message'],
   ['wheel, pgup, pgdn', 'scroll the chat; ctrl+end goes back down'],
-  ['drag', 'select and copy; right-click pastes, ctrl+click opens a link'],
+  ['drag', 'select; ctrl+c or a right-click copies it'],
+  ['right-click', 'paste, when nothing is selected; ctrl+click opens a link'],
   ['ctrl+o', 'show all output of the last command'],
   ['ctrl+l', 'draw the window again'],
   ['ctrl+c twice', 'leave']
@@ -783,7 +784,7 @@ class Tui {
     this.awake = Date.now();
     if (key.name === 'wheel') { this.screen.scroll(key.by * WHEEL_ROWS); return; }
     if (key.name === 'press' || key.name === 'drag' || key.name === 'release') { this.mouse(key); return; }
-    if (this.screen.selected && key.name === 'interrupt') { this.copySelected(); return; }
+    if (this.screen.selected && key.name === 'interrupt') { this.hint = ''; this.copySelected(); return; }
     this.screen.selected = null;
     if (key.name === 'pageup' || key.name === 'pagedown') { this.screen.page(key.name === 'pageup' ? -1 : 1); return; }
     if (key.name === 'first' || key.name === 'last') { this.screen[key.name](); return; }
@@ -846,11 +847,12 @@ class Tui {
       this.click = { at: Date.now(), x, y, count: again ? last.count % 3 + 1 : 1 };
       screen.press(x, y, this.click.count);
     } else if (name === 'drag') screen.drag(x, y);
-    else if (screen.release()) this.copySelected(true);
+    else if (screen.release()) this.flash('ctrl+c copies it');
   }
-  copySelected(keep) {
+  // Only when you ask for it: selecting leaves the clipboard as it is.
+  copySelected() {
     const text = this.screen.text();
-    if (!keep) this.screen.selected = null;
+    this.screen.selected = null;
     if (text) copy(text).then((ok) => { if (this.left) return; this.flash(ok ? 'Copied' : 'Could not copy'); this.draw(); });
   }
   stopWork() {

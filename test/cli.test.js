@@ -927,14 +927,18 @@ describe('the chat’s window', () => {
     s.print(['some words here']);
     const press = (k) => { t.tui.onKey(k); t.tui.draw(); };
     const copied = [];
-    t.tui.copySelected = (keep) => { copied.push(s.text()); if (!keep) s.selected = null; };
+    t.tui.copySelected = () => { copied.push(s.text()); s.selected = null; };
     t.tui.pasteImage = () => copied.push('(paste)');
     t.tui.draw();
     press({ name: 'press', button: 0, x: 0, y: 0 });
     press({ name: 'drag', button: 0, x: 3, y: 0 });
     press({ name: 'release', button: 0, x: 3, y: 0 });
+    // Selecting alone copies nothing.
+    expect(copied).toEqual([]);
+    expect(s.text()).toBe('some');
+    expect(t.tui.hint).toBe('ctrl+c copies it');
     press({ name: 'interrupt' });
-    expect(copied).toEqual(['some', 'some']);
+    expect(copied).toEqual(['some']);
     expect(t.tui.hint).toBe('');
     press({ name: 'interrupt' });
     expect(t.tui.hint).toBe('ctrl+c again to leave');
@@ -942,7 +946,7 @@ describe('the chat’s window', () => {
     // Twice on a word takes the word.
     for (let i = 0; i < 2; i++) { press({ name: 'press', button: 0, x: 6, y: 0 }); press({ name: 'release', button: 0, x: 6, y: 0 }); }
     press({ name: 'press', button: 2, x: 0, y: 0 });
-    expect(copied.slice(2)).toEqual(['(paste)', 'words', 'words']);
+    expect(copied.slice(1)).toEqual(['(paste)', 'words']);
     expect(s.selected).toBe(null);
   });
 

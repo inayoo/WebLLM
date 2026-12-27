@@ -1621,10 +1621,45 @@ describe('desktop app renderer', () => {
     const att = app.$('#composer-files .att.image');
     expect(att).not.toBeNull();
     expect(att.querySelector('img').getAttribute('src')).toBe('blob:preview');
-    expect(att.title).toMatch(/^pasted-.*\.png/);
+    expect(att.title).toMatch(/^\[image 1\] · /);
     expect(app.$('#btn-send').classList.contains('ready')).toBe(true);
     att.querySelector('.remove').click();
     expect(app.$('#composer-files').children).toHaveLength(0);
+    expect(app.$('#input').value).toBe('');
+  });
+
+  it('puts a pasted picture in the text as [image 1], and sends it under that name', async () => {
+    const app = boot();
+    online(app);
+    const input = app.$('#input');
+    const paste = () => {
+      const e = new app.win.Event('paste', { bubbles: true, cancelable: true });
+      e.clipboardData = { files: [new app.win.File(['png'], 'image.png', { type: 'image/png' })] };
+      input.dispatchEvent(e);
+    };
+    const type = (value) => { input.value = value; input.dispatchEvent(new app.win.Event('input', { bubbles: true })); };
+    const shown = () => [...app.$$('#composer-files .a-mark')].map((e) => e.textContent);
+    type('Compare');
+    paste();
+    paste();
+    expect(input.value).toBe('Compare [image 1] [image 2] ');
+    expect(shown()).toEqual(['image 1', 'image 2']);
+    // Backspace takes out a whole mark, and its picture with it.
+    type('Compare [image 1] [image 2]');
+    input.setSelectionRange(27, 27);
+    input.dispatchEvent(new app.win.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    expect([input.selectionStart, input.selectionEnd]).toEqual([18, 27]);
+    type('Compare [image 1] ');
+    expect(shown()).toEqual(['image 1']);
+    // Undo brings both back.
+    type('Compare [image 1] [image 2]');
+    expect(shown()).toEqual(['image 1', 'image 2']);
+    app.$('#composer').dispatchEvent(new app.win.Event('submit', { cancelable: true }));
+    await app.until(() => app.actions('send').length === 1);
+    const { payload } = app.actions('send')[0];
+    expect(payload.text).toContain('Compare [image 1] [image 2]');
+    expect(payload.files.map((f) => f.name)).toEqual(['image-1.png', 'image-2.png']);
+    expect(shown()).toEqual([]);
   });
 
   it('opens the side panel on Environment by default and toggles it, remembering the choice', () => {

@@ -5,7 +5,8 @@
  *
  * The message box: what the terminal sends becomes keys (readKeys), and keys
  * edit a text with a cursor (Editor). A long paste is one character of the
- * text, shown as "[Pasted 40 lines]" and put back when the message is sent.
+ * text, shown as "[Pasted 40 lines]" and put back when the message is sent. A
+ * picture is one too: "[image 1]", in the text and in the message.
  */
 
 const { graphemes, charWidth } = require('./text');
@@ -14,11 +15,11 @@ const SEQUENCES = {
   '[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', 'OA': 'up', 'OB': 'down', 'OC': 'right', 'OD': 'left',
   '[H': 'home', '[F': 'end', '[1~': 'home', '[4~': 'end', '[7~': 'home', '[8~': 'end', 'OH': 'home', 'OF': 'end',
   '[3~': 'delete', '[1;5D': 'wordleft', '[1;5C': 'wordright', '[1;3D': 'wordleft', '[1;3C': 'wordright', b: 'wordleft', f: 'wordright',
-  '\r': 'newline', '\n': 'newline', '[13;2u': 'newline', '[27;2;13~': 'newline', '\x7f': 'deleteword', '\b': 'deleteword', '[Z': 'backtab', '[3;5~': 'deletenext'
+  v: 'pasteimage', '\r': 'newline', '\n': 'newline', '[13;2u': 'newline', '[27;2;13~': 'newline', '\x7f': 'deleteword', '\b': 'deleteword', '[Z': 'backtab', '[3;5~': 'deletenext'
 };
 const CONTROLS = {
   '\r': 'enter', '\n': 'newline', '\t': 'tab', '\x7f': 'backspace', '\b': 'backspace', '\x01': 'home', '\x05': 'end', '\x02': 'left', '\x06': 'right',
-  '\x03': 'interrupt', '\x04': 'eof', '\x0b': 'killend', '\x0c': 'redraw', '\x0f': 'expand', '\x10': 'up', '\x0e': 'down', '\x15': 'killstart', '\x17': 'deleteword', '\x1a': 'undo'
+  '\x03': 'interrupt', '\x04': 'eof', '\x0b': 'killend', '\x0c': 'redraw', '\x0f': 'expand', '\x10': 'up', '\x0e': 'down', '\x15': 'killstart', '\x16': 'pasteimage', '\x17': 'deleteword', '\x1a': 'undo'
 };
 
 // Turns what arrives into keys: { name } or { name: 'text' | 'paste', text }.
@@ -84,8 +85,9 @@ function readKeys(onKey, { delay = 18, later = setTimeout, cancel = clearTimeout
   };
 }
 
-const PASTE_BASE = 0xe000; // private-use characters stand for pastes
+const PASTE_BASE = 0xe000; // private-use characters stand for pastes and pictures
 const PASTE_LINES = 6;
+const imageMark = (n) => '[image ' + n + ']';
 const isPaste = (g) => { const c = g.codePointAt(0); return c >= PASTE_BASE && c < PASTE_BASE + 0x1000; };
 
 class Editor {
@@ -96,9 +98,28 @@ class Editor {
   }
   clear() { this.parts = []; this.at = 0; this.back = this.history.length; this.draft = null; this.goal = null; this.pastes = []; }
   get text() { return this.parts.join(''); }
-  // The message as it is sent: pastes put back.
-  get full() { return this.parts.map((g) => (isPaste(g) ? this.pastes[g.codePointAt(0) - PASTE_BASE] : g)).join(''); }
-  set(text) { this.parts = graphemes(text); this.at = this.parts.length; this.goal = null; }
+  pasted(g) { return isPaste(g) ? this.pastes[g.codePointAt(0) - PASTE_BASE] : null; }
+  // The message as it is sent: pastes put back, and pictures named.
+  get full() { return this.parts.map((g) => { const p = this.pasted(g); return p === null ? g : p.n ? imageMark(p.n) : p; }).join(''); }
+  // The same for the earlier messages, which do not keep their pictures.
+  get words() { return this.parts.map((g) => { const p = this.pasted(g); return p === null ? g : p.n ? '' : p; }).join(''); }
+  get images() { return this.parts.map((g) => this.pasted(g)).filter((p) => p && p.n); }
+  // images: those the text names, to be pictures again.
+  set(text, images = []) {
+    this.parts = String(text).split(/(\[image \d+\])/).flatMap((piece) => {
+      const image = images.find((i) => imageMark(i.n) === piece);
+      return image ? [this.mark(image)] : graphemes(piece);
+    });
+    this.at = this.parts.length;
+    this.goal = null;
+  }
+  mark(what) { this.pastes.push(what); return String.fromCodePoint(PASTE_BASE + this.pastes.length - 1); }
+  /** @param {{ n: number, name: string, type: string, data: string }} image */
+  image(image) {
+    this.parts.splice(this.at, 0, this.mark(image), ' ');
+    this.at += 2;
+    this.goal = null;
+  }
   insert(text) {
     const parts = graphemes(String(text).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\x00-\x09\x0b-\x1f\x7f\ue000-\uefff]/g, ''));
     this.parts.splice(this.at, 0, ...parts);
@@ -107,13 +128,14 @@ class Editor {
   }
   paste(text) {
     if (text.split('\n').length <= PASTE_LINES && text.length < 1000) { this.insert(text); return; }
-    this.pastes.push(text);
-    this.parts.splice(this.at, 0, String.fromCodePoint(PASTE_BASE + this.pastes.length - 1));
+    this.parts.splice(this.at, 0, this.mark(text));
     this.at += 1;
   }
   shown(g) {
-    if (!isPaste(g)) return g;
-    const lines = this.pastes[g.codePointAt(0) - PASTE_BASE].split('\n').length;
+    const pasted = this.pasted(g);
+    if (pasted === null) return g;
+    if (pasted.n) return imageMark(pasted.n);
+    const lines = pasted.split('\n').length;
     return lines > 1 ? '[Pasted ' + lines + ' lines]' : '[Pasted text]';
   }
   wordStart() {
@@ -199,4 +221,4 @@ class Editor {
   }
 }
 
-module.exports = { readKeys, Editor };
+module.exports = { readKeys, Editor, imageMark };

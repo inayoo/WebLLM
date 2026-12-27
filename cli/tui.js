@@ -14,9 +14,9 @@ const { cut, clean, width, wrap } = require('./text');
 const { splitBlocks, renderBlock } = require('./markdown');
 const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
-const { Editor, readKeys } = require('./editor');
+const { Editor, readKeys, imageMark } = require('./editor');
 const { OLD, connect, trusted, trust, history, remember } = require('./client');
-const { fileList, mentioned, readFiles, isMedia } = require('./files');
+const { fileList, mentioned, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -25,6 +25,7 @@ const HELP = [
   ['esc', 'stop DeepSeek'],
   ['up, down', 'earlier messages; up also takes a queued message back'],
   ['@', 'pick a file of this folder'],
+  ['ctrl+v', 'paste, also a picture; alt+v where the terminal does not pass that on'],
   ['!command', 'run a command yourself; DeepSeek sees it with your next message'],
   ['shift+tab', 'let DeepSeek run commands, or only chat'],
   ['ctrl+o', 'show all output of the last command'],
@@ -36,6 +37,7 @@ const MENU_ROWS = 10;
 const SUMMARY_LINES = 6;
 const SLOW_MS = 15000; // no sign of an answer for this long: say so
 const STUCK_MS = 60000; // the same while the page says that DeepSeek works
+const CLIPBOARD_MS = 5000;
 const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
 const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
 const DOCS = 'https://github.com/inayoo/WebLLM#7-in-a-terminal';
@@ -44,6 +46,7 @@ const tilde = (dir) => {
   const home = os.homedir();
   return dir.toLowerCase() === home.toLowerCase() ? '~' : dir.toLowerCase().startsWith(home.toLowerCase() + path.sep) ? '~' + dir.slice(home.length) : dir;
 };
+const fileMark = (f) => (f.n ? imageMark(f.n) : '[' + f.name + ']');
 // A long folder keeps its end, which tells it apart.
 function short(dir, max) {
   const text = tilde(dir);
@@ -101,7 +104,9 @@ class Tui {
     this.picker = null;      // a question that takes the place of the message box
     this.ran = [];           // !commands DeepSeek has not heard of yet
     this.chatted = false;
-    this.attached = [];      // files for the next message
+    this.attached = [];      // files for the next message; a picture has its number (n)
+    this.images = 0;         // pictures sent in this chat
+    this.reading = null;     // the clipboard, while a picture comes from it
     this.log = new Map();    // the chat, for /export
     this.summary = '';       // of the chat before this one
     this.hint = '';
@@ -124,7 +129,7 @@ class Tui {
     const st = this.st;
     const max = Math.min(this.screen.columns - 1, 100);
     const point = (text) => wrap(st.dim(text), max, { first: st.dim('  · '), rest: '    ' });
-    const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), st.dim('  / for commands · @ for files · ! runs a command'), ''];
+    const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), st.dim('  / for commands · @ for files · ctrl+v for pictures · ! runs a command'), ''];
     if (!notes) return lines;
     return [...lines, '  Good to know',
       ...point('DeepSeek runs commands without asking. It should write only in this folder, but scripts it starts are not checked: keep your work in git.'),
@@ -240,6 +245,7 @@ class Tui {
         if (!this.queuedText) break;
         script.user(this.queuedText);
         this.queuedText = '';
+        this.queuedFiles = [];
         this.quietSince = Date.now();
         break;
       case 'moved': script.note(msg.saved ? MOVED : 'This DeepSeek account does not have the chat above. Your next message starts a new one.'); break;
@@ -268,8 +274,7 @@ class Tui {
         this.compacting = false;
         this.quiet = false;
         this.quietSince = 0;
-        if (this.pending.length) this.editor.set(this.pending.map((p) => p.text).join('\n\n'));
-        this.pending = [];
+        if (this.pending.length) this.takeBack();
         script.problem(msg.message);
         break;
       default: break;
@@ -283,6 +288,8 @@ class Tui {
     const task = (t) => { const m = /\\?\[Part 1: my task\\?\]\s*([\s\S]*?)\s*\\?\[Part 2: system prompt\\?\]/.exec(t); return m ? m[1] : t; };
     const mine = turns.map((m, i) => (own(m) ? i : -1)).filter((i) => i !== -1);
     this.chatted = true;
+    // New pictures count on from those of the chat.
+    for (const m of turns.filter(own)) for (const [, n] of m.markdown.matchAll(/\\?\[image (\d+)\\?\]/g)) this.images = Math.max(this.images, Math.min(Number(n), 9999));
     turns.forEach((m, i) => { if (m.role !== 'user' || own(m)) this.log.set('h' + i, { role: m.role === 'user' ? 'You' : 'DeepSeek', text: m.role === 'user' ? task(m.markdown) : m.markdown }); });
     // The page can start further down than your task.
     if (!mine.length && msg.task) this.script.user(msg.task);
@@ -303,6 +310,7 @@ class Tui {
     this.held = null;
     script.over(msg.text);
     this.queuedText = '';
+    this.queuedFiles = [];
     this.quietSince = this.counted = 0;
     this.branch = gitBranch(this.cwd);
     this.working = null;
@@ -375,11 +383,20 @@ class Tui {
     let read = [];
     try { read = readFiles(named); } catch (error) { this.script.note(error.message, 'yellow'); }
     const message = { text: own + text, name: shown, files: [...(files || []), ...this.attached, ...read] };
+    this.images = Math.max(this.images, ...message.files.map((f) => f.n || 0));
     this.attached = [];
     this.again = { text, files: message.files, shown };
     this.log.set('y' + this.log.size, { role: 'You', text: shown });
-    if (this.working && this.ready) { this.connection.send({ type: 'send', ...message }); this.queuedText = [this.queuedText, shown].filter(Boolean).join('\n\n'); this.state.queued = this.queuedText; return; }
-    this.script.user(shown + (message.files.length ? '\n' + message.files.map((f) => '[' + f.name + ']').join(' ') : ''));
+    if (this.working && this.ready) {
+      this.post(message);
+      this.queuedText = [this.queuedText, shown].filter(Boolean).join('\n\n');
+      this.queuedFiles = [...(this.queuedFiles || []), ...message.files];
+      this.state.queued = this.queuedText;
+      return;
+    }
+    // The text names its pictures itself.
+    const others = message.files.filter((f) => !f.n || !shown.includes(imageMark(f.n)));
+    this.script.user(shown + (others.length ? '\n' + others.map(fileMark).join(' ') : ''));
     if (this.ready) this.deliver(message);
     else {
       this.pending.push(message);
@@ -393,7 +410,56 @@ class Tui {
     this.unanswered = false;
     this.quietSince = 0;
     this.working = { at: Date.now() };
-    this.connection.send({ type: 'send', ...message });
+    this.post(message);
+  }
+  post(message) { this.connection.send({ type: 'send', ...message, files: message.files.map(({ name, type, data }) => ({ name, type, data })) }); }
+  // Text and files that did not go, in the message box again.
+  putBack(text, files) {
+    this.editor.set(text, files.filter((f) => f.n));
+    const kept = this.editor.images;
+    this.attached = files.filter((f) => !kept.includes(f));
+  }
+  takeBack() {
+    this.putBack(this.pending.map((p) => p.text).join('\n\n'), this.pending.flatMap((p) => p.files));
+    this.pending = [];
+  }
+
+  // -------------------------------------------------------------- pictures
+  addImage({ type, data }) {
+    const { images } = this.editor;
+    if ([...this.attached, ...images, { data }].reduce((n, f) => n + f.data.length * 0.75, 0) > MAX_BYTES) { this.script.note('The files are too big: together they can have 30 MB.', 'yellow'); return; }
+    const n = 1 + Math.max(this.images, ...[...this.attached, ...images].map((f) => f.n || 0));
+    this.editor.image({ n, name: 'image-' + n + '.' + (/^image\/(png|jpeg|gif|webp)$/.exec(type) || [0, 'png'])[1].replace('jpeg', 'jpg'), type, data });
+    this.findMenu();
+  }
+  attach(file) {
+    try {
+      const [read] = readFiles([file]);
+      if (read.type.startsWith('image/')) this.addImage(read); else this.attached.push(read);
+    } catch (error) { this.script.note(error.message, 'yellow'); }
+  }
+  // The terminal gives a program only text, so the app reads the picture. One
+  // after the other; Enter waits for them.
+  pasteImage() {
+    const work = (this.reading || Promise.resolve()).then(() => this.fromClipboard()).catch(() => this.flash('Could not read the clipboard'))
+      .then(() => { if (this.reading === work) this.reading = null; this.draw(); });
+    this.reading = work;
+    return work;
+  }
+  async fromClipboard() {
+    const connection = await this.link();
+    if (!connection) return;
+    let timer = null;
+    const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('late')), CLIPBOARD_MS); });
+    const answer = connection.next('clipboard');
+    connection.send({ type: 'clipboard' });
+    let got;
+    try { got = await Promise.race([answer, late]); } finally { clearTimeout(timer); }
+    if (this.left) return;
+    if (got.image) this.addImage({ type: 'image/png', data: got.image });
+    else if (got.file && isMedia(got.file)) this.attach(got.file);
+    else if (got.text) { this.editor.paste(got.text.replace(/\r\n?/g, '\n')); this.findMenu(); }
+    else this.flash('There is no picture on the clipboard');
   }
   flushPending() {
     const list = this.pending;
@@ -402,11 +468,14 @@ class Tui {
   }
   enter() {
     const editor = this.editor;
+    if (this.reading) { this.reading.then(() => { this.enter(); this.findMenu(); this.draw(); }); return; }
     const text = editor.full.trim();
     if (!text) return;
     if (editor.parts[editor.at - 1] === '\\') { editor.key({ name: 'backspace' }); editor.insert('\n'); return; }
+    const words = editor.words.trim();
+    this.attached.push(...editor.images);
     editor.clear();
-    if (this.typed[this.typed.length - 1] !== text) { this.typed.push(text); remember(this.typed); }
+    if (words && this.typed[this.typed.length - 1] !== words) { this.typed.push(words); remember(this.typed); }
     editor.back = this.typed.length;
     // "/usr/bin is missing" is a message; "/thikn" is a slip.
     const typed = /^\/([a-z]+)(?:\s+([\s\S]+))?$/i.exec(text);
@@ -417,6 +486,7 @@ class Tui {
 
   // Leaves this chat behind, for a new or an earlier one.
   leaveChat({ notes = false } = {}) {
+    this.images = 0;
     this.script.reset();
     this.log = new Map();
     this.ran = [];
@@ -501,10 +571,7 @@ class Tui {
         return;
       }
       case 'attach':
-        try {
-          const file = path.resolve(this.cwd, untilde(rest.replace(/^@/, '')));
-          this.attached.push(...readFiles([file]));
-        } catch (error) { script.note(error.message, 'yellow'); }
+        this.attach(path.resolve(this.cwd, untilde(rest.replace(/^@/, ''))));
         return;
       case 'cd': {
         if (busy()) return;
@@ -679,14 +746,17 @@ class Tui {
     if (key.name === 'escape') { if (!this.stopWork()) this.editor.clear(); return; }
     if (key.name === 'enter') { this.enter(); this.findMenu(); return; }
     if (key.name === 'up' && this.state.queued && !this.editor.parts.length) {
-      this.editor.set(this.queuedText || this.state.queued);
+      this.putBack(this.queuedText || this.state.queued, [...this.attached, ...(this.queuedFiles || [])]);
       this.state.queued = this.queuedText = '';
+      this.queuedFiles = [];
       this.connection.send({ type: 'unqueue' });
       return;
     }
     if (key.name === 'backtab') { this.command('mode', this.script.agentic ? 'off' : 'on'); return; }
+    // Terminals paste nothing when there is a picture on the clipboard.
+    if (key.name === 'pasteimage' || (key.name === 'paste' && !key.text)) { this.pasteImage(); return; }
     // A picture or PDF dropped on the window arrives as its path.
-    if (key.name === 'paste' && isMedia(unquote(key.text))) { this.command('attach', key.text); return; }
+    if (key.name === 'paste' && isMedia(unquote(key.text))) { this.attach(unquote(key.text)); return; }
     if (key.name === 'backspace' && !this.editor.parts.length && this.attached.length) { this.attached.pop(); return; }
     this.editor.key(key, this.boxWidth());
     this.findMenu();
@@ -699,8 +769,7 @@ class Tui {
       this.working.stopping = true;
       this.connection.send({ type: 'stop' });
     } else {
-      this.editor.set(this.pending.map((p) => p.text).join('\n\n'));
-      this.pending = [];
+      this.takeBack();
       this.working = null;
     }
     return true;
@@ -839,7 +908,7 @@ class Tui {
     const status = this.statusLine();
     // The list lies on the chat, so the box stays where it is.
     const over = this.menu ? ['', ...this.list(this.menu.items, this.menu.at, '↑↓ choose · tab complete · enter ' + (this.menu.kind === 'command' ? 'run' : 'take'))] : [];
-    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map((f) => '[' + f.name + ']').join(' ')), inner) + st.dim('  backspace removes'));
+    if (this.attached.length) lines.push(cut(st.dim('  ' + this.attached.map(fileMark).join(' ')), inner) + st.dim('  backspace removes'));
     if (this.state.queued) lines.push(cut(st.dim('› ' + clean(this.state.queued).split('\n')[0]), inner) + st.dim('  waits for DeepSeek · ↑ to edit'), '');
     const edge = st[this.working ? 'dim' : 'blue'];
     lines.push(edge('╭' + '─'.repeat(inner + 4) + '╮'));

@@ -298,6 +298,8 @@ are never shown again. **Settings → Accounts** or `/accounts` removes one. Thi
 is for DeepSeek's email sign-in, not Google's or Apple's.
 
 Type `/` for the commands, `@` to add a file and `!` to run a command yourself.
+Paste a picture with ctrl+v (alt+v where the terminal does not pass that on): it
+shows as `[image 1]` in your message, and goes along with it.
 Some of the commands:
 
 | Command | What it does |
@@ -599,7 +601,8 @@ as soon as it runs.
   under the message box.
 - **Messages.** Press Enter to send; Gemini's reply streams in as it is
   written. Add files with **+**, by dropping them on the window, or by pasting
-  an image, which shows as a thumbnail (up to 10 files, 30 MB). The briefing
+  an image (up to 10 files, 30 MB). An image shows as a thumbnail and as
+  `[image 1]` in your text; taking out one takes out the other. The briefing
   and LLM2Shell's result notes are folded into short lines.
 - **Stop.** While Gemini is answering, or a command is running or on its way
   back, the send button becomes **Stop** (■) as long as the box is empty.

@@ -378,6 +378,13 @@ const cli = createCliService({
   sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
   saved: savedChats,
   accounts,
+  clipboard: () => {
+    const image = clipboard.readImage();
+    if (!image.isEmpty()) return { image: image.toPNG().toString('base64') };
+    // A file copied in Explorer.
+    const file = process.platform === 'win32' ? clipboard.readBuffer('FileNameW').toString('utf16le').split('\0')[0] : '';
+    return file ? { file } : { text: clipboard.readText() };
+  },
   chatsFile: () => path.join(app.getPath('userData'), 'cli-chats.json'),
   version: app.getVersion(),
   packaged: PACKAGED,

@@ -80,6 +80,7 @@
     lostView: null,        // { key, tabId } of the open chat whose page went off to sign in
     pinned: true,
     composerFiles: [],
+    takenImages: [],         // pictures whose mark you took out of the text: undo brings them back
     sending: false,
     sandbox: store.get('llm2shell.sandbox') !== 'off', // the AI may write only in its folder and temp
     bubble: store.get('llm2shell.bubble') || '',      // your chat bubble colour ('' = default)
@@ -4789,6 +4790,7 @@
     if (!input.value) input.value = text;
     if (!state.composerFiles.length && files.length) {
       state.composerFiles = files.map(function (f) { return f.file; }).filter(Boolean);
+      state.composerFiles.forEach(function (f) { if (f.n && input.value.indexOf(imageMark(f)) === -1) input.value += ' ' + imageMark(f); });
       renderComposerFiles();
     }
     autosize();
@@ -4801,6 +4803,48 @@
     renderComposer();
   }
 
+  // A picture stands in the text as [image 1], and above it as a thumbnail.
+  // Taking out one takes out the other.
+  function imageMark(file) { return '[image ' + file.n + ']'; }
+  function nextImage() {
+    var n = 0;
+    var s = state.sessions.get(state.active);
+    var tab = activeTab();
+    var texts = [(tab && tab.queued && tab.queued.text) || ''];
+    if (s) s.messages.forEach(function (m) { if (m.role === 'user') texts.push(m.markdown || ''); });
+    texts.forEach(function (t) {
+      (t.match(/\[image \d{1,4}\\?\]/g) || []).forEach(function (mark) { n = Math.max(n, parseInt(mark.slice(7), 10)); });
+    });
+    state.composerFiles.forEach(function (f) { n = Math.max(n, f.n || 0); });
+    return n + 1;
+  }
+  function insertMark(file) {
+    var input = $('input');
+    var before = input.value.slice(0, input.selectionStart);
+    var text = (before && !/\s$/.test(before) ? ' ' : '') + imageMark(file) + ' ';
+    input.focus();
+    // This way ctrl+z takes it back.
+    var typed = false;
+    try { typed = document.execCommand('insertText', false, text); } catch (e) { /* set below */ }
+    if (!typed) input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+  }
+  function syncImages() {
+    var text = $('input').value;
+    var named = function (f) { return !f.n || text.indexOf(imageMark(f)) !== -1; };
+    var gone = state.composerFiles.filter(function (f) { return !named(f); });
+    var back = state.takenImages.filter(named);
+    if (!gone.length && !back.length) return;
+    state.takenImages = state.takenImages.filter(function (f) { return !named(f); }).concat(gone);
+    state.composerFiles = state.composerFiles.filter(named).concat(back);
+    renderComposerFiles();
+  }
+  // Backspace after a mark takes out all of it.
+  function selectMark(input) {
+    if (input.selectionStart !== input.selectionEnd) return;
+    var mark = /\[image (\d+)\]$/.exec(input.value.slice(0, input.selectionStart));
+    if (mark && state.composerFiles.some(function (f) { return String(f.n) === mark[1]; })) input.selectionStart -= mark[0].length;
+  }
+
   function renderComposerFiles() {
     var box = $('composer-files');
     box.querySelectorAll('img').forEach(function (img) { try { URL.revokeObjectURL(img.src); } catch (e) {} });
@@ -4808,18 +4852,24 @@
     state.composerFiles.forEach(function (file, i) {
       var image = isImage(file.type);
       var att = el('div', 'att' + (image ? ' image' : ''));
-      att.title = file.name + ' · ' + formatBytes(file.size);
+      att.title = (file.n ? imageMark(file) : file.name) + ' · ' + formatBytes(file.size);
       if (image) {
         var img = el('img');
         img.alt = file.name;
         try { img.src = URL.createObjectURL(file); } catch (e) { /* tests */ }
         att.appendChild(img);
+        if (file.n) att.appendChild(el('span', 'a-mark', 'image ' + file.n));
       } else {
         att.appendChild(el('span', 'a-icon', (file.name.split('.').pop() || 'file').slice(0, 4)));
         att.appendChild(el('span', 'a-name', file.name));
       }
       var remove = button('×', 'remove', 'Remove');
-      remove.onclick = function () { state.composerFiles.splice(i, 1); renderComposerFiles(); renderComposer(); };
+      remove.onclick = function () {
+        state.composerFiles.splice(i, 1);
+        if (file.n) $('input').value = $('input').value.split(imageMark(file) + ' ').join('').split(imageMark(file)).join('');
+        renderComposerFiles();
+        autosize();
+      };
       att.appendChild(remove);
       box.appendChild(att);
     });
@@ -4831,15 +4881,19 @@
       if (state.composerFiles.length >= 10) { toast('Add at most 10 files.', true); return; }
       if (total + file.size > MAX_SEND_BYTES) { toast(file.name + ' would go over the 30 MB limit.', true); return; }
       total += file.size;
-      // Pasted screenshots arrive as "image.png"; give them a unique name.
-      if (/^image\.(png|jpe?g|gif|webp)$/i.test(file.name) && window.File) {
-        var ext = file.name.split('.').pop();
-        try { file = new window.File([file], 'pasted-' + Date.now().toString(36) + '.' + ext, { type: file.type }); } catch (e) {}
+      // The name says which one the text means.
+      if (isImage(file.type) && window.File) {
+        var n = nextImage();
+        try {
+          file = new window.File([file], 'image-' + n + '.' + (/\.(\w+)$/.exec(file.name) || [0, 'png'])[1], { type: file.type });
+          file.n = n;
+        } catch (e) { /* goes under its own name */ }
       }
       state.composerFiles.push(file);
+      if (file.n) insertMark(file);
     });
     renderComposerFiles();
-    renderComposer();
+    autosize();
   }
 
   function readBase64(file) {
@@ -5016,6 +5070,7 @@
     if (tab && shouldQueue(tab)) {
       input.value = '';
       state.composerFiles = [];
+      state.takenImages = [];
       renderComposerFiles();
       autosize();
       queueMessage(state.active, text, files);
@@ -5023,6 +5078,7 @@
     }
     input.value = '';
     state.composerFiles = [];
+    state.takenImages = [];
     renderComposerFiles();
     autosize();
     if (!tab) { startNewChat(text, files); return; }
@@ -5542,8 +5598,9 @@
     });
     $('input').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+      if (e.key === 'Backspace') selectMark(this);
     });
-    $('input').addEventListener('input', autosize);
+    $('input').addEventListener('input', function () { syncImages(); autosize(); });
     // Paste images (screenshots, copied pictures) straight into the message.
     $('input').addEventListener('paste', function (e) {
       var files = e.clipboardData && e.clipboardData.files;

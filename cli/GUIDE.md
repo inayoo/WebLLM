@@ -49,6 +49,9 @@ webllm -p --chat "explain this error" -f error.log
   shows at all. Send both, or use `--quiet`.
 - One chat can be open in one terminal at a time.
 - In most terminals shift+enter sends. Use ctrl+j for a new line.
+- Ctrl+v pastes a picture as `[image 1]`. The older Windows console window does
+  not pass that on: use alt+v there. What DeepSeek can see in a picture is up to
+  DeepSeek.
 - A long chat makes DeepSeek forget its start. `/compact` goes on in a new
   chat with a summary.
 - Only chats that were open in a WebLLM that saves them have a copy. An older

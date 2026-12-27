@@ -101,4 +101,4 @@ function isMedia(file) {
   try { return fs.statSync(file).isFile(); } catch (_) { return false; }
 }
 
-module.exports = { fileList, find, mentioned, readFiles, isMedia };
+module.exports = { fileList, find, mentioned, readFiles, isMedia, MAX_BYTES };

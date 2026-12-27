@@ -125,6 +125,27 @@ describe('the message box', () => {
     e.key({ name: 'backspace' });
     expect(e.full).toBe('look: ');
   });
+  it('knows the ways a terminal passes on a pasted picture', () => {
+    expect(keys('\x16', '\x1bv', '\x1b[200~\x1b[201~')).toEqual(['pasteimage', 'pasteimage', 'paste']);
+  });
+  it('shows a picture as one mark in the text, which goes as a whole', () => {
+    const e = new Editor();
+    const image = { n: 1, name: 'image-1.png', type: 'image/png', data: 'AAAA' };
+    e.insert('see ');
+    e.image(image);
+    e.insert('here');
+    expect(e.layout(60).rows).toEqual(['see [image 1] here']);
+    expect(e.full).toBe('see [image 1] here');
+    expect(e.words).toBe('see  here');
+    expect(e.images).toEqual([image]);
+    e.set('back: [image 1] [image 2]', [image]);
+    expect(e.images).toEqual([image]);
+    e.key({ name: 'home' });
+    for (let i = 0; i < 6; i++) e.key({ name: 'right' });
+    e.key({ name: 'delete' });
+    expect(e.full).toBe('back:  [image 2]');
+    expect(e.images).toEqual([]);
+  });
 });
 
 describe('what the AI writes and does', () => {
@@ -483,6 +504,62 @@ describe('the chat’s window', () => {
     expect(t.lower()).toContain('No account is saved');
   });
 
+  it('puts a pasted picture in the message as [image 1], and sends it along', async () => {
+    const t = chat();
+    const png = Buffer.from('a picture').toString('base64');
+    let has = { image: png };
+    t.tui.connection.next = async () => ({ type: 'clipboard', ...has });
+    const paste = async (key = { name: 'paste', text: '' }) => { t.tui.onKey(key); await t.tui.reading; t.tui.draw(); };
+    const type = (text) => { t.tui.onKey({ name: 'text', text }); t.tui.draw(); };
+    const sends = () => t.sent.filter((m) => m.type === 'send');
+    await paste();
+    type('what is this?');
+    expect(t.lower()).toContain('› [image 1] what is this?');
+    await t.key('enter');
+    expect(sends()).toEqual([{ type: 'send', text: '[image 1] what is this?', name: '[image 1] what is this?', files: [{ name: 'image-1.png', type: 'image/png', data: png }] }]);
+    expect(t.printed.join('\n')).toContain('[image 1] what is this?');
+    expect(t.printed.join('\n')).not.toContain('image-1.png');
+    // The next one counts on. Enter right after the paste waits for it.
+    t.tui.onKey({ name: 'text', text: 'and ' });
+    t.tui.onKey({ name: 'pasteimage' });
+    t.tui.onKey({ name: 'enter' });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sends()).toHaveLength(2);
+    expect(sends()[1]).toMatchObject({ text: 'and [image 2]', files: [{ name: 'image-2.png' }] });
+    // It waits for DeepSeek: up takes it back, with its picture.
+    await t.key('up');
+    expect(t.lower()).toContain('and [image 2]');
+    expect(t.tui.editor.images.map((i) => i.name)).toEqual(['image-2.png']);
+    await t.key('interrupt');
+    // Text comes as text, and an empty clipboard says so.
+    has = { text: 'words' };
+    await paste({ name: 'pasteimage' });
+    expect(t.tui.editor.full).toBe('words');
+    has = {};
+    await paste();
+    expect(t.lower()).toContain('There is no picture on the clipboard');
+    expect(t.tui.editor.full).toBe('words');
+  });
+
+  it('shows a picture file the same way, and other files above the box', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pic-'));
+    try {
+      const t = chat();
+      const photo = path.join(dir, 'my photo.JPG');
+      const paper = path.join(dir, 'paper.pdf');
+      fs.writeFileSync(photo, 'x');
+      fs.writeFileSync(paper, 'y');
+      t.tui.onKey({ name: 'paste', text: '"' + photo + '"' });
+      t.tui.onKey({ name: 'paste', text: paper });
+      t.tui.draw();
+      expect(t.lower()).toContain('› [image 1]');
+      expect(t.lower()).toContain('[paper.pdf]  backspace removes');
+      await t.key('enter');
+      expect(t.sent.at(-1).files.map((f) => [f.name, f.type])).toEqual([['paper.pdf', 'application/pdf'], ['image-1.jpg', 'image/jpeg']]);
+      expect(t.printed.join('\n')).toMatch(/\[image 1\]\s+\[paper\.pdf\]/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('shows a saved chat that goes on in another account, without what goes along', () => {
     const t = chat();
     t.say({ type: 'opened', agentic: true, moved: true, carried: true, history: [{ role: 'user', markdown: 'Add a box\n\n[Earlier chat]\nSecret\n[End of earlier chat]' }, { role: 'model', markdown: 'Added.' }] });
@@ -641,6 +718,7 @@ describe('the app’s side of the command', () => {
       startBridge: async () => { log.started = true; setTimeout(up, 5); return { ok: true }; },
       restartBridge: async () => { log.restarts++; bridge.status = { state: 'offline' }; allowAny = true; setTimeout(up, 150); return { ok: true }; },
       sandbox: () => ({ enabled: false, defaultRoot: 'D:\\w' }), saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
+      clipboard: () => { if (page.clipboard) return page.clipboard; throw new Error('locked'); },
       outdated: () => stale.on, renew: () => { log.renewed = true; stale.renew(); },
       times: { tick: 10, settle: 60, command: 400, need: 30, needOver: 30, answer: 500, problem: 100, idle: 40, open: 1500, online: 50 }
     });
@@ -661,6 +739,16 @@ describe('the app’s side of the command', () => {
     };
     return { log, tab, tabs, update, say, up, pages, service, client, chatsFile, dir, saved, accounts, pipe, stale };
   }
+
+  it('hands over the picture on the clipboard, or nothing', async () => {
+    const t = await setup({ page: { clipboard: { image: 'AAAA' } } });
+    const c = await t.client();
+    c.send({ type: 'clipboard' });
+    expect(await c.until('clipboard')).toEqual({ type: 'clipboard', image: 'AAAA' });
+    const none = await (await setup()).client();
+    none.send({ type: 'clipboard' });
+    expect(await none.until('clipboard')).toEqual({ type: 'clipboard' });
+  });
 
   it('starts the bridge, opens a chat in the folder with commands allowed, and answers', async () => {
     const t = await setup();

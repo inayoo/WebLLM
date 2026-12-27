@@ -665,6 +665,29 @@ describe('the chat’s window', () => {
     expect(s.selected).toBe(null);
   });
 
+  it('asks before /sandbox turns it off, with the safe answer first', async () => {
+    const t = chat();
+    const boxes = () => t.sent.filter((m) => m.type === 'sandbox').map((m) => m.on);
+    t.tui.link = async () => t.tui.connection;
+    t.tui.command('sandbox');
+    t.tui.draw();
+    expect(t.lower()).toMatch(/Keep it on[\s\S]*Turn it off/);
+    await t.key('enter');
+    await t.key('escape');
+    expect(boxes()).toEqual([]);
+    t.tui.command('sandbox');
+    await t.key('down');
+    await t.key('enter');
+    expect(boxes()).toEqual([false]);
+    t.say({ type: 'sandbox', on: false });
+    expect(t.lower()).toContain('Sandbox off');
+    // By its word at once, also while DeepSeek works; nothing when it is so already.
+    t.tui.working = { at: Date.now() };
+    await t.tui.command('sandbox', 'off');
+    await t.tui.command('sandbox', 'on');
+    expect(boxes()).toEqual([false, true]);
+  });
+
   it('says which folder you are in, also while DeepSeek works', () => {
     const t = chat();
     t.tui.command('pwd');
@@ -918,13 +941,14 @@ describe('the app’s side of the command', () => {
     };
     const pipe = pipePath({ home: 'test' + process.pid + '-' + (seq++) + '-' + Math.random() });
     const stale = { on: false, renew: () => {} };
+    const box = { enabled: false, defaultRoot: 'D:\\w' };
     const accounts = [{ id: 'one', site: 'deepseek', email: 'a@example.com', secret: 'x', usedAt: 1 }];
     const service = createCliService({
       accounts: { saving: () => true, list: () => accounts, remove: (id) => { accounts.splice(accounts.findIndex((a) => a.id === id), 1); } },
       appBrowser, getBridge: () => bridge, version: '1', pipe, hasWindow: () => window,
       startBridge: async () => { log.started = true; setTimeout(up, 5); return { ok: true }; },
       restartBridge: async () => { log.restarts++; bridge.status = { state: 'offline' }; allowAny = true; setTimeout(up, 150); return { ok: true }; },
-      sandbox: () => ({ enabled: false, defaultRoot: 'D:\\w' }), saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
+      sandbox: () => box, setSandbox: (on) => { box.enabled = on; log.boxed = (log.boxed || []).concat(on); }, saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
       clipboard: async () => { if (page.clipboard) return page.clipboard; throw new Error('locked'); },
       outdated: () => stale.on, renew: () => { log.renewed = true; stale.renew(); },
       times: { tick: 10, settle: 60, command: 400, need: 30, needOver: 30, answer: 500, problem: 100, idle: 40, open: 1500, online: 50 }
@@ -1207,6 +1231,35 @@ describe('the app’s side of the command', () => {
     there = false;
     c.send({ type: 'open', cwd: t.dir, resume: url });
     expect((await c.until('error')).message).toMatch('does not have that chat, and WebLLM has no copy');
+  });
+
+  it('turns the sandbox on and off for all chats, and tells DeepSeek with your next message', async () => {
+    const t = await setup();
+    const c = await t.client();
+    const other = await t.client();
+    c.send({ type: 'open', cwd: t.dir });
+    await c.until('opened');
+    const sent = () => t.log.requests.filter((r) => r[0] === 'send').map((r) => r[1].text);
+    const say = async (text, n) => {
+      c.got.length = 0;
+      c.send({ type: 'send', text });
+      await c.until('sent');
+      t.update([{ id: 'u' + n, role: 'user', markdown: text }, { id: 'm' + (n + 1), role: 'model', markdown: 'Ok.', done: true }]);
+      await c.until('done');
+    };
+    await say('one', 0);
+    c.send({ type: 'sandbox' }); // says nothing
+    other.send({ type: 'sandbox', on: true });
+    await other.until('sandbox');
+    await c.until((m) => m.type === 'state' && m.sandbox === true);
+    expect(t.log.boxed).toEqual([true]);
+    expect(t.log.sent.filter((m) => m.type === 'sandbox.set').at(-1)).toMatchObject({ enabled: true, defaultRoot: 'D:\\w' });
+    await say('two', 2);
+    await say('three', 4);
+    c.send({ type: 'sandbox', on: false });
+    await c.until('sandbox');
+    await say('four', 6);
+    expect(sent()).toEqual(['one', expect.stringMatching(/^two\n\n\(WebLLM: the sandbox is on again\. [^()]*\)$/), 'three', expect.stringMatching(/^four\n\n\(WebLLM: the sandbox is off now\. [^()]*\)$/)]);
   });
 
   it('turns DeepThink and search on unless you said off, and keeps quiet when the page has none', async () => {

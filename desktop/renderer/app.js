@@ -2455,8 +2455,24 @@
   function defaultFolder() {
     return state.newWorkspace || (state.home ? state.home + DEFAULT_FOLDER_NAME : '~' + DEFAULT_FOLDER_NAME);
   }
+  // A terminal can have changed it since (/sandbox): until that is known, this
+  // window's own copy goes nowhere.
+  var sandboxKnown = !api.sandbox;
+  if (api.sandbox) {
+    api.sandbox().catch(function () { return null; }).then(function (on) {
+      if (typeof on === 'boolean' && on !== state.sandbox) keepSandbox(on);
+      sandboxKnown = true;
+      sendSandbox();
+      renderSandbox();
+    });
+    api.onSandbox(function (on) { if (on !== state.sandbox) useSandbox(on); });
+  }
+  function keepSandbox(on) {
+    state.sandbox = on;
+    store.set('llm2shell.sandbox', on ? 'on' : 'off');
+  }
   function sendSandbox() {
-    if (!online()) return;
+    if (!online() || !sandboxKnown) return;
     api.send({ type: 'sandbox.set', reqId: randomId('sb_'), enabled: state.sandbox, defaultRoot: state.newWorkspace || '' });
   }
   function setDefaultFolder(dir) {
@@ -2492,22 +2508,24 @@
     var ask = on ? Promise.resolve(true) : sandboxConsent();
     return ask.then(function (yes) {
       if (!yes) { renderSandbox(); if (settingsOpen()) renderSettings(); return false; }
-      state.sandbox = on;
-      store.set('llm2shell.sandbox', on ? 'on' : 'off');
-      sendSandbox();
-      // Briefed Agentic chats learn it with your next message.
-      state.sessions.forEach(function (s, key) {
-        var tab = state.tabs.get(key);
-        if (!tab || !tab.agentic || !hasBriefing(s)) return;
-        s.sandboxNote = on
-          ? 'WebLLM: the sandbox is on again. Your commands may only write inside the project folder and the temp folder.'
-          : 'WebLLM: I turned off the sandbox. Your commands may now write outside the project folder, but keep your work inside it unless I ask otherwise.';
-      });
-      renderSandbox();
-      if (settingsOpen()) renderSettings();
-      toast(on ? 'Sandbox on: the AI writes only in its folder and temp.' : 'Sandbox off: the AI can write anywhere you can.');
+      useSandbox(on);
       return true;
     });
+  }
+  function useSandbox(on) {
+    keepSandbox(on);
+    sendSandbox();
+    // Briefed Agentic chats learn it with your next message.
+    state.sessions.forEach(function (s, key) {
+      var tab = state.tabs.get(key);
+      if (!tab || !tab.agentic || !hasBriefing(s)) return;
+      s.sandboxNote = on
+        ? 'WebLLM: the sandbox is on again. Your commands may only write inside the project folder and the temp folder.'
+        : 'WebLLM: I turned off the sandbox. Your commands may now write outside the project folder, but keep your work inside it unless I ask otherwise.';
+    });
+    renderSandbox();
+    if (settingsOpen()) renderSettings();
+    toast(on ? 'Sandbox on: the AI writes only in its folder and temp.' : 'Sandbox off: the AI can write anywhere you can.');
   }
 
   function renderSandbox() {

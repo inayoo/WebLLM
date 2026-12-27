@@ -573,6 +573,31 @@ describe('desktop app renderer', () => {
     expect(app.actions('prompt')[0]).toMatchObject({ key: '1:10' });
   });
 
+  it('takes the sandbox as a terminal set it, before it tells the bridge its own', async () => {
+    let answer;
+    let change;
+    const app = boot({ api: { sandbox: () => new Promise((resolve) => { answer = resolve; }), onSandbox: (fn) => { change = fn; } } });
+    online(app);
+    await app.flush();
+    const told = () => app.sent.filter((m) => m.type === 'sandbox.set').map((m) => m.enabled);
+    expect(told()).toEqual([]);
+    answer(false);
+    await app.flush();
+    expect(told()).toEqual([false]);
+    expect(app.$('#sandbox-label').textContent).toBe('Sandbox off');
+    // Turned on in a terminal while the window is open: no question, it was yours.
+    change(true);
+    await app.flush();
+    expect(told()).toEqual([false, true]);
+    expect(app.$('#btn-sandbox').getAttribute('aria-checked')).toBe('true');
+    expect(app.win.localStorage.getItem('llm2shell.sandbox')).toBe('on');
+    // Nothing was set before: the window's own counts.
+    const fresh = boot({ api: { sandbox: () => Promise.resolve(null), onSandbox: () => {} } });
+    online(fresh);
+    await fresh.flush();
+    expect(fresh.sent.filter((m) => m.type === 'sandbox.set').at(-1)).toMatchObject({ enabled: true });
+  });
+
   it('keeps the sandbox on by default and warns before turning it off', async () => {
     const app = boot();
     online(app);

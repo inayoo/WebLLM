@@ -10,9 +10,9 @@
  * small window, and goes away once that is done.
  *
  * From the terminal: hello, open, login, logout, send, queue, unqueue, stop, run,
- * switch, chats, accounts, forget. To it: hello, status, need, opened, state, sent, delivered, reply,
+ * switch, sandbox, chats, accounts, forget. To it: hello, status, need, opened, state, sent, delivered, reply,
  * run, output, ran, notice, held, moved, done, error,
- * chats, accounts.
+ * sandbox, chats, accounts.
  *
  * Chats are kept on this PC (savedChats.js). One that the DeepSeek account you
  * are signed in to does not have goes on in a new chat: what was saved of it
@@ -55,7 +55,8 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
  * @param {() => Promise} deps.startBridge  starts a bridge that allows Agentic mode
  * @param {() => Promise} deps.restartBridge
  * @param {() => boolean} deps.hasWindow
- * @param {() => object} deps.sandbox  { enabled, defaultRoot } as last set in the window
+ * @param {() => object} deps.sandbox  { enabled, defaultRoot } as last set
+ * @param {(on: boolean) => void} deps.setSandbox  keeps it, and tells the window
  * @param {object} deps.saved  desktop/savedChats.js
  * @param {object} [deps.accounts]  the saved sign-ins (accounts.js); the terminal gets their emails
  * @param {() => Promise<object>} [deps.clipboard]  what is on it: { image } (a PNG, base64), { file } or { text }
@@ -140,6 +141,19 @@ function createCliService(deps) {
       const box = deps.sandbox();
       await bridgeCall({ type: 'sandbox.set', enabled: box.enabled !== false, defaultRoot: box.defaultRoot || '' });
     }
+  }
+
+  const boxed = () => deps.sandbox().enabled !== false;
+  const refresh = () => { for (const chat of chats) chat.report(); };
+  // One setting for all chats, here and in the window. The bridge first: it is
+  // what refuses a command.
+  async function setSandbox(on) {
+    if (online()) {
+      const reply = await bridgeCall({ type: 'sandbox.set', enabled: on, defaultRoot: deps.sandbox().defaultRoot || '' });
+      if (reply.type === 'error') throw new Error(reply.message || 'The sandbox did not change.');
+    }
+    deps.setSandbox(on);
+    refresh();
   }
 
   // -------------------------------------------------------- earlier chats
@@ -287,6 +301,7 @@ function createCliService(deps) {
       this.cwd = cwd;
       this.agentic = agentic !== false;
       this.instructions = String(instructions || '');
+      this.box = boxed(); // as the AI knows it
       // A chat that was only a chat has not been told how commands work.
       this.task = from ? from.task : '';
       this.untold = Boolean(from) && from.agentic === false && this.agentic;
@@ -420,9 +435,10 @@ function createCliService(deps) {
         const first = !this.messages.size;
         if (first && !this.carry) this.task = String(name || text || '').trim().slice(0, 200);
         const brief = this.agentic && (first || this.untold);
+        const box = boxed();
         const along = this.carry ? saved.carry(this.carry, this.tabId, this.agentic) : '';
-        const reply = await this.ask('send', { text: (first && this.instructions ? this.instructions + '\n\n' : '') + String(text || '') + (brief ? this.projectNotes() : '') + along, files: list, wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
-        if (reply.ok) { this.untold = false; this.carry = null; }
+        const reply = await this.ask('send', { text: (first && this.instructions ? this.instructions + '\n\n' : '') + String(text || '') + (brief ? this.projectNotes() : '') + (first ? '' : this.boxNote()) + along, files: list, wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
+        if (reply.ok) { this.untold = false; this.carry = null; this.box = box; }
         if (reply.code !== 'again') return reply;
         // You signed in, maybe to another account: is this chat still there?
         this.messages = new Map();
@@ -437,8 +453,15 @@ function createCliService(deps) {
       const name = ['AGENTS.md', 'CLAUDE.md'].find((n) => { try { return fs.statSync(path.join(this.cwd, n)).isFile(); } catch (_) { return false; } });
       return name ? '\n\n(WebLLM: read ' + name + ' in this folder first. It has notes on this project.)' : '';
     }
+    // You turned the sandbox on or off since the AI last heard of it.
+    boxNote() {
+      if (!this.agentic || boxed() === this.box) return '';
+      return '\n\n(WebLLM: the sandbox is ' + (this.box ? 'off now. Your commands can write outside this folder, but keep your work in it unless I ask otherwise.' : 'on again. Your commands may write only in this folder and the temp folder.') + ')';
+    }
     async queue({ text, files }) {
-      const reply = await this.ask('queue', { text: String(text || ''), files: files || [] });
+      const box = boxed();
+      const reply = await this.ask('queue', { text: String(text || '') + this.boxNote(), files: files || [] });
+      if (reply.ok) this.box = box;
       if (!reply.ok) this.send({ type: 'notice', level: 'warn', text: reply.message || 'Could not queue the message.' });
       else this.queued = { at: Date.now(), seen: false };
       this.report();
@@ -638,6 +661,7 @@ function createCliService(deps) {
         case 'unqueue': chat.queued = null; guard(() => chat.ask('unqueue')); break;
         case 'stop': guard(() => chat.stop()); break;
         case 'run': guard(() => chat.run(msg)); break;
+        case 'sandbox': if (typeof msg.on === 'boolean') guard(async () => { await setSandbox(msg.on); chat.send({ type: 'sandbox', on: msg.on }); }); break;
         case 'switch': guard(() => chat.flip(String(msg.id || ''), msg.on === true)); break;
         // Only what this chat started.
         case 'stopapp': { const tab = chat.tab(); if (tab && apps.some((a) => a.id === msg.id && a.key === tab.key)) getBridge().send({ type: 'app.stop', id: msg.id, reqId: 'cli_stop' }); break; }
@@ -681,7 +705,7 @@ function createCliService(deps) {
   }
 
   // refresh: the sandbox was turned on or off.
-  return { start, stop, busy: () => chats.size > 0, refresh: () => { for (const chat of chats) chat.report(); } };
+  return { start, stop, busy: () => chats.size > 0, refresh };
 }
 
 module.exports = { createCliService };

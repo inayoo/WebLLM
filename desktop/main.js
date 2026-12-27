@@ -386,15 +386,20 @@ function startBridge() {
 }
 
 // The `webllm` command in a terminal (cli/webllm.js) reaches the app here.
+// The sandbox as last set, in the window or in a terminal.
 const sandboxFile = () => path.join(app.getPath('userData'), 'sandbox.json');
+const readSandbox = () => { try { const box = JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); return box && typeof box === 'object' ? box : null; } catch (_) { return null; } };
 const cli = createCliService({
   appBrowser,
   getBridge: () => bridge,
   startBridge: () => startBridgeChild(true),
   restartBridge: () => restartBridgeChild(true),
   hasWindow: () => Boolean(win),
-  // The sandbox as the window last set it, for a bridge started without one.
-  sandbox: () => { try { return JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); } catch (_) { return { enabled: true, defaultRoot: '' }; } },
+  sandbox: () => readSandbox() || { enabled: true, defaultRoot: '' },
+  setSandbox: (on) => {
+    fs.writeFileSync(sandboxFile(), JSON.stringify({ enabled: on, defaultRoot: (readSandbox() || {}).defaultRoot || '' }));
+    if (win) win.webContents.send('sandbox:changed', on);
+  },
   saved: savedChats,
   accounts,
   clipboard: () => readClipboard(clipboard),
@@ -422,6 +427,7 @@ ipcMain.handle('bridge:send', (_event, msg) => {
   }
   return Boolean(bridge.send(msg));
 });
+ipcMain.handle('sandbox:get', () => { const box = readSandbox(); return box ? box.enabled !== false : null; });
 ipcMain.handle('bridge:request', (_event, msg, timeoutMs) => {
   if (!bridge || !msg || !/^(tab|browser)\.request$/.test(msg.type)) return { ok: false, message: 'Not a request.' };
   return bridge.request(msg, Math.min(Number(timeoutMs) || 30000, 180000));

@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('llm2shell', {
   accountRemove: (id) => ipcRenderer.invoke('accounts:remove', id),
   accountSignOut: () => ipcRenderer.invoke('accounts:signOut'),
   accountFill: (tabId, id) => ipcRenderer.invoke('accounts:fill', tabId, id),
+  sandbox: () => ipcRenderer.invoke('sandbox:get'),
+  onSandbox: (listener) => ipcRenderer.on('sandbox:changed', (_event, on) => listener(on)),
   remote: () => ipcRenderer.invoke('remote:get'),
   remoteSet: (on) => ipcRenderer.invoke('remote:set', on === true),
   remotePair: () => ipcRenderer.invoke('remote:pair'),

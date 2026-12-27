@@ -286,7 +286,7 @@ open a link. When you leave, the chat stays in the terminal.
 
 DeepSeek runs commands by itself in the folder you are in; the first time in a
 folder, `webllm` asks if that is all right. It writes only inside that folder,
-unless the sandbox is off in WebLLM.
+unless you turn the sandbox off (`/sandbox`).
 
 If DeepSeek wants you to sign in or to confirm you are human, a small window
 opens. WebLLM itself does not have to be open.
@@ -315,6 +315,7 @@ Some of the commands:
 | Command | What it does |
 | --- | --- |
 | `/new`, `/resume` | A new chat, or an earlier one of any folder; it goes on in that folder |
+| `/sandbox` | Turns the sandbox off or on, for all chats and the WebLLM window |
 | `/think`, `/search` | DeepThink and web search, on or off; both start on |
 | `/compact` | Goes on in a new chat with a summary of this one |
 | `/init` | Writes `AGENTS.md`, which DeepSeek reads in every new chat here |

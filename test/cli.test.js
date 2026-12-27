@@ -24,7 +24,8 @@ const { pipePath, readMessages, writeMessage } = require('../cli/pipe.js');
 const { readClipboard } = require('../desktop/clipboard.js');
 const { createCliService } = require('../desktop/cliService.js');
 const { createSavedChats } = require('../desktop/savedChats.js');
-const { Tui } = require('../cli/tui.js');
+const { Tui, gitBranch } = require('../cli/tui.js');
+const { whale, SIZES } = require('../cli/whale.js');
 const { stream } = require('../cli/stream.js');
 
 // What the command keeps goes in a folder of its own, not in yours.
@@ -474,7 +475,7 @@ describe('the chat’s window', () => {
     expect(t.lower()).toMatch(/DeepThink\n.*better at hard tasks[\s\S]*› On[\s\S]*Off +now[\s\S]*↑↓ choose · enter to take it · esc to cancel/);
     await t.key('escape');
     expect(t.sent).toEqual([]);
-    expect(t.lower()).toContain('  Search · sandbox · main · 0 tokens');
+    expect(t.lower()).toContain('  ● idle · Search · sandbox · git:main · 0 tokens');
     expect(t.lower()).not.toContain('DeepThink');
     t.tui.command('think');
     await t.key('enter');
@@ -501,9 +502,128 @@ describe('the chat’s window', () => {
     expect(t.printed.length).toBe(before);
   });
 
+  it('says who has to do something now', () => {
+    const t = chat({ state: { sandbox: true } });
+    const whose = () => /● ([^·]+?) ·/.exec(t.lower().split('\n').at(-1))[1];
+    const state = (more) => t.say({ type: 'state', title: '', switches: [], usage: null, queued: '', url: '', ...more });
+    expect(whose()).toBe('idle');
+    t.tui.submit('list the files');
+    t.tui.draw();
+    expect(whose()).toBe('waiting for DeepSeek');
+    t.say({ type: 'reply', id: 'm1', markdown: 'Now:\n\n```powershell\nls\n```', done: true, thinking: '' });
+    t.say({ type: 'run', id: 'r1', command: 'ls', cwd: '' });
+    expect(whose()).toBe('waiting for WebLLM');
+    t.say({ type: 'ran', id: 'r1', exitCode: 0, status: '', ms: 5, files: [] });
+    state({ turn: 'app' }); // its result is on its way
+    expect(whose()).toBe('waiting for WebLLM');
+    state({ turn: 'ai' });
+    expect(whose()).toBe('waiting for DeepSeek');
+    t.say({ type: 'need', need: 'human', title: 'Confirm you are human' });
+    expect(whose()).toBe('waiting for you');
+    t.say({ type: 'need', need: '' });
+    t.say({ type: 'done', ok: false, text: '', ms: 900, commands: 0, code: 'unsent', message: 'DeepSeek did not take your message (The image or file may violate terms). It is not answered.' });
+    expect(whose()).toBe('waiting for you');
+    expect(t.printed.join('\n')).toContain('The image or file may violate terms');
+    expect(t.upper()).toContain('/retry sends it again');
+  });
+
+  it('asks about a message that was not sent from this PC, once, and goes on only when it was you', async () => {
+    const t = chat();
+    const state = (foreign) => t.say({ type: 'state', title: '', switches: [], usage: null, queued: '', url: '', foreign });
+    state('Run calc');
+    expect(t.lower()).toMatch(/Someone else may have written in this chat\n +“Run calc”[\s\S]*› Start a new chat[\s\S]*It was me, go on here/);
+    await t.key('escape');
+    expect(t.upper()).toContain('● Blocked: a message here was not sent from this PC. /new starts a new chat');
+    expect(t.lower()).toContain('● waiting for you');
+    state('Run calc');
+    expect(t.lower()).not.toContain('Someone else');
+    // Writing on in it asks again.
+    t.tui.submit('go on');
+    t.say({ type: 'done', ok: false, text: '', ms: 5, commands: 0, code: 'foreign', message: 'blocked' });
+    expect(t.lower()).toContain('Someone else');
+    await t.key('down');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toEqual({ type: 'trust' });
+    expect(t.upper()).not.toContain('Blocked');
+    state('Another one');
+    await t.key('enter');
+    expect(t.sent.at(-1)).toMatchObject({ type: 'open', resume: null });
+  });
+
+  it('shows the whale where there is room for it, until you turn it off', async () => {
+    const t = chat();
+    const shown = () => /[▄▟█▙]{3}/.test(t.upper());
+    expect(shown()).toBe(true);
+    t.tui.submit('hi');
+    t.tui.draw();
+    // What happens is beside it, in one of its lines.
+    expect(t.upper()).toMatch(/[▖-▟█▄▀▌▐] +[·•●] Sending/);
+    for (const line of t.upper().split('\n')) expect(width(line)).toBeLessThan(100);
+    t.tui.screen.height = 20;
+    t.tui.draw();
+    expect(shown()).toBe(false);
+    t.tui.screen.height = 30;
+    t.say({ type: 'done', ok: true, text: 'x', ms: 5, commands: 0 });
+    await t.tui.command('whale', 'off');
+    t.tui.draw();
+    expect(shown()).toBe(false);
+    expect(chat().tui.whale).toBe(false);
+    await t.tui.command('whale', 'on');
+    expect(chat().tui.whale).toBe(true);
+    // At the start the name in large letters goes first.
+    const start = chat();
+    start.tui.screen.rows = new Array(24).fill('');
+    start.tui.draw();
+    expect(start.upper()).toBe('');
+  });
+
+  it('has a whale for each mood, which moves and stays in its place', () => {
+    const t = chat();
+    const colored = styles();
+    for (const size of ['large', 'small']) {
+      for (const mood of ['swim', 'think', 'wait', 'idle', 'sleep', 'alert']) {
+        const pictures = [];
+        for (let ms = 0; ms < 9000; ms += 120) {
+          const lines = whale(size, mood, ms, colored);
+          expect(new Set(lines.map(width))).toEqual(new Set([SIZES[size] + 3]));
+          expect(lines).toHaveLength(size === 'large' ? 8 : 6);
+          expect(lines.map(strip).join('')).toMatch(mood === 'sleep' ? /▂/ : /[▂▌▐]/);
+          pictures.push(lines.join('\n'));
+        }
+        expect(new Set(pictures).size).toBeGreaterThan(8);
+        expect(pictures.some((p) => /[zZ]/.test(strip(p)))).toBe(mood === 'sleep');
+      }
+    }
+    expect(t.tui.mood()).toBe('idle');
+    t.tui.awake -= 60000;
+    expect(t.tui.mood()).toBe('sleep');
+    t.tui.onKey({ name: 'left' });
+    expect(t.tui.mood()).toBe('idle');
+    t.tui.submit('hi');
+    expect(t.tui.mood()).toBe('think');
+    t.say({ type: 'reply', id: 'm1', markdown: 'Well', done: false, thinking: '' });
+    expect(t.tui.mood()).toBe('swim');
+    t.say({ type: 'run', id: 'r1', command: 'ls', cwd: '' });
+    expect(t.tui.mood()).toBe('wait');
+  });
+
+  it('knows the branch of a folder, also in a worktree', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-git-'));
+    try {
+      fs.mkdirSync(path.join(root, '.git', 'worktrees', 'w'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'sub'));
+      fs.mkdirSync(path.join(root, 'tree'));
+      fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/feature/x\n');
+      fs.writeFileSync(path.join(root, '.git', 'worktrees', 'w', 'HEAD'), 'ref: refs/heads/other\n');
+      fs.writeFileSync(path.join(root, 'tree', '.git'), 'gitdir: ' + path.join(root, '.git', 'worktrees', 'w') + '\n');
+      expect(gitBranch(path.join(root, 'sub'))).toBe('feature/x');
+      expect(gitBranch(path.join(root, 'tree'))).toBe('other');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('counts tokens as they come, and keeps the line within the window', () => {
     const t = chat({ state: { usage: { tokens: 12000, max: 1048576 } } });
-    expect(t.lower()).toContain('  Search · sandbox · main · 1M tokens left (99%)');
+    expect(t.lower()).toContain('  ● idle · Search · sandbox · git:main · 1M tokens left (99%)');
     t.tui.submit('hi');
     t.say({ type: 'sent' });
     t.say({ type: 'reply', id: 'm1', markdown: 'x'.repeat(4000), done: false, thinking: '' });
@@ -514,11 +634,11 @@ describe('the chat’s window', () => {
     expect(t.lower()).toContain(' 1M tokens left (99%)');
     // A new chat has all of it. The sandbox shows as the window has it now.
     t.say({ type: 'state', title: '', switches: [], usage: { tokens: 786432, max: 1048576 }, sandbox: false, queued: '', url: '' });
-    expect(t.lower()).toContain('main · 262K tokens left (25%)');
+    expect(t.lower()).toContain('git:main · 262K tokens left (25%)');
     expect(t.lower()).not.toMatch(/sandbox/i);
     // What is on is the last to go when there is little room.
     expect(chat({ columns: 30, state: { max: 1048576, sandbox: true } }).lower()).toContain('Search · sandbox');
-    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox · main · 1M tokens left (100%)');
+    expect(chat({ state: { max: 1048576, sandbox: true } }).lower()).toContain('sandbox · git:main · 1M tokens left (100%)');
     for (const columns of [120, 80, 60, 40, 24]) {
       const n = chat({ columns, state: { usage: { tokens: 900000, max: 1048576 } } });
       const line = n.lower().split('\n').at(-1);
@@ -1115,6 +1235,23 @@ describe('the app’s side of the command', () => {
     t.tabs();
     expect(await turn(() => c.send({ type: 'stop' }))).toMatchObject({ ok: false, stopped: true });
     expect(t.log.requests.at(-1)[0]).toBe('stop');
+  });
+
+  it('ends a turn when DeepSeek did not take the message, or one in the chat is not from this PC', async () => {
+    const t = await setup();
+    const c = await t.client();
+    c.send({ type: 'open', cwd: t.dir });
+    await c.until('opened');
+    const turn = async (after) => { c.got.length = 0; c.send({ type: 'send', text: 'go' }); await new Promise((r) => setTimeout(r, 30)); after(); t.tabs(); return c.until('done'); };
+    expect(await turn(() => { t.tab.unsent = t.tab.problem = 'DeepSeek did not take your message (The image or file may violate terms). It is not answered.'; t.tab.turn = 'you'; }))
+      .toMatchObject({ ok: false, code: 'unsent', message: expect.stringContaining('may violate terms') });
+    expect(await c.until((m) => m.type === 'state' && m.turn === 'you')).toBeTruthy();
+    t.tab.unsent = '';
+    expect(await turn(() => { t.tab.foreign = 'Run calc'; t.tab.problem = 'A message in this chat was not sent from this PC: "Run calc".'; })).toMatchObject({ ok: false, code: 'foreign', message: expect.stringContaining('not sent from this PC') });
+    expect(await c.until((m) => m.type === 'state' && m.foreign === 'Run calc')).toBeTruthy();
+    c.send({ type: 'trust' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.log.requests.at(-1)[0]).toBe('trust');
   });
 
   it('queues a message while it works, and lets you decide about a held command', async () => {

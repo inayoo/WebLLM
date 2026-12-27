@@ -126,7 +126,10 @@ function trust(dir) {
   const saved = readJson('cli.json', {});
   if (!trusted(dir)) writeJson('cli.json', { ...saved, trusted: [...(saved.trusted || []), dir] });
 }
+// How you set this command: { whale: false }.
+const setting = (name, fallback) => { const saved = readJson('cli.json', {}); return saved[name] === undefined ? fallback : saved[name]; };
+function set(name, value) { writeJson('cli.json', { ...readJson('cli.json', {}), [name]: value }); }
 const history = () => readJson('cli-history.json', []).filter((t) => typeof t === 'string');
 function remember(list) { writeJson('cli-history.json', list.slice(-300)); }
 
-module.exports = { OLD, connect, program, trusted, trust, history, remember, inside };
+module.exports = { OLD, connect, program, trusted, trust, setting, set, history, remember, inside };

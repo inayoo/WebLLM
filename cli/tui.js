@@ -15,9 +15,10 @@ const { splitBlocks, renderBlock } = require('./markdown');
 const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
-const { OLD, connect, trusted, trust, history, remember } = require('./client');
+const { OLD, connect, trusted, trust, setting, set, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { logo } = require('./logo');
+const { whale, SIZES } = require('./whale');
 const { docs, COMMANDS, PROMPTS, command, matching, folders, diff, untilde, unquote } = require('./commands');
 
 const HELP = [
@@ -43,6 +44,8 @@ const SUMMARY_LINES = 6;
 const SLOW_MS = 15000; // no sign of an answer for this long: say so
 const STUCK_MS = 60000; // the same while the page says that DeepSeek works
 const CLIPBOARD_MS = 5000;
+const ASLEEP_MS = 45000; // the whale falls asleep when nothing happens for this long
+const BRANCH_MS = 2000;
 const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
 const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
 const DOCS = 'https://github.com/inayoo/WebLLM#7-in-a-terminal';
@@ -78,8 +81,11 @@ function count(n) {
 }
 function gitBranch(cwd) {
   for (let dir = cwd; ;) {
+    let at = path.join(dir, '.git');
     try {
-      const head = fs.readFileSync(path.join(dir, '.git', 'HEAD'), 'utf8').trim();
+      // In a worktree or submodule .git is a file that says where it is.
+      if (fs.statSync(at).isFile()) at = path.resolve(dir, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(at, 'utf8'))[1].trim());
+      const head = fs.readFileSync(path.join(at, 'HEAD'), 'utf8').trim();
       return head.startsWith('ref: refs/heads/') ? head.slice(16) : head.slice(0, 7);
     } catch (_) { /* not here */ }
     const up = path.dirname(dir);
@@ -120,6 +126,8 @@ class Tui {
     this.hint = '';
     this.quietSince = 0;     // when DeepSeek last had something to answer
     this.unanswered = false; // your last message got no answer
+    this.whale = setting('whale', true) !== false;
+    this.began = this.awake = Date.now(); // when something last happened
     this.counted = 0;        // of this turn's tokens, those in DeepSeek's own count
     this.done = new Promise((resolve) => { this.finish = resolve; });
   }
@@ -171,7 +179,12 @@ class Tui {
       this.resizing = setTimeout(() => { this.resizing = null; if (!this.left) { this.screen.redraw(); this.draw(); } }, 80);
     });
     this.branch = gitBranch(this.cwd);
-    this.timer = setInterval(() => { this.look(); this.draw(); }, 120);
+    this.timer = setInterval(() => {
+      this.look();
+      // It can change outside this window.
+      if (Date.now() - (this.lookedAt || 0) >= BRANCH_MS) { this.lookedAt = Date.now(); this.branch = gitBranch(this.cwd); }
+      this.draw();
+    }, 120);
     this.look();
     this.status = 'Starting';
     clearTimeout(this.resizing);
@@ -240,6 +253,7 @@ class Tui {
   // ---------------------------------------------------------- from the app
   onMessage(msg) {
     const script = this.script;
+    this.awake = Date.now();
     switch (msg.type) {
       case 'status': this.status = msg.text; break;
       case 'sandbox': this.state.sandbox = msg.on; this.flash(msg.on ? 'Sandbox on: commands write only in this folder' : 'Sandbox off: commands can write anywhere'); break;
@@ -256,6 +270,7 @@ class Tui {
       case 'state':
         if (msg.usage && msg.usage.tokens !== (this.state.usage || {}).tokens) this.counted = script.tokens();
         this.state = msg;
+        if (!msg.foreign) this.asked = '';
         this.out.write('\x1b]0;' + clean(msg.title && this.chatted ? msg.title : 'WebLLM').replace(/\n/g, ' ').slice(0, 80) + '\x07');
         break;
       case 'sent': this.quietSince = Date.now(); if (this.working) this.working.sent = true; break;
@@ -337,7 +352,7 @@ class Tui {
     if (msg.stopped) script.note('Stopped.');
     else if (!msg.ok) {
       this.unanswered = !msg.text && msg.code !== 'need';
-      if (msg.code !== 'silent' || !this.unanswered) script.problem(msg.message || 'DeepSeek did not answer.');
+      if (msg.code === 'foreign') { this.asked = ''; this.unanswered = false; } else if (msg.code !== 'silent' || !this.unanswered) script.problem(msg.message || 'DeepSeek did not answer.');
     }
     else if (msg.commands || msg.ms > 20000) script.note('Worked for ' + seconds(msg.ms));
     const next = this.next;
@@ -380,6 +395,17 @@ class Tui {
     if (!await this.link() || await this.trustQuestion(dir, false) !== 'yes') return false;
     trust(dir);
     return true;
+  }
+  // A message in this chat was not sent from this PC.
+  async foreignQuestion() {
+    const text = this.asked = this.state.foreign;
+    const max = Math.min(this.screen.columns - 1, 100) - 4;
+    const answer = await this.ask([this.st.yellow(this.st.bold('Someone else may have written in this chat')), ...wrap('“' + clean(text) + '”', max),
+      ...wrap(this.st.dim('This message was not sent from this PC, so nothing runs here now. If it was not you, change your DeepSeek password and start a new chat.'), max)],
+    [{ label: 'Start a new chat', value: 'new' }, { label: 'It was me, go on here', value: 'trust' }]);
+    if (answer === 'new') this.command('new');
+    else if (answer === 'trust' && this.connection) { this.state.foreign = ''; this.connection.send({ type: 'trust' }); }
+    this.draw();
   }
   async heldQuestion(held) {
     const lines = held.command.split('\n');
@@ -650,6 +676,11 @@ class Tui {
         await this.resume();
         return;
       }
+      case 'whale': {
+        const on = await this.choose('Whale', 'It shows what DeepSeek does, and sleeps when there is nothing to do.', this.whale, rest);
+        if (on !== null) { this.whale = on; set('whale', on); this.draw(); }
+        return;
+      }
       case 'think': case 'search': {
         const id = name === 'think' ? 'deepthink' : 'search';
         if (busy()) return;
@@ -745,6 +776,7 @@ class Tui {
   // ------------------------------------------------------------------ keys
   onKey(key) {
     if (this.left) return;
+    this.awake = Date.now();
     if (key.name === 'wheel') { this.screen.scroll(key.by * WHEEL_ROWS); return; }
     if (key.name === 'press' || key.name === 'drag' || key.name === 'release') { this.mouse(key); return; }
     if (this.screen.selected && key.name === 'interrupt') { this.copySelected(); return; }
@@ -911,12 +943,43 @@ class Tui {
     const pulse = PULSE[Math.floor(Date.now() / 240) % PULSE.length];
     if (this.compacting && this.working && !this.need) return st.blue(pulse + ' Summing up the chat…') + st.dim('  ' + seconds(Date.now() - this.working.at) + ' · esc to stop');
     if (this.need) return st.yellow('● ' + this.need + ' in the small window') + st.dim(this.working ? ' to go on' : '');
+    if (this.state.foreign) return st.yellow('● Blocked: a message here was not sent from this PC.') + st.dim(' /new starts a new chat');
     const waited = this.working && !this.working.stopping && this.quietSince && !this.script.run ? Date.now() - this.quietSince : 0;
     if (waited >= (this.state.busy ? STUCK_MS : SLOW_MS)) return st.yellow('● ' + (this.script.sizes.size ? 'DeepSeek has the result, but has not gone on yet' : 'Sent, but DeepSeek has not started to answer')) + st.dim('  ' + seconds(waited) + ' · esc to stop');
     const what = this.working && this.working.stopping ? 'Stopping' : this.opening ? this.status || 'Opening DeepSeek' : this.working ? this.script.doing() || (this.ready && !this.working.sent ? 'Sending' : 'Waiting for DeepSeek') : this.own ? 'Running' : '';
     if (!what) return this.unanswered ? st.yellow('● Your last message got no answer.') + st.dim(' /retry sends it again') : '';
     const tokens = this.script.tokens();
     return st.blue(pulse + ' ' + what + '…') + (this.working ? st.dim('  ' + seconds(Date.now() - this.working.at) + (tokens ? ' · ↓ ' + count(tokens) + ' tokens' : '') + ' · esc to stop') : this.own ? st.dim('  esc to stop') : '');
+  }
+  // Who has to do something now, for the line below the box.
+  turn() {
+    if (this.need || this.state.foreign || (!this.working && this.unanswered)) return ['waiting for you', 'yellow'];
+    if (this.opening && !this.working) return ['starting', 'blue'];
+    if (this.own || (this.working && (!this.ready || this.script.run || this.state.turn === 'app'))) return ['waiting for WebLLM', 'green'];
+    return this.working ? ['waiting for DeepSeek', 'blue'] : ['idle', 'dim'];
+  }
+  // The same as the whale shows it.
+  mood() {
+    const [whose] = this.turn();
+    if (whose === 'waiting for you') return 'alert';
+    if (whose === 'idle') return Date.now() - this.awake > ASLEEP_MS ? 'sleep' : 'idle';
+    if (whose === 'waiting for WebLLM') return 'wait';
+    return whose === 'starting' || /^Writing/.test(this.script.doing()) ? 'swim' : 'think';
+  }
+  // The whale with what happens beside it. A small window has no room for it,
+  // and at the start the name in large letters goes first.
+  scene(status, below) {
+    const { height, columns, rows } = this.screen;
+    const size = !this.whale || columns < 50 || height < 26 ? '' : height >= 42 ? 'large' : 'small';
+    if (size) {
+      const picture = whale(size, this.mood(), Date.now() - this.began, this.st);
+      if (this.chatted || rows.length + picture.length + below + 1 <= height) {
+        const words = status ? wrap(status, columns - SIZES[size] - 9) : [];
+        const from = Math.max(0, Math.floor((picture.length - words.length) / 2));
+        return [...picture.map((l, i) => '  ' + l + (words[i - from] ? '  ' + words[i - from] : '')), ''];
+      }
+    }
+    return status ? [status, ''] : [];
   }
   // How things are set, and how much room the chat has. A narrow window leaves out
   // what matters least.
@@ -932,17 +995,18 @@ class Tui {
     const more = this.working ? Math.max(0, script.tokens() - this.counted) : 0;
     const used = (s.usage ? s.usage.tokens : 0) + more;
     const max = (s.usage && s.usage.max) || s.max || 0;
-    const parts = [...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
-      ...(this.branch ? [part(1, this.branch)] : []),
+    const parts = [part(12, '● ' + this.turn()[0], this.turn()[1]), ...set(9, 'deepthink', 'DeepThink'), ...set(8, 'search', 'Search'), ...(this.sandboxed() ? [part(10, 'sandbox', 'yellow')] : []),
+      ...(this.branch ? [part(7, 'git:' + this.branch)] : []),
       // A site that gives no count: then only what is coming in.
       ...(!s.usage && !more && this.chattedBefore ? [] : [part(6, (more ? '~' : '') + (max ? tokensLeft(used, max) : count(used) + ' tokens'))]),
-      ...(max && used / max >= 0.8 ? [part(11, '/compact makes room')] : []),
+      ...(max && used / max >= 0.8 ? [part(13, '/compact makes room')] : []),
       ...((s.apps || []).length ? [part(2, s.apps.length + ' running · /apps')] : [])];
     while (parts.length > 1 && width(parts.map((p) => p.text).join(' · ')) + 2 > room) parts.splice(parts.indexOf(parts.reduce((least, p) => (p.keep < least.keep ? p : least))), 1);
     return '  ' + parts.map((p) => st[p.color](p.text)).join(st.dim(' · '));
   }
   draw() {
     if (this.left || this.resizing) return;
+    if (this.state.foreign && this.asked !== this.state.foreign && !this.picker && !this.working && this.ready) { this.foreignQuestion(); return; }
     const st = this.st;
     const lines = [];
     if (this.picker) {
@@ -972,7 +1036,7 @@ class Tui {
       lines.push(edge('│ ') + (first ? st.blue('› ') : '  ') + words + ' '.repeat(Math.max(0, inner - width(words))) + edge(' │'));
     });
     lines.push(edge('╰' + '─'.repeat(inner + 4) + '╯'), this.footer());
-    const foot = status ? [status, ''] : [];
+    const foot = this.scene(status, lines.length);
     const upper = [...this.script.live(this.screen.height - lines.length - foot.length), ...foot];
     this.screen.frame({ upper, over, lower: lines, cursor: { row: top + cursor.row - from, col: 4 + cursor.col } });
   }
@@ -1009,4 +1073,4 @@ function copy(text) {
   });
 }
 
-module.exports = { Tui };
+module.exports = { Tui, gitBranch };

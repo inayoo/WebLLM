@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest] # Apple chip and Intel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:

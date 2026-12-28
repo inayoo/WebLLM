@@ -44,7 +44,9 @@ const COMMANDS = [
 // What /docs and /api show, and webllm docs prints.
 const PAGE = { guide: path.join(__dirname, 'GUIDE.md'), harness: path.join(__dirname, '..', 'docs', 'HARNESS_API.md'), phone: path.join(__dirname, '..', 'docs', 'REMOTE_API.md') };
 const DOCS = { guide: ['guide'], harness: ['harness'], phone: ['phone'], api: ['harness', 'phone'] };
-const docs = (which) => DOCS[which].map((name) => fs.readFileSync(PAGE[name], 'utf8')).join('\n');
+// The phone API is the app's: webllm from npm does not have it, nor its page.
+const NO_PAGE = '# Phone API\n\nOnly the WebLLM app for Windows has it: <https://github.com/inayoo/WebLLM/blob/main/docs/REMOTE_API.md>\n';
+const docs = (which) => DOCS[which].map((name) => (fs.existsSync(PAGE[name]) ? fs.readFileSync(PAGE[name], 'utf8') : NO_PAGE)).join('\n');
 const command = (name) => COMMANDS.find((c) => c.name === name || (c.also || []).includes(name)) || null;
 
 // What to offer for the letters typed so far: names that start with them,

@@ -23,11 +23,13 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { pipePath, readMessages, writeMessage } = require('../cli/pipe');
+const { pipePath, preparePipe, readMessages, writeMessage } = require('../cli/pipe');
 
 // The command talks to DeepSeek only. WEBLLM_CLI_SITE is for testing it
-// without sending DeepSeek anything.
-const SITE = process.env.WEBLLM_CLI_SITE === 'gemini' ? 'gemini' : 'deepseek';
+// without sending DeepSeek anything; the published npm package has no other
+// site in it (scripts/build-cli.js).
+const CAN_TRY = fs.existsSync(path.join(__dirname, '..', 'browser', 'content', 'gemini.js'));
+const SITE = CAN_TRY && process.env.WEBLLM_CLI_SITE === 'gemini' ? 'gemini' : 'deepseek';
 const NAME = SITE === 'gemini' ? 'Gemini' : 'DeepSeek';
 const CONTEXT_MAX = SITE === 'gemini' ? 0 : 1048576; // for a chat that has no count yet
 const APP_BROWSER = 'WebLLM'; // what the app's own extension calls its browser
@@ -46,7 +48,9 @@ const TOOL_CALL = /<[^>\n]{0,40}(?:tool|invoke|function)/i;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const indexOf = (id) => Number(String(id).slice(1)) || 0;
-const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+// On Linux Work and work are two folders.
+const fold = (dir) => (process.platform === 'linux' ? path.resolve(dir) : path.resolve(dir).toLowerCase());
+const samePath = (a, b) => fold(a) === fold(b);
 
 /**
  * @param {object} deps
@@ -54,7 +58,9 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
  * @param {() => object} deps.getBridge  the app's BridgeClient
  * @param {() => Promise} deps.startBridge  starts a bridge that allows Agentic mode
  * @param {() => Promise} deps.restartBridge
+ * @param {() => Promise<boolean>} [deps.introduce]  gives the app's extension the bridge's token; without it, it pairs
  * @param {() => boolean} deps.hasWindow
+ * @param {() => boolean} [deps.screenless]  no window can open: this computer has no screen
  * @param {() => object} deps.sandbox  { enabled, defaultRoot } as last set
  * @param {(on: boolean) => void} deps.setSandbox  keeps it, and tells the window
  * @param {object} deps.saved  desktop/savedChats.js
@@ -68,6 +74,7 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
 function createCliService(deps) {
   const { appBrowser, getBridge, version, saved, times = {} } = deps;
   const settleMs = times.settle || SETTLE_MS;
+  const screenless = () => Boolean(deps.screenless && deps.screenless());
   const chats = new Set();
   const calls = new Map(); // reqId -> resolve
   let tabs = [];
@@ -237,7 +244,10 @@ function createCliService(deps) {
       const tab = this.tab();
       return (tab && tab.needs) || '';
     }
-    needText() { return NAME + (this.wants() === 'human' ? ' needs you to confirm you are human' : ' needs you to sign in') + '. Type /login, or run webllm login, to open it again.'; }
+    needText() {
+      return NAME + (this.wants() === 'human' ? ' needs you to confirm you are human' : ' needs you to sign in') + '. ' +
+        (screenless() ? 'There is no screen here to show that on. Run webllm login once where there is one: on this computer’s desktop, or over ssh -X.' : 'Type /login, or run webllm login, to open it again.');
+    }
     checkNeed() {
       const kind = this.wants();
       const now = Date.now();
@@ -256,6 +266,12 @@ function createCliService(deps) {
       const hold = times.need || (kind === 'human' && page && page.needs ? NEED_MS.page : NEED_MS[kind]);
       if (this.away || lasted < hold) return;
       if (this.need === kind && page && page.popup) return;
+      // Nowhere to show it: say so instead of waiting for you.
+      if (screenless()) {
+        this.away = true;
+        if (this.turn) this.finish({ ok: false, message: this.needText(), code: 'need' });
+        return;
+      }
       this.need = kind;
       if (page && page.popup) appBrowser.closePopup(this.tabId); // for its new title
       appBrowser.popup(this.tabId, NEED_TITLES[kind], () => {
@@ -273,7 +289,9 @@ function createCliService(deps) {
       await ensureBridge(agentic);
       const started = await appBrowser.start();
       if (!started.ok) throw new Error(started.message);
-      if (!appExtension()) getBridge().send({ type: 'pair.start', seconds: 120, reqId: 'cli_pair' });
+      if (!deps.introduce) { if (!appExtension()) getBridge().send({ type: 'pair.start', seconds: 120, reqId: 'cli_pair' }); }
+      // More than once: meanwhile it can have found another WebLLM's bridge.
+      else for (let tries = 0; tries < 4 && !appExtension() && !this.closed; tries++) { await deps.introduce(); await until(() => Boolean(appExtension()) || this.closed, 3000); }
       if (this.closed) return;
       const opened = await appBrowser.open(SITE, url, { own: true });
       if (!opened.ok) throw new Error(opened.message);
@@ -632,7 +650,8 @@ function createCliService(deps) {
     readMessages(socket, (msg) => {
       switch (msg.type) {
         case 'hello': {
-          const old = Boolean(deps.outdated && deps.outdated());
+          // Older than its files; or started without a screen, and now there is one.
+          const old = Boolean(deps.outdated && deps.outdated()) || (msg.screen === true && screenless());
           // Only this terminal needs it: it starts again, and the command waits.
           if (old && chats.size === 1 && chat.tabId == null && !chat.opening && !deps.hasWindow()) {
             chat.send({ type: 'renew' });
@@ -697,7 +716,7 @@ function createCliService(deps) {
     getBridge().on('message', onBridge);
     getBridge().on('status', onStatus);
     const at = deps.pipe || process.env.WEBLLM_PIPE || pipePath({ packaged: process.env.WEBLLM_PACKAGED === '1' || deps.packaged === true });
-    if (process.platform !== 'win32') { try { fs.unlinkSync(at); } catch (_) { /* none left behind */ } }
+    preparePipe(at);
     server = net.createServer(connect);
     server.on('error', () => { /* the command says the app did not answer */ });
     server.listen(at);

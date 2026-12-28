@@ -26,6 +26,8 @@ function buildStamp(root = path.join(__dirname, '..')) {
     for (const name of names) if (name !== 'node_modules' && !name.startsWith('.')) add(path.join(file, name));
   };
   for (const part of PARTS) add(path.join(root, part));
+  // npm gives every file the same date, and two versions can be equally long.
+  try { hash.update(fs.readFileSync(path.join(root, 'package.json'))); } catch (_) { /* none */ }
   return hash.digest('hex');
 }
 

@@ -257,6 +257,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
   }
   let ses = null;
   let loading = null;
+  let origin = ''; // of the extension in here
   let host = null;
   let shown = null; // tabId shown in the panel
 
@@ -269,6 +270,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     loading = Promise.resolve()
       .then(() => extensions.loadExtension(extensionDir, { allowFileAccess: false }))
       .then((extension) => {
+        origin = (extension && extension.url) || '';
         // Its worker starts on its own only when a page wakes it; start it now
         // so it connects to the bridge before the first chat.
         const workers = ses.serviceWorkers;
@@ -282,6 +284,19 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
         return { ok: false, message: 'Could not load the WebLLM extension into the app: ' + (error && error.message) };
       });
     return loading;
+  }
+
+  // Tells the extension in here which bridge is this app's, and its token. To
+  // pair would hand the token to whoever asks first, and another WebLLM on
+  // this computer could be the one that answers.
+  async function introduce({ token, port }) {
+    if (!(await start()).ok || !origin) return false;
+    const page = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } }).webContents;
+    try {
+      await page.loadURL(new URL('options.html', origin).href);
+      await page.executeJavaScript('chrome.storage.local.set(' + JSON.stringify({ bridgeToken: token, bridgePort: port }) + ')');
+      return true;
+    } catch (_) { return false; } finally { if (!page.isDestroyed()) page.close(); }
   }
 
   function parking() {
@@ -511,7 +526,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     host = null;
   }
 
-  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, signIn, accountsChanged, signOut, contents, size, fit, has: (tabId) => views.has(tabId) };
+  return { start, introduce, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, signIn, accountsChanged, signOut, contents, size, fit, has: (tabId) => views.has(tabId) };
 }
 
 module.exports = { createAppBrowser, sameSite, signInForm, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

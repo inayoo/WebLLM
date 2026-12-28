@@ -1,8 +1,12 @@
 # webllm
 
 DeepSeek in a terminal. It works in the current folder: it reads and writes
-files, runs commands, and goes on until the task is done. It uses the WebLLM
-app and your own DeepSeek account on chat.deepseek.com. No API key is needed.
+files, runs commands, and goes on until the task is done. It uses your own
+DeepSeek account on chat.deepseek.com. No API key is needed.
+
+It comes with the WebLLM app for Windows, and without it from npm, for Windows,
+macOS and Linux: `npm install -g webllm-cli`. The two do the same here. Each has
+its own sign-in, and both show the chats that are saved on this computer.
 
 ## For agents and scripts
 
@@ -36,7 +40,8 @@ webllm -p --yes "explain this error" -f error.log
 
 - A command is stopped after 60 seconds. DeepSeek starts servers and apps in
   the background instead.
-- Commands run in Windows PowerShell 5.1 and cannot ask for input.
+- Commands run in Windows PowerShell 5.1, or in bash on macOS and Linux, and
+  cannot ask for input.
 - The sandbox checks what a command writes, not what a script it starts does.
   `/sandbox` turns it off and on, for all chats.
 - A chat with a message that was not sent from this PC is blocked: nothing runs
@@ -60,6 +65,8 @@ webllm -p --yes "explain this error" -f error.log
   one goes on in another account after you open it once in its own.
 - After an update, a `webllm` that is still open keeps the older version running,
   also for new terminals. They say so; close them all and start again.
+- Without a screen (a Linux server) DeepSeek cannot show its sign-in or check.
+  Run `webllm login` once at the computer's desktop or over `ssh -X`.
 - A chat that goes on in another DeepSeek account starts with a summary and the
   last messages, not all of it. Files you attached do not go along.
 
@@ -67,7 +74,7 @@ webllm -p --yes "explain this error" -f error.log
 
 DeepSeek's sign-in window has the switch **Save email and password**, off at
 first. With it on, WebLLM keeps what you sign in with, once it has worked,
-encrypted by Windows for your user. Next time, click the account at the top of
+encrypted by the system for your user (on Linux only where there is a keyring). Next time, click the account at the top of
 the window: it fills in the fields, and you press Log in. `/accounts` lists them
 and forgets one. `/logout` or `webllm logout` signs out, to use another account.
 Signing in with Google or Apple is not saved.
@@ -90,8 +97,8 @@ docs harness` has all of it, and `cli/examples/harness.js` is one to start from.
 
 ## Your own phone app
 
-WebLLM has an API with which a phone app can do the sign-ins and human checks
-that wait on this computer. It is off until you turn it on in **Settings →
+The WebLLM app has an API with which a phone app can do the sign-ins and human
+checks that wait on this computer. `webllm` from npm does not. It is off until you turn it on in **Settings →
 Accounts**. `/api phone` or `webllm docs phone` has all of it.
 
 ## In the chat

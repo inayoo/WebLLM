@@ -41,7 +41,7 @@ describe('chats kept on this PC', () => {
     expect(texts(again, c.id)).toEqual(['Build a board', 'I will. Done.']);
     expect(again.byUrl('deepseek', URL_OF('abc'))).toBe(c.id);
     expect(again.byUrl('deepseek', URL_OF('other'))).toBeNull();
-    expect(again.list({ cwd: 'c:\\WORK' })).toHaveLength(process.platform === 'win32' ? 1 : 0);
+    expect(again.list({ cwd: 'c:\\WORK' })).toHaveLength(process.platform === 'linux' ? 0 : 1);
     expect(again.list({ cwd: 'C:\\elsewhere' })).toEqual([]);
     expect(fs.readdirSync(path.join(dir, c.id)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });

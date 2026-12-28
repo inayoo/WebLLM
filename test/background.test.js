@@ -39,6 +39,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }, env = {}) {
   const woken = [];
   const pings = [];
   const intervals = [];
+  const stores = []; // storage.onChanged
   const tabUrls = new Map(); // open tabs, for tabs.get
   const chrome = {
     runtime: {
@@ -48,7 +49,7 @@ function coldWorker(stored = { bridgeToken: 'fixture' }, env = {}) {
       onMessage: { addListener: (listener) => handlers.push(listener) },
       getPlatformInfo: (callback) => { pings.push(1); callback({}); }
     },
-    storage: { local: {
+    storage: { onChanged: { addListener: (listener) => stores.push(listener) }, local: {
       get: (_, callback) => callback({ ...stored }),
       set: (values, callback) => { Object.assign(stored, values); if (callback) callback(); }
     } },
@@ -79,7 +80,8 @@ function coldWorker(stored = { bridgeToken: 'fixture' }, env = {}) {
   );
 
   const flush = () => { for (const timer of [...timers]) { timers.delete(timer); timer(); } };
-  return { messages, timers, sockets, stored, request: handlers[0], intervals, tabUrls, tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush };
+  return { messages, timers, sockets, stored, request: handlers[0], intervals, tabUrls, tabMessages, updates, created, removeTab: (id) => removed.forEach((l) => l(id)), wake: (i) => woken[i](), pings, flush,
+    changed: (values) => { Object.assign(stored, values); stores.forEach((l) => l(Object.fromEntries(Object.entries(values).map(([k, newValue]) => [k, { newValue }])), 'local')); } };
 }
 
 async function connectedWorker(env) {
@@ -187,6 +189,26 @@ describe('bridge token from the toolbar popup', () => {
     second.receive({ type: 'hello.ok', allowAnyCommand: false, desktops: 1 });
     expect(worker.stored.bridgePort).toBe(8766);
     expect(await status(worker)).toMatchObject({ connected: true });
+  });
+
+  it('leaves another WebLLM’s bridge when the app says which one is its own', async () => {
+    const worker = coldWorker({});
+    await status(worker);
+    const [other] = worker.sockets;
+    other.close = () => { other.readyState = 3; other.onclose(); };
+    other.open();
+    other.receive({ type: 'pair.ok', token: 'fake-token-other' });
+    other.receive({ type: 'hello.ok', allowAnyCommand: true, desktops: 1 });
+    worker.changed({ bridgePort: 8765 }); // what it remembered itself
+    expect(other.readyState).toBe(1);
+    worker.changed({ bridgeToken: 'fake-token-mine', bridgePort: 8766 });
+    expect(other.readyState).toBe(3);
+    worker.flush();
+    await settle();
+    const mine = worker.sockets.at(-1);
+    expect(mine.bridgePort).toBe(8766);
+    mine.open();
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'hello', token: 'fake-token-mine' });
   });
 
   it('keeps a custom bridge address from the options page', async () => {

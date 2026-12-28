@@ -213,7 +213,7 @@ class Tui {
   async link() {
     if (this.connection && !this.connection.closed) return this.connection;
     if (!this.linking) {
-      this.linking = connect().then((connection) => {
+      this.linking = connect({ onFetch: (percent) => { this.fetching = percent; this.draw(); } }).finally(() => { this.fetching = null; }).then((connection) => {
         this.connection = connection;
         if (connection.old) this.script.note(OLD);
         connection.on('message', (msg) => { if (connection === this.connection) { this.onMessage(msg); this.draw(); } });
@@ -704,7 +704,7 @@ class Tui {
         let next = /^(on|off)$/i.test(rest) ? /^on$/i.test(rest) : null;
         if (next === null) {
           const max = Math.min(this.screen.columns - 1, 100) - 4;
-          next = await this.ask([this.st.bold('Sandbox'), ...wrap(this.st.dim(on ? 'DeepSeek’s commands can write only in this folder and the temp folder. Without the sandbox they can change or delete any file you can, in every chat. What would harm Windows itself is still held for you.'
+          next = await this.ask([this.st.bold('Sandbox'), ...wrap(this.st.dim(on ? 'DeepSeek’s commands can write only in this folder and the temp folder. Without the sandbox they can change or delete any file you can, in every chat. What would harm ' + ({ win32: 'Windows', darwin: 'macOS' }[process.platform] || 'the system') + ' itself is still held for you.'
             : 'DeepSeek’s commands can change or delete any file you can, in every chat. With the sandbox they can write only in the chat’s folder and the temp folder.'), max)],
           on ? [{ label: 'Keep it on', value: true }, { label: 'Turn it off', value: false }] : [{ label: 'Turn it on', value: true }, { label: 'Leave it off', value: false }]);
         }
@@ -715,7 +715,7 @@ class Tui {
       }
       case 'copy': {
         if (!script.answer) { script.note('There is no answer yet.'); return; }
-        const ok = await copy(script.answer);
+        const ok = await copy(script.answer, this.out);
         script.note(ok ? 'Copied.' : 'Could not copy.');
         this.draw();
         return;
@@ -853,7 +853,7 @@ class Tui {
   copySelected() {
     const text = this.screen.text();
     this.screen.selected = null;
-    if (text) copy(text).then((ok) => { if (this.left) return; this.flash(ok ? 'Copied' : 'Could not copy'); this.draw(); });
+    if (text) copy(text, this.out).then((ok) => { if (this.left) return; this.flash(ok ? 'Copied' : 'Could not copy'); this.draw(); });
   }
   stopWork() {
     if (this.own) { const child = this.own; if (process.platform === 'win32') cp.spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); else child.kill(); return true; }
@@ -951,6 +951,7 @@ class Tui {
   statusLine() {
     const st = this.st;
     const pulse = PULSE[Math.floor(Date.now() / 240) % PULSE.length];
+    if (this.fetching != null) return st.blue(pulse + ' Getting the browser that webllm needs, once: ' + this.fetching + '%');
     if (this.compacting && this.working && !this.need) return st.blue(pulse + ' Summing up the chat…') + st.dim('  ' + seconds(Date.now() - this.working.at) + ' · esc to stop');
     if (this.need) return st.yellow('● ' + this.need + ' in the small window') + st.dim(this.working ? ' to go on' : '');
     if (this.state.foreign) return st.yellow('● Blocked: a message here was not sent from this PC.') + st.dim(' /new starts a new chat');
@@ -1088,10 +1089,19 @@ function browse(url) {
   const [exe, args] = process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
   cp.spawn(exe, args, { stdio: 'ignore', detached: true }).on('error', () => { /* no browser */ }).unref();
 }
-function copy(text) {
-  const [exe, data] = process.platform === 'win32' ? ['clip.exe', Buffer.from('\ufeff' + text, 'utf16le')] : [process.platform === 'darwin' ? 'pbcopy' : 'xclip', Buffer.from(text)];
+// On Linux the program for it depends on the desktop, and may be missing. Then
+// the terminal is asked to do it, which also works over ssh.
+async function copy(text, out) {
+  if (process.platform === 'win32') return copyWith('clip.exe', [], Buffer.from('\ufeff' + text, 'utf16le'));
+  if (process.platform === 'darwin') return copyWith('pbcopy', [], Buffer.from(text));
+  if (process.env.WAYLAND_DISPLAY && await copyWith('wl-copy', [], Buffer.from(text))) return true;
+  if (process.env.DISPLAY && await copyWith('xclip', ['-selection', 'clipboard'], Buffer.from(text))) return true;
+  out.write('\x1b]52;c;' + Buffer.from(text).toString('base64') + '\x07');
+  return true;
+}
+function copyWith(exe, args, data) {
   return new Promise((resolve) => {
-    const child = cp.spawn(exe, exe === 'xclip' ? ['-selection', 'clipboard'] : [], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    const child = cp.spawn(exe, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
     child.on('error', () => resolve(false));
     child.on('close', (code) => resolve(code === 0));
     child.stdin.on('error', () => { /* close says so */ });

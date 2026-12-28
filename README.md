@@ -269,8 +269,15 @@ All features are described in [Desktop app](#desktop-app) below.
 
 ### 7. In a terminal
 
-The installer adds the command `webllm` (any case) for DeepSeek. Open a new
-terminal, go to a folder and type it:
+The installer adds the command `webllm` (any case) for DeepSeek. Without the app,
+and on macOS and Linux, get it from npm (Node 22.12 or newer; see
+[cli/NPM.md](cli/NPM.md)):
+
+```sh
+npm install -g webllm-cli
+```
+
+Open a new terminal, go to a folder and type it:
 
 ```powershell
 webllm                          # start a chat in this folder
@@ -883,12 +890,14 @@ desktop/                 Windows desktop app (Electron)
   main.js                window, bridge connection, file and notification access
   bridgeClient.js        desktop client for the bridge (token, reconnect, requests)
   preload.js             the API the sandboxed page gets
+  bridgeHost.js          starts and stops the bridge for the app
   cliService.js          DeepSeek chats for the webllm command
   renderer/              index.html, styles.css, app.js, markdown.js; need.html (sign-in window)
 cli/                     the webllm terminal command
   webllm.js              options, print mode
   tui.js                 the chat in the terminal; screen.js draws it
   commands.js            the commands after "/"
+  standalone.js, engine.js  webllm from npm, without the app
   GUIDE.md               the guide that `webllm docs` prints
   path.ps1, installer.nsh  put webllm on the PATH, and take it off
 src/

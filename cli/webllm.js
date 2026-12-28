@@ -21,6 +21,7 @@ const { OLD, connect, trusted, trust } = require('./client');
 const { readFiles } = require('./files');
 const { docs } = require('./commands');
 const { stream } = require('./stream');
+const { hasScreen } = require('./standalone');
 const { Tui } = require('./tui');
 
 const VERSION = require('../package.json').version;
@@ -108,13 +109,18 @@ function keyboard() {
     return null;
   }
 }
-// Without process.stdin, which this program does not always get right. A
-// terminal works too, for trying it by hand.
+// Without process.stdin, which the app's program does not always get right.
+// Node does, and Linux does not let the same input be opened twice. A terminal
+// works too, for trying it by hand.
+const NODE = !process.versions.electron;
+// Node says on Windows that nothing is a pipe, but its number tells.
+const isPipe = (kind) => kind.isFIFO() || kind.isSocket() || (kind.mode & 0o170000) === 0o010000;
 function stdin() {
+  if (NODE) return process.stdin;
   let kind = null;
   try { kind = fs.fstatSync(0); } catch (_) { /* none */ }
   if (kind && kind.isFile()) return fs.createReadStream(null, { fd: 0 });
-  if (kind && (kind.isFIFO() || kind.isSocket())) return new (require('net').Socket)({ fd: 0, readable: true, writable: false });
+  if (kind && isPipe(kind)) return new (require('net').Socket)({ fd: 0, readable: true, writable: false });
   return keyboard() || process.stdin;
 }
 // What is piped in. Some programs leave an open pipe that never says
@@ -122,9 +128,9 @@ function stdin() {
 function piped(patient) {
   let kind;
   try { kind = fs.fstatSync(0); } catch (_) { return Promise.resolve(''); }
-  if (!kind.isFIFO() && !kind.isFile() && !kind.isSocket()) return Promise.resolve('');
+  if (!kind.isFile() && !isPipe(kind)) return Promise.resolve('');
   return new Promise((resolve) => {
-    const input = kind.isFile() ? fs.createReadStream(null, { fd: 0 }) : new (require('net').Socket)({ fd: 0, readable: true, writable: false });
+    const input = NODE ? process.stdin : kind.isFile() ? fs.createReadStream(null, { fd: 0 }) : new (require('net').Socket)({ fd: 0, readable: true, writable: false });
     const chunks = [];
     let timer = null;
     const done = () => { clearTimeout(timer); resolve(Buffer.concat(chunks).toString('utf8').replace(/^\ufeff/, '')); };
@@ -142,6 +148,12 @@ function look(stream) {
 
 const MOVED = 'This DeepSeek account does not have that chat. It goes on in a new one, with what was saved of it.';
 // One answer on stdout; what happens meanwhile on stderr, when you watch.
+// Of a download, each tenth.
+function steps(say) {
+  let last = -10;
+  return (percent) => { if (percent >= last + 10) { last = percent - (percent % 10); say(last); } };
+}
+const fetching = (percent) => 'Getting the browser that webllm needs, once: ' + percent + '%';
 async function print(o, cwd) {
   const err = process.stderr;
   const st = look(err);
@@ -149,7 +161,7 @@ async function print(o, cwd) {
   const watch = Boolean(err.isTTY);
   // Nobody watches: another program or an agent runs this.
   if (!watch && !o.quiet) say(NOTES);
-  const connection = await connect({ onStart: () => { if (watch) say(st.dim('Starting WebLLM…')); } });
+  const connection = await connect({ onStart: () => { if (watch) say(st.dim('Starting WebLLM…')); }, onFetch: steps((percent) => { if (!o.quiet) say(st.dim(fetching(percent))); }) });
   if (connection.old && !o.quiet) say(st.dim(OLD));
   const commands = [];
   let running = null;
@@ -194,14 +206,14 @@ async function print(o, cwd) {
 
 async function login() {
   const st = look(process.stdout);
-  const connection = await connect({ onStart: () => console.log(st.dim('Starting WebLLM…')) });
+  const connection = await connect({ onStart: () => console.log(st.dim('Starting WebLLM…')), onFetch: steps((percent) => console.log(st.dim(fetching(percent)))) });
   connection.send({ type: 'login' });
   const code = await new Promise((resolve) => {
     connection.on('close', () => { console.error('WebLLM closed.'); resolve(1); });
     connection.on('message', (msg) => {
       if (msg.type === 'need' && msg.need) console.log(msg.title + ' in the small window that opened.');
       if (msg.type === 'signedin') { console.log(st.green('You are signed in to DeepSeek.')); resolve(0); }
-      if (msg.type === 'error') { console.error(msg.code === 'need' ? 'Not signed in.' : msg.message); resolve(1); }
+      if (msg.type === 'error') { console.error(msg.code === 'need' && hasScreen() ? 'Not signed in.' : msg.message); resolve(1); }
     });
   });
   connection.end();
@@ -210,7 +222,7 @@ async function login() {
 
 async function logout() {
   const st = look(process.stdout);
-  const connection = await connect({ onStart: () => console.log(st.dim('Starting WebLLM…')) });
+  const connection = await connect({ onStart: () => console.log(st.dim('Starting WebLLM…')), onFetch: steps((percent) => console.log(st.dim(fetching(percent)))) });
   if (connection.old) { console.error(OLD); connection.end(); return 1; }
   connection.send({ type: 'logout' });
   let said;

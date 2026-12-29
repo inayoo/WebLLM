@@ -129,13 +129,12 @@ An installed one updates itself from npm (`cli/update.js`); `node
 scripts/try-update.js` tries that with a registry on your computer. One you built
 here has a version that ends in .0 and never does.
 
+Each release is published on npm too, once it was tried on Windows and Linux: the
+`npm` job of `.github/workflows/release.yml`. That needs no key. On npmjs.com, in
+the package's settings, that workflow of this repository is a trusted publisher,
+and on GitHub the Actions variable `NPM_PUBLISH` is `true`; any other value turns
+it off. Renaming the workflow needs the new name at npm.
+
 To publish a release by hand: `npm login`, `npm run build:cli`, give
 `dist/npm/package.json` and `dist/npm/browser/manifest.json` the version of that
 release, then `npm publish ./dist/npm --access public`.
-
-To have each release published:
-
-1. On npmjs.com, in the package's settings, add GitHub Actions as a trusted
-   publisher: this repository, workflow `release.yml`.
-2. In the repository's settings on GitHub, add the Actions variable
-   `NPM_PUBLISH` with the value `true`.

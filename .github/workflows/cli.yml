@@ -2,16 +2,19 @@ name: Terminal from npm
 
 # Builds the npm package webllm-cli, installs it the way a user does, on
 # Windows, macOS and Linux, and has it do a task. It publishes nothing: that is
-# the npm job of release.yml, which runs this first.
+# the npm job of release.yml, which runs this first on Windows and Linux. GitHub
+# often has no Mac free, so those are tried apart from it, for a push to main too.
 on:
   workflow_call:
     inputs:
       version:
         type: string
         default: ''
+      systems:
+        type: string
+        default: ''
   workflow_dispatch:
   push:
-    branches-ignore: [main]
     paths: ['cli/**', 'desktop/**', 'bridge/**', 'src/**', 'browser/**', 'scripts/build-cli.js', 'scripts/try-*.js', 'package.json', '.github/workflows/cli.yml']
 
 permissions:
@@ -22,7 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest] # Apple chip and Intel
+        # macos-latest has an Apple chip, the other one Intel.
+        os: ${{ fromJSON(inputs.systems || (github.event_name == 'push' && github.ref == 'refs/heads/main' && '["macos-latest", "macos-15-intel"]') || '["windows-latest", "ubuntu-latest", "macos-latest", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:

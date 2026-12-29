@@ -47,6 +47,7 @@ describe('the npm package', () => {
   it('is for DeepSeek only', () => {
     const content = (dir) => fs.readdirSync(path.join(dir, 'browser', 'content')).sort();
     const manifest = JSON.parse(fs.readFileSync(path.join(out, 'browser', 'manifest.json'), 'utf8'));
+    expect(manifest.version).toBe(app.version);
     expect(manifest.host_permissions).toEqual(['https://chat.deepseek.com/*']);
     expect(manifest.content_scripts.map((s) => s.matches)).toEqual([['https://chat.deepseek.com/*'], ['https://chat.deepseek.com/*']]);
     expect(content(out)).toEqual(['adapter.js', 'autoCommands.js', 'deepseek.js', 'markdown.js', 'pageMain.js', 'prompt.js']);

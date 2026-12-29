@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 const script = path.join(__dirname, '..', 'desktop', 'update-window.ps1');
@@ -33,4 +34,32 @@ describe('update window', () => {
     // A quote in the user name is doubled inside the PowerShell string.
     expect(command).toContain("o''neil");
   });
+
+  // The release's own check that the version before it updates itself.
+  it.skipIf(!isWin)('a release fails if the app did not update, not if only the window is missing', () => {
+    const yml = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+    const lines = /( +\$ver = \[regex\][\s\S]*?did not open in the new version\.' \})/.exec(yml)[1].replace('AddMinutes(6)', 'AddSeconds(0)');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webllm-updlog-'));
+    const start = 'T startup install 0.3.34\n';
+    const failed = 'T update window failed Command failed: powershell.exe\n';
+    const running = 'T startup check: up to date\nT checking\nT current 0.3.34\n';
+    const logs = {
+      window: start + 'T update window rc=0 pid=1\n' + running + 'T window new version is open\n',
+      noWindow: start + failed + running,
+      background: 'T ready 0.3.34\n',
+      neverOpened: start + failed,
+      windowStuck: start + 'T update window rc=0 pid=1\n' + running,
+      stillOld: failed + 'T startup check: up to date\nT current 0.3.32\n',
+      otherVersion: 'T startup install 0.3.33\n' + failed + 'T current 0.3.33\n'
+    };
+    try {
+      const names = Object.keys(logs);
+      names.forEach((name) => fs.writeFileSync(path.join(dir, name + '.log'), logs[name]));
+      const ps1 = path.join(dir, 'check.ps1');
+      fs.writeFileSync(ps1, "$env:VERSION = '0.3.34'\nforeach ($name in '" + names.join("','") + "') {\n  $log = Join-Path $PSScriptRoot ($name + '.log')\n  try {\n    $out = & {\n" + lines + "\n    }\n    $name + '=ok' + $(if ($out -match '::warning::') { '+warning' })\n  } catch { $name + '=failed' }\n}\n");
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1], { encoding: 'utf8', timeout: 50000 });
+      expect(out.trim().split(/\r?\n/)).toEqual(['window=ok', 'noWindow=ok+warning', 'background=ok',
+        'neverOpened=failed', 'windowStuck=failed', 'stillOld=failed', 'otherVersion=failed']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }, 60000);
 });

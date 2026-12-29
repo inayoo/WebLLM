@@ -201,16 +201,22 @@ jobs:
           # and installs before its window opens ("startup install", then
           # "new version is open"). Older releases download in the background
           # ("ready") and install when the app closes.
+          # The window that shows the update may fail to open on a slow machine;
+          # the app then updates without it, and the new version says that it is
+          # "current". That is a warning here. A window that opened has to see
+          # the new version.
           $ver = [regex]::Escape($env:VERSION)
           $logHas = { param($pattern) (Test-Path $log) -and (Select-String -Path $log -Pattern $pattern -Quiet) }
+          $opened = { (& $logHas "startup install $ver") -and ((& $logHas 'new version is open') -or ((& $logHas 'update window failed') -and (& $logHas " current $ver"))) }
           $deadline = (Get-Date).AddMinutes(6)
           while ((Get-Date) -lt $deadline) {
-            if ((& $logHas "ready $ver") -or ((& $logHas "startup install $ver") -and (& $logHas 'new version is open'))) { break }
+            if ((& $logHas "ready $ver") -or (& $opened)) { break }
             Start-Sleep -Seconds 5
           }
           if (Test-Path $log) { Get-Content $log }
-          $atLaunch = (& $logHas "startup install $ver") -and (& $logHas 'new version is open')
-          if (-not ($atLaunch -or (& $logHas "ready $ver"))) { throw 'The app did not download the update.' }
+          $atLaunch = & $opened
+          if (& $logHas 'update window failed') { '::warning::The window that shows the update did not open.' }
+          if (-not ($atLaunch -or (& $logHas "ready $ver"))) { throw 'The app did not update, or did not open in the new version.' }
 
           # Close the app normally: a background download installs on quit.
           # Electron's helper processes refuse a normal close; the main one quits.

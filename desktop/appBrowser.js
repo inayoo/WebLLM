@@ -11,7 +11,7 @@
  * - The rest wait in a helper window moved off every screen. Chromium stops
  *   drawing views that are hidden or in a hidden window, and some sites
  *   (DeepSeek) stop showing new replies then. A shown window off the screen
- *   keeps drawing once Windows' occlusion check is off (see OCCLUSION_SWITCH).
+ *   keeps drawing once the occlusion check is off (see OCCLUSION_SWITCH).
  *   macOS moves such a window back onto the screen unless it may be larger
  *   than the screen (enableLargerThanScreen).
  */
@@ -36,9 +36,9 @@ const LOST_MS = 25000;
 const SIGNED_IN_MS = 1200;
 // The size chats lay out at while they wait off the screen.
 const PARK_SIZE = { width: 1200, height: 860 };
-// The app sets this before it starts: without it Windows reports the helper
-// window as covered and Chromium stops drawing it.
-const OCCLUSION_SWITCH = ['disable-features', 'CalculateNativeWinOcclusion'];
+// The app sets this before it starts: without it Windows and macOS report the
+// helper window as covered and Chromium stops drawing it.
+const OCCLUSION_SWITCH = process.platform === 'darwin' ? ['disable-backgrounding-occluded-windows'] : ['disable-features', 'CalculateNativeWinOcclusion'];
 // The small window a page opens in by itself when it needs you (the `webllm`
 // command: a sign-in, a human check). The page fills it under its title.
 const POPUP = { width: 460, height: 660, head: 56, edge: 8, row: 40 };

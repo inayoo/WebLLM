@@ -5,8 +5,7 @@
  *
  * Opens a page the way chats wait (desktop/appBrowser.js) and checks that its
  * window is on no screen and that the page still draws: sites stop showing new
- * replies when it does not. Run with Electron. Not on a locked computer: macOS
- * draws nothing behind the lock.
+ * replies when it does not. Run with Electron, and with the screen unlocked.
  */
 
 const fs = require('fs');

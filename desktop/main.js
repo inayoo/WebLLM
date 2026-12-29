@@ -31,9 +31,9 @@ const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
 const { readClipboard, writeImage } = require('./clipboard');
 
-// Chats inside the app wait in a window off the screen; Windows would report
+// Chats inside the app wait in a window off the screen; the system reports
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
-if (process.platform === 'win32') app.commandLine.appendSwitch(...OCCLUSION_SWITCH);
+app.commandLine.appendSwitch(...OCCLUSION_SWITCH);
 
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 const APP_ID = 'com.webllm.app';

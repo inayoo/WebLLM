@@ -447,6 +447,22 @@ describe('the window', () => {
     expect(t.lines[0]).toBe(first);
     expect(t.lines.slice(-2)).toEqual(['[box]', 'foot']);
   });
+  it('leaves nothing above it to scroll to in Apple’s Terminal', () => {
+    const was = process.env.TERM_PROGRAM;
+    const start = (program) => {
+      process.env.TERM_PROGRAM = program;
+      const out = [];
+      const s = new Screen({ columns: 40, rows: 10, write: (x) => out.push(x) });
+      s.start();
+      s.redraw();
+      return out;
+    };
+    try {
+      // Only once its own window is open: before, an empty page stays above.
+      for (const text of start('Apple_Terminal')) expect(text).toMatch(/(1049h|2J).*\x1b\[3J$/s);
+      expect(start('vscode').join('')).not.toContain('\x1b[3J'); // elsewhere that is your scrollback
+    } finally { if (was === undefined) delete process.env.TERM_PROGRAM; else process.env.TERM_PROGRAM = was; }
+  });
   it('gives the terminal back as it was, with the chat in it', () => {
     const out = [];
     const s = new Screen({ columns: 40, rows: 10, write: (x) => out.push(x) });
@@ -1532,7 +1548,7 @@ describe('the app’s side of the command', () => {
     t.tabs();
     t.update([{ id: 'u0', role: 'user', markdown: 'Fix it' }], true);
     t.saved.note(t.saved.byUrl('deepseek', url), { cwd: t.dir });
-    c.send({ type: 'chats', cwd: t.dir.toUpperCase() });
+    c.send({ type: 'chats', cwd: process.platform === 'linux' ? t.dir : t.dir.toUpperCase() }); // there those are two folders
     expect((await c.until('chats')).chats).toMatchObject([{ url, title: 'Fix add', agentic: true }]);
     // Not twice at once: both would run its commands.
     t.pages.get(7).url = url;

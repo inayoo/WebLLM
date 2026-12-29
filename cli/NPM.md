@@ -26,8 +26,10 @@ webllm docs                     # the guide, with known issues
 
 The first time in a folder, `webllm` asks if DeepSeek may run commands there.
 It writes only inside that folder, unless you turn that off (`/sandbox`).
-Reading is not limited, and the sandbox does not look into scripts that a
-command starts. Keep your work in git.
+On macOS the system itself sees to that, also for what a command starts; on Linux
+it does with bubblewrap installed (`sudo apt-get install bubblewrap`). On Windows,
+and on Linux without it, `webllm` only reads each command, so a script can still
+write elsewhere. Reading is not limited. Keep your work in git.
 
 ## Linux
 
@@ -39,8 +41,12 @@ command starts. Keep your work in git.
 
 ## Update and remove
 
+`webllm` keeps itself up to date: when you open it, it looks for a newer version,
+once an hour at most, and installs it for the next time. If your npm needs
+`sudo`, it only tells you the command. Set `WEBLLM_NO_UPDATES=1` to turn it off.
+
 ```sh
-npm install -g webllm-cli@latest
+webllm update                # now
 npm uninstall -g webllm-cli
 ```
 

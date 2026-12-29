@@ -42,8 +42,13 @@ webllm -p --yes "explain this error" -f error.log
   the background instead.
 - Commands run in Windows PowerShell 5.1, or in bash on macOS and Linux, and
   cannot ask for input.
-- The sandbox checks what a command writes, not what a script it starts does.
-  `/sandbox` turns it off and on, for all chats.
+- On macOS and Linux the system itself keeps commands, and what they start, in the
+  folder. They can also write in the temp folder, the project's `.git` and the
+  caches of package managers. Linux needs bubblewrap (`bwrap`) for that. On
+  Windows, and on Linux without it, WebLLM only reads each command: a script it
+  starts can still write elsewhere.
+- `/sandbox` turns that off and on, for all chats. On a Mac, a program with a
+  sandbox of its own (Chrome, `swift build`) may need it off.
 - A chat with a message that was not sent from this PC is blocked: nothing runs
   there until the person says it was theirs, or starts a new chat.
   Reading is not limited. Keep your work in git.
@@ -88,6 +93,14 @@ folder of the one you pick; `webllm -c` takes the last one of this folder. If th
 DeepSeek account you are signed in to does not have the chat, it goes on in a new
 one that gets the summary with your next message. Delete a chat's folder to
 forget it.
+
+## Updates
+
+The `webllm` of the WebLLM app updates with the app. The one without the app looks
+for a newer version when you open a terminal, once an hour at most, installs it
+and says so; the next `webllm` is the new one. `webllm update` does it at once.
+Where npm may not write without `sudo`, it only tells you the command. `-p` and
+`--stream` never look. Set `WEBLLM_NO_UPDATES=1` to turn it off.
 
 ## Your own harness
 

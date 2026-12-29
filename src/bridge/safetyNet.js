@@ -105,6 +105,20 @@ const ACTIONS = {
   'disable-computerrestore': () => 'turn off System Restore',
   'disable-windowsoptionalfeature': () => 'turn off a Windows feature',
   'enable-windowsoptionalfeature': () => 'turn on a Windows feature',
+  diskutil: (a) => /^(erase|partition|delete|zero|random|secureerase|unmount|eject|resize|reformat|apfs)/.test(first(a)) && !(first(a) === 'apfs' && has(a, /^list/)) && 'change disks and partitions (diskutil ' + first(a) + ')',
+  tmutil: (a) => /^(delete|disable|removedestination|setdestination|deletelocalsnapshots|restore)$/.test(first(a)) && 'change Time Machine backups (tmutil ' + first(a) + ')',
+  csrutil: (a) => first(a) !== 'status' && 'change the protection of macOS (csrutil)',
+  spctl: (a) => has(a, /^--(master-disable|global-disable|disable|add|remove)$/) && 'change the protection of macOS (spctl)',
+  nvram: (a) => (has(a, /=|^-[cd]$/)) && 'change how the Mac starts (nvram)',
+  dscl: (a) => has(a, /^-(create|delete|append|change|passwd|merge)$/) && 'change user accounts (dscl)',
+  pfctl: (a) => has(a, /^-[a-z]*[defF]/) && 'change the firewall (pfctl)',
+  launchctl: (a) => /^(bootout|disable|remove|unload|reboot)$/.test(first(a)) && 'stop background services (launchctl ' + first(a) + ')',
+  useradd: () => 'create a user account (useradd)',
+  userdel: () => 'delete a user account (userdel)',
+  usermod: () => 'change a user account (usermod)',
+  passwd: () => 'change a password (passwd)',
+  ufw: (a) => !/^(status|version|show|)$/.test(first(a)) && 'change the firewall (ufw)',
+  iptables: (a) => !has(a, /^-[a-z]*[ls]/) && 'change the firewall (iptables)',
   chmod: (a) => has(a, /^-[a-z]*r/i) && a.includes('/') && 'change permissions of the whole disk',
   chown: (a) => has(a, /^-[a-z]*r/i) && a.includes('/') && 'change owners on the whole disk'
 };
@@ -116,11 +130,12 @@ function commandName(word) {
 
 // The actions in a command, including commands nested in cmd /c, bash -c
 // or powershell -Command.
-function actionIn(text, depth) {
-  for (const words of sandbox.statements(sandbox._dropHereDocs(text))) {
-    const plain = words.filter((w) => !w.redirect);
+function actionIn(text, depth, win) {
+  for (const words of sandbox.statements(sandbox._dropHereDocs(text), !win)) {
+    let plain = words.filter((w) => !w.redirect);
     while (plain.length && !plain[0].quoted && /^[&.]$/.test(plain[0].text)) plain.shift();
     if (!plain.length) continue;
+    if (!win) plain = sandbox.unprefix(plain);
     const name = commandName(plain[0].text);
     const args = plain.slice(1).map((w) => String(w.text).toLowerCase());
     const raw = plain.map((w) => w.text).join(' ');
@@ -128,8 +143,8 @@ function actionIn(text, depth) {
       let nested = null;
       if (name === 'cmd') { const i = args.findIndex((x) => /^\/[ck]$/.test(x)); if (i >= 0) nested = plain.slice(i + 2).map((w) => w.text).join(' '); }
       if (/^(powershell|pwsh)$/.test(name)) { const i = args.findIndex((x) => /^-(c|command)$/.test(x)); if (i >= 0) nested = plain.slice(i + 2).map((w) => w.text).join(' '); }
-      if (/^(bash|sh|zsh)$/.test(name)) { const i = args.indexOf('-c'); if (i >= 0 && plain[i + 2]) nested = plain[i + 2].text; }
-      if (nested) { const hit = actionIn(nested, depth + 1); if (hit) return hit; continue; }
+      if (/^(bash|sh|zsh)$/.test(name)) { const i = args.findIndex((x) => /^-[a-z]*c$/.test(x)); if (i >= 0 && plain[i + 2]) nested = plain[i + 2].text; }
+      if (nested) { const hit = actionIn(nested, depth + 1, win); if (hit) return hit; continue; }
     }
     // -WhatIf only says what would happen.
     if (args.includes('-whatif')) continue;
@@ -223,7 +238,7 @@ function check(command, opts = {}) {
     if (wipe) return { reason: 'delete ' + wipe, line: w.line };
   }
 
-  const action = actionIn(text, 0);
+  const action = actionIn(text, 0, pl.win);
   if (action) return action;
 
   for (const w of writes) {

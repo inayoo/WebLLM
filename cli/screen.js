@@ -13,6 +13,9 @@ const { width, cut, lay, mark, slice, unmark, reflow, wordAt } = require('./text
 
 const CLEAR = '\x1b[2J\x1b[H';
 const ON = '\x1b[?1049h\x1b[?1002h\x1b[?1006h'; // a window of our own, and the mouse
+// Apple's Terminal keeps what was there before above a window of our own, and
+// scrolls the message box away to show it. This takes it out, once ours is open.
+const alone = () => (process.env.TERM_PROGRAM === 'Apple_Terminal' ? '\x1b[3J' : '');
 const OFF = '\x1b[?1006l\x1b[?1002l\x1b[?1049l';
 
 class Screen {
@@ -35,7 +38,7 @@ class Screen {
   }
   fit(line) { return width(line) <= this.columns ? line : cut(line, this.columns); }
 
-  start() { this.on = true; this.out.write(ON); }
+  start() { this.on = true; this.out.write(ON + alone()); }
   // The terminal as it was before.
   restore() {
     if (!this.on) return;
@@ -80,7 +83,7 @@ class Screen {
     this.selected = null;
     this.shown = new Array(this.height).fill('');
     this.cursor = '';
-    this.out.write('\x1b[?25l' + CLEAR);
+    this.out.write('\x1b[?25l' + CLEAR + alone());
   }
 
   // ---------------------------------------------------------- scrolling

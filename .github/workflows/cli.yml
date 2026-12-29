@@ -58,6 +58,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Try it
         run: node scripts/try-cli.js
+      - name: It updates itself
+        run: node scripts/try-update.js
       - name: Its browser stays out of sight and keeps drawing
         if: runner.os != 'Linux'
         run: npx electron scripts/try-hidden.js

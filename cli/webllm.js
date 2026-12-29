@@ -23,6 +23,7 @@ const { docs } = require('./commands');
 const { stream } = require('./stream');
 const { hasScreen } = require('./standalone');
 const { Tui } = require('./tui');
+const updates = require('./update');
 
 const VERSION = require('../package.json').version;
 const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the current folder.
@@ -34,6 +35,7 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   webllm -p "..."            print the answer and exit (also in a pipe)
   webllm login               sign in to DeepSeek
   webllm logout              sign out, to use another account
+  webllm update              get the newest version now
   webllm docs                the guide: known issues, and how agents use this
   webllm --stream            for programs: build your own harness on DeepSeek
   webllm docs api            how: the harness API, and the one for a phone app
@@ -90,7 +92,7 @@ function parseArgs(argv) {
         o.words.push(arg);
     }
   }
-  if (o.words.length === 1 && /^(login|logout|help|version|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
+  if (o.words.length === 1 && /^(login|logout|help|version|update|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
   const page = /^docs (api|harness|phone)$/i.exec(o.words.join(' '));
   if (page) { o.docs = page[1].toLowerCase(); o.words = []; }
   o.prompt = o.words.join(' ').trim();
@@ -238,6 +240,7 @@ async function main(argv) {
   if (o.help) { process.stdout.write(USAGE); return 0; }
   if (o.version) { console.log(VERSION); return 0; }
   if (o.docs) { process.stdout.write(docs(o.docs === true ? 'guide' : o.docs)); return 0; }
+  if (o.update) return updates.command();
   if (o.login) return login();
   if (o.logout) return logout();
   let cwd = path.resolve(o.cwd || '.');

@@ -34,13 +34,14 @@ class BackgroundApps {
     this.seq = 0;
   }
 
-  start({ command, cwd, key = null, tabId = null, clientId = null }) {
+  start({ command, cwd, key = null, tabId = null, clientId = null, box = null }) {
     const id = ++this.seq;
     const app = { id, command, cwd, key, tabId, clientId, startedAt: Date.now(), pid: null, child: null, stdout: '', stderr: '', stoppedByUser: false };
     this.apps.set(id, app);
     this.executor.run({
       command,
       cwd,
+      box,
       timeout: 0,
       onSpawn: (child) => { app.child = child; app.pid = child.pid; this.onChange(); },
       onData: (data, stream) => {

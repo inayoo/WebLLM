@@ -15,6 +15,8 @@ const { splitBlocks, renderBlock } = require('./markdown');
 const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
+const updates = require('./update');
+const osSandbox = require('../src/bridge/osSandbox');
 const { OLD, connect, trusted, trust, setting, set, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
 const { logo } = require('./logo');
@@ -47,6 +49,7 @@ const STUCK_MS = 60000; // the same while the page says that DeepSeek works
 const CLIPBOARD_MS = 5000;
 const ASLEEP_MS = 45000; // the whale falls asleep when nothing happens for this long
 const BRANCH_MS = 2000;
+const UPDATE_MS = 5000; // until it looks for an update of webllm
 const QUICK_MS = 50; // between two pictures while it blows or jumps
 const EARLIER = /\s*\\?\[Earlier chat\\?\][\s\S]*?(?:\\?\[End of earlier chat\\?\]|$)/;
 const MOVED = 'This DeepSeek account does not have the chat above. It goes on in a new one: your next message takes along what was saved of it.';
@@ -160,7 +163,7 @@ class Tui {
     const lines = [st.blue(st.bold('◆ WebLLM')) + st.dim(' ' + this.version) + '  DeepSeek in ' + tilde(this.cwd), ...wrap(st.dim('/ for commands · @ for files · ctrl+v for pictures · ! runs a command'), max, { first: '  ', rest: '  ' }), ''];
     if (!notes) return lines;
     return [...lines, '  Good to know',
-      ...point('DeepSeek runs commands without asking. It should write only in this folder, but scripts it starts are not checked: keep your work in git.'),
+      ...point('DeepSeek runs commands without asking. ' + (osSandbox.available() ? 'It can write only in this folder: keep your work in git.' : 'It should write only in this folder, but scripts it starts are not checked: keep your work in git.')),
       ...point('A command is stopped after 60 seconds. Servers run in the background.'),
       ...point('It can be wrong, also when it says that something works.'),
       ...point('If DeepSeek wants a sign-in or a check that you are human, a small window opens.'),
@@ -215,7 +218,11 @@ class Tui {
     if (!this.linking) {
       this.linking = connect({ onFetch: (percent) => { this.fetching = percent; this.draw(); } }).finally(() => { this.fetching = null; }).then((connection) => {
         this.connection = connection;
+        this.update(UPDATE_MS);
         if (connection.old) this.script.note(OLD);
+        const less = this.sandboxed() && !this.warned ? osSandbox.missing() : '';
+        this.warned = true;
+        if (less) this.script.note(less, 'yellow');
         connection.on('message', (msg) => { if (connection === this.connection) { this.onMessage(msg); this.draw(); } });
         connection.on('close', () => {
           if (connection !== this.connection || this.left) return;
@@ -231,11 +238,21 @@ class Tui {
       }).finally(() => { this.linking = null; });
     }
     try { return await this.linking; } catch (error) {
+      this.update(0); // that may be what helps
       this.status = '';
       this.script.problem(error.message);
       this.draw();
       return null;
     }
+  }
+  // Once, and not while the engine still reads the files that it replaces.
+  update(wait) {
+    if (this.updating) return;
+    this.updating = setTimeout(async () => {
+      const text = await updates.background();
+      if (text && !this.left) { this.script.note(text); this.draw(); }
+    }, wait);
+    this.updating.unref();
   }
   // The chat you are in, to open it once more.
   here() {
@@ -669,7 +686,7 @@ class Tui {
         const s = this.state;
         const on = (id) => (this.isOn(id) ? 'on' : 'off');
         const rows = [['Chat', s.title && this.chatted ? s.title : 'New chat'], ['Folder', this.cwd + (this.branch ? ' (' + this.branch + ')' : '')],
-          ['Sandbox', this.sandboxed() ? 'on, commands write only in this folder' : 'off, commands can write anywhere'],
+          ['Sandbox', this.sandboxed() ? 'on, commands write only in this folder' + (process.platform !== 'win32' && osSandbox.available() ? '; ' + (process.platform === 'darwin' ? 'macOS' : 'Linux') + ' sees to it' : '') : 'off, commands can write anywhere'],
           ['DeepThink', on('deepthink')], ['Search', on('search')],
           ['Context', s.usage && s.usage.max ? count(s.usage.tokens) + ' of ' + count(s.usage.max) + ' tokens used, ' + tokensLeft(s.usage.tokens, s.usage.max) : 'empty'], ['WebLLM', this.version]];
         this.screen.print([...rows.map(([k, v]) => '  ' + this.st.dim(k.padEnd(11)) + clean(v)), '']);
@@ -759,7 +776,7 @@ class Tui {
     const at = Date.now();
     const child = win
       ? cp.spawn('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + command], { cwd: this.cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-      : cp.spawn('/bin/sh', ['-c', command], { cwd: this.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+      : cp.spawn('/bin/sh', ['-c', command], { cwd: this.cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.own = child;
     let output = '';
     const add = (d) => { output += d.toString('utf8'); this.script.output({ id, data: d.toString('utf8') }); };
@@ -856,7 +873,7 @@ class Tui {
     if (text) copy(text, this.out).then((ok) => { if (this.left) return; this.flash(ok ? 'Copied' : 'Could not copy'); this.draw(); });
   }
   stopWork() {
-    if (this.own) { const child = this.own; if (process.platform === 'win32') cp.spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); else child.kill(); return true; }
+    if (this.own) { const child = this.own; if (process.platform === 'win32') cp.spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); else { try { process.kill(-child.pid); } catch (_) { child.kill(); } } return true; }
     if (!this.working) return false;
     if (this.ready) {
       if (this.working.stopping) return true;
@@ -1074,7 +1091,7 @@ class Tui {
     clearInterval(this.timer);
     clearInterval(this.quick);
     this.screen.end();
-    if (this.own) this.own.kill();
+    if (this.own) this.stopWork();
     for (const app of this.state.apps || []) this.out.write(this.st.dim('  Stopped ' + clean(app.command).split('\n')[0]) + '\n');
     if (this.chattedBefore) this.out.write(this.st.dim('  webllm -c goes on with this chat') + '\n');
     this.out.write('\x1b[?2004l\x1b]0;\x07');
@@ -1093,15 +1110,15 @@ function browse(url) {
 // the terminal is asked to do it, which also works over ssh.
 async function copy(text, out) {
   if (process.platform === 'win32') return copyWith('clip.exe', [], Buffer.from('\ufeff' + text, 'utf16le'));
-  if (process.platform === 'darwin') return copyWith('pbcopy', [], Buffer.from(text));
+  if (process.platform === 'darwin') return copyWith('pbcopy', [], Buffer.from(text), { ...process.env, LC_ALL: 'en_US.UTF-8' }); // else accents can break
   if (process.env.WAYLAND_DISPLAY && await copyWith('wl-copy', [], Buffer.from(text))) return true;
   if (process.env.DISPLAY && await copyWith('xclip', ['-selection', 'clipboard'], Buffer.from(text))) return true;
   out.write('\x1b]52;c;' + Buffer.from(text).toString('base64') + '\x07');
   return true;
 }
-function copyWith(exe, args, data) {
+function copyWith(exe, args, data, env = process.env) {
   return new Promise((resolve) => {
-    const child = cp.spawn(exe, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+    const child = cp.spawn(exe, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, env });
     child.on('error', () => resolve(false));
     child.on('close', (code) => resolve(code === 0));
     child.stdin.on('error', () => { /* close says so */ });

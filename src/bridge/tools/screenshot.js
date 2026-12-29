@@ -87,12 +87,15 @@ async function macWindows() {
   return list;
 }
 
+// macOS gives no reason when the terminal may not look at the screen.
+const macWhy = (res) => (res.stderr || res.error.message).trim() + (/could not create image/i.test(res.stderr || '') ? '. The person at this Mac can allow it in System Settings, Privacy & Security, Screen Recording, for the program that webllm runs in' : '');
+
 async function macRun(mode, target, out) {
   try {
     if (mode === 'list') return { ok: true, windows: await macWindows() };
     if (!target) {
       const res = await execFile('screencapture', ['-x', '-t', 'png', out], { timeout: 30000 });
-      if (res.error) return { ok: false, error: (res.stderr || res.error.message).trim() };
+      if (res.error) return { ok: false, error: macWhy(res) };
       return { ok: true, scope: 'screen' };
     }
     const windows = await macWindows();
@@ -102,12 +105,33 @@ async function macRun(mode, target, out) {
         windows: windows.slice(0, 25).map((w) => `${w.process}: ${w.title}`) };
     }
     const res = await execFile('screencapture', ['-x', '-o', '-t', 'png', '-l' + win.id, out], { timeout: 30000 });
-    if (res.error) return { ok: false, error: (res.stderr || res.error.message).trim() };
+    if (res.error) return { ok: false, error: macWhy(res) };
     return { ok: true, scope: 'window', method: 'window', process: win.process, pid: win.pid, title: win.title,
       width: win.width, height: win.height };
   } catch (error) {
     return { ok: false, error: error.message };
   }
+}
+
+// ------------------------------------------------------------------ Linux
+// The whole screen, with what the desktop has for it.
+const LINUX_SHOTS = [
+  ['grim', (out) => [out]], // Wayland: Sway, Hyprland
+  ['gnome-screenshot', (out) => ['-f', out]],
+  ['spectacle', (out) => ['-b', '-n', '-f', '-o', out]], // KDE
+  ['scrot', (out) => ['-z', out]],
+  ['maim', (out) => [out]],
+  ['import', (out) => ['-window', 'root', out]] // ImageMagick
+];
+async function linuxRun(mode, target, out, { run = execFile, wrote = (file) => { try { return fs.statSync(file).size > 0; } catch (_) { return false; } } } = {}) {
+  if (mode === 'list' || target) return { ok: false, error: 'On Linux only the whole screen can be captured: use llm2shell screenshot without a name.' };
+  let why = '';
+  for (const [program, args] of LINUX_SHOTS) {
+    const res = await run(program, args(out), { timeout: 20000 });
+    if (!res.error && wrote(out)) return { ok: true, scope: 'screen' };
+    if (!res.error || res.error.code !== 'ENOENT') why = why || program + ': ' + (res.stderr || (res.error && res.error.message) || 'it made no picture').trim().split('\n')[0];
+  }
+  return { ok: false, error: why || 'No program for screenshots is installed. One of these does it: ' + LINUX_SHOTS.map(([name]) => name).filter((name) => name !== 'import').join(', ') + '.' };
 }
 
 /**
@@ -117,7 +141,8 @@ async function macRun(mode, target, out) {
 function defaultRunner(platform = process.platform) {
   if (platform === 'win32') return windowsRun;
   if (platform === 'darwin') return macRun;
-  return async () => ({ ok: false, error: 'Screenshots are supported on Windows and macOS.' });
+  if (platform === 'linux') return linuxRun;
+  return async () => ({ ok: false, error: 'Screenshots are supported on Windows, macOS and Linux.' });
 }
 
 class Screenshots {
@@ -156,4 +181,4 @@ class Screenshots {
   }
 }
 
-module.exports = { Screenshots, rankWindows };
+module.exports = { Screenshots, rankWindows, linuxRun };

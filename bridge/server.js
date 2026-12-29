@@ -596,8 +596,11 @@ function createBridgeServer(options = {}) {
 
           // Sandbox: a command the AI runs on its own that writes outside its
           // folder does not run. The AI gets a result that says why.
-          if (msg.type !== 'run' && !builtIn && sandboxState.enabled && (!session || session.type === 'local')) {
-            const root = (session && session.root) || sandboxState.defaultRoot;
+          // macOS and Linux see to it themselves too (box), whatever a command starts.
+          const boxed = msg.type !== 'run' && !builtIn && sandboxState.enabled && (!session || session.type === 'local');
+          const box = boxed ? { root: (session && session.root) || sandboxState.defaultRoot } : null;
+          if (boxed) {
+            const { root } = box;
             const hit = sandbox.check(command, { cwd, root });
             if (hit) {
               const why = hit.target
@@ -672,7 +675,7 @@ function createBridgeServer(options = {}) {
             res = { exitCode: 0, stdout: 'Background app ' + same.id + ' is already running this command, so it was not started again. Stop it first with llm2shell stop ' + same.id + ' if you want a fresh start.\n', stderr: '' };
             onData(res.stdout, 'stdout');
           } else if (background) {
-            const app = apps.start({ command, cwd, key, tabId: Number.isInteger(msg.tabId) ? msg.tabId : null, clientId: client.role === 'extension' ? client.id : null });
+            const app = apps.start({ command, cwd, key, box, tabId: Number.isInteger(msg.tabId) ? msg.tabId : null, clientId: client.role === 'extension' ? client.id : null });
             res = {
               exitCode: 0,
               stdout: 'Started in the background as app ' + app.id + ': ' + command + '\n' +
@@ -687,7 +690,7 @@ function createBridgeServer(options = {}) {
             // Persistent SSH connection: reuse it instead of re-running `ssh`.
             res = await sessions.execSSH(sessionId, command, { onData });
           } else {
-            res = await executor.run({ command, cwd, onData, automatic });
+            res = await executor.run({ command, cwd, onData, automatic, box });
           }
 
           // Files a tool produced go to the media folder for the desktop app.

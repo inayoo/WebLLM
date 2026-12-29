@@ -102,7 +102,7 @@ function dropHereDocs(text) {
  * { text, literal } (literal: single-quoted, so no variables), and a
  * redirection becomes { redirect: word }.
  */
-function statements(text) {
+function statements(text, posix = false) {
   const result = [];
   let words = [];
   let cur = null;
@@ -118,6 +118,8 @@ function statements(text) {
 
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
+    // bash: a\ b is one word, and a line that ends in \ goes on.
+    if (posix && c === '\\' && i + 1 < text.length) { i += 1; if (text[i] !== '\n') word().text += text[i]; continue; }
     if (c === "'") {
       const close = text.indexOf("'", i + 1);
       const part = close < 0 ? text.slice(i + 1) : text.slice(i + 1, close);
@@ -129,7 +131,7 @@ function statements(text) {
       let j = i + 1;
       let part = '';
       while (j < text.length && text[j] !== '"') {
-        if (text[j] === '`' && j + 1 < text.length) { part += text[j + 1]; j += 2; continue; }
+        if (posix ? text[j] === '\\' && /["\\$`\n]/.test(text[j + 1] || '') : text[j] === '`' && j + 1 < text.length) { part += text[j + 1]; j += 2; continue; }
         part += text[j++];
       }
       const w = word(); w.text += part; w.quoted = true;
@@ -245,7 +247,7 @@ function tempFolders(r, opts) {
   add(r.envGet('TEMP'));
   add(r.envGet('TMP'));
   if (!opts.env) add(os.tmpdir());
-  if (!r.win) { add('/tmp'); add('/var/tmp'); }
+  if (!r.win) for (const dir of ['/tmp', '/var/tmp']) { add(dir); add('/private' + dir); } // on a Mac they are links
   return list.filter(Boolean);
 }
 
@@ -289,6 +291,53 @@ function parseArgs(words, win) {
   return { positional, named, flags };
 }
 
+// bash: what stands before the command that a step runs. `sudo` too, when asked.
+const BEFORE = /^(if|then|do|else|elif|while|until|time|nohup|exec|command|builtin|!|env|nice|xargs|stdbuf)$/;
+const ASSIGN = /^([A-Za-z_]\w*)=([\s\S]*)$/;
+function unprefix(plain, { sudo = false } = {}) {
+  const words = plain.slice();
+  for (let first = true; words.length > 1; first = false) {
+    const t = words[0].text;
+    if (!BEFORE.test(t) && !(sudo && /^(sudo|doas)$/.test(t)) && !ASSIGN.test(t) && !(!first && /^-/.test(t) && !words[0].quoted)) break;
+    words.shift();
+  }
+  return words;
+}
+
+// Commands of macOS and Linux that write. Gives whether it knew the command.
+function posixTargets(name, args, a, ctx, out) {
+  const pos = a.positional.filter((w) => w.text);
+  const after = (flag) => { const i = args.findIndex((w) => !w.quoted && w.text === flag); return i >= 0 ? args[i + 1] : null; };
+  const has = (re) => args.some((w) => !w.quoted && re.test(w.text));
+  const put = (list) => { for (const word of list) if (word) out.push({ word }); };
+  const verb = pos[0] ? pos[0].text.toLowerCase() : '';
+  switch (name) {
+    case 'eval': out.push({ nested: args.map((w) => w.text).join(' ') }); return true;
+    case 'sed': if (has(/^(-[a-zA-Z]*i|--in-place)/)) put(has(/^(-e|-f|--expression|--file)/) ? pos : pos.slice(1)); return true;
+    case 'perl': case 'ruby': if (has(/^-[a-z]*i/)) { const code = after('-e') || after('-pe') || after('-ne'); put(pos.filter((w) => w !== code && !/^s\W/.test(w.text))); } return true;
+    case 'dd': { const of = args.find((w) => /^of=/.test(w.text)); if (of) put([{ ...of, text: of.text.slice(3) }]); return true; }
+    case 'tar': case 'bsdtar': { const create = has(/^-?[a-zA-Z]*c[a-zA-Z]*$|^--create$/); const list = has(/^-?[a-zA-Z]*t[a-zA-Z]*$|^--list$/); if (!list && !create) { const to = after('-C'); if (to) put([to]); else out.push({ cwd: true }); } return true; }
+    case 'unzip': { if (has(/^-[a-z]*[lptZ]/)) return true; const to = after('-d'); if (to) put([to]); else out.push({ cwd: true }); return true; }
+    case 'rsync': case 'ditto': case 'install': case 'scp': { const to = pos[pos.length - 1]; if (pos.length > 1 && !/^[^/]*:/.test(to.text)) put([to]); return true; }
+    case 'sort': put([after('-o')]); return true;
+    case 'patch': if (pos[0]) put([pos[0]]); else out.push({ cwd: true }); return true;
+    case 'find': {
+      const run = after('-exec') || after('-execdir') || after('-ok');
+      if (has(/^-delete$/) || (run && (WRITERS[commandName(run).name] || /^(sed|perl)$/.test(run.text)))) {
+        const until = args.findIndex((w) => /^[-!]/.test(w.text));
+        const from = args.slice(0, until < 0 ? args.length : until);
+        if (from.length) put(from); else out.push({ cwd: true });
+      }
+      return true;
+    }
+    case 'defaults': if (/^(write|delete|rename|import)$/.test(verb)) out.push({ outside: 'it changes the settings of your Mac (defaults ' + verb + ')' }); return true;
+    case 'crontab': if (!has(/^-l$/)) out.push({ outside: 'it changes your scheduled tasks (crontab)' }); return true;
+    case 'launchctl': if (/^(load|unload|bootstrap|bootout|enable|disable|remove|submit)$/.test(verb)) out.push({ outside: 'it changes what runs in the background (launchctl ' + verb + ')' }); return true;
+    case 'systemctl': if (/^(enable|disable|mask|unmask|link|edit|set-default)$/.test(verb)) out.push({ outside: 'it changes the services of this computer (systemctl ' + verb + ')' }); return true;
+    default: return false;
+  }
+}
+
 /**
  * The places one statement writes to: [{ word | path | cwd: true | outside: reason }].
  * `ctx` is { cwd, win } and may be changed by cd.
@@ -296,10 +345,23 @@ function parseArgs(words, win) {
 function targetsOf(words, ctx, r) {
   const out = [];
   for (const w of words) if (w.redirect) out.push({ word: w.redirect });
-  const plain = words.filter((w) => !w.redirect);
+  let plain = words.filter((w) => !w.redirect);
   // Skip the call operator and dot-sourcing.
   while (plain.length && !plain[0].quoted && /^[&.]$/.test(plain[0].text)) plain.shift();
   if (!plain.length) return out;
+  if (!ctx.win) {
+    // X=/etc, export X=/etc: for the steps that follow.
+    const given = /^(export|declare|local|readonly)$/.test(plain[0].text) ? plain.slice(1) : plain;
+    if (given.length && given.every((w) => ASSIGN.test(w.text))) {
+      for (const w of given) {
+        const [, name, rhs] = ASSIGN.exec(w.text);
+        const value = r.expand({ ...w, text: rhs }, ctx.cwd);
+        if (value && !/\$/.test(value)) r.vars.set(name.toLowerCase(), value); else r.vars.delete(name.toLowerCase());
+      }
+      return out;
+    }
+    plain = unprefix(plain, { sudo: true });
+  }
 
   // $name = value
   const first = plain[0];
@@ -339,7 +401,7 @@ function targetsOf(words, ctx, r) {
     return out;
   }
   if (/^(bash|sh|zsh)$/.test(name)) {
-    const idx = args.findIndex((a) => a.text === '-c');
+    const idx = args.findIndex((a) => /^-[a-z]*c$/.test(a.text)); // also bash -lc
     if (idx >= 0 && args[idx + 1]) out.push({ nested: args[idx + 1].text });
     return out;
   }
@@ -361,6 +423,7 @@ function targetsOf(words, ctx, r) {
   const sub = pos[0] ? String(pos[0].text).toLowerCase() : '';
   // -WhatIf only says what would happen.
   if (a.flags.includes('-whatif')) return out;
+  if (!ctx.win && posixTargets(name, args, a, ctx, out)) return out;
 
   // Installers that write to the computer, not to a folder.
   if (MODULE_INSTALLERS.test(name)) { out.push({ outside: 'it installs or registers ' + name.replace(/^(\w)/, (m) => m.toUpperCase()) + ' for the whole computer' }); return out; }
@@ -412,6 +475,12 @@ function targetsOf(words, ctx, r) {
   }
 
   if (name === 'git') {
+    const other = args.findIndex((w) => !w.quoted && w.text === '-C');
+    if (other >= 0 && args[other + 1]) {
+      // As if it stood in that folder.
+      const at = r.resolve(args[other + 1], ctx.cwd);
+      return targetsOf([first, ...args.slice(0, other), ...args.slice(other + 2)], { ...ctx, cwd: at && at.path }, r).concat(out).map((t) => (t.cwd ? { word: args[other + 1] } : t));
+    }
     const where = a.named.c ? { word: a.named.c } : null;
     if (sub === 'config') {
       if (a.flags.some((f) => f === '--global' || f === '--system')) out.push({ outside: 'it changes your git settings for every project (git config --global)' });
@@ -530,7 +599,7 @@ function writes(command, opts = {}) {
       }
     }
 
-    for (const words of statements(dropHereDocs(body))) {
+    for (const words of statements(dropHereDocs(body), !r.win)) {
       const before = ctx.cwd;
       const line = lineOf(words);
       for (const t of targetsOf(words, ctx, r)) {
@@ -579,4 +648,4 @@ function check(command, opts = {}) {
   return null;
 }
 
-module.exports = { check, writes, statements, makeResolver, _dropHereDocs: dropHereDocs };
+module.exports = { check, writes, statements, unprefix, makeResolver, _dropHereDocs: dropHereDocs };

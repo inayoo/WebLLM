@@ -3,6 +3,7 @@
 const { EventEmitter } = require('events');
 const cp = require('child_process');
 const { commandEnv } = require('./ownPrograms');
+const osSandbox = require('./osSandbox');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -37,10 +38,11 @@ class CommandExecutor extends EventEmitter {
    * @param {string} opts.command
    * @param {string} [opts.cwd]
    * @param {number} [opts.timeout] ms; 0 disables
+   * @param {{root:string}} [opts.box] the folder it may write in, where the system can see to that
    * @param {(data:string, stream:'stdout'|'stderr')=>void} [opts.onData]
    * @returns {Promise<{exitCode:number,stdout:string,stderr:string,timedOut:boolean}>}
    */
-  run({ command, cwd, timeout = 60000, onData, onSpawn, automatic = false } = {}) {
+  run({ command, cwd, timeout = 60000, onData, onSpawn, automatic = false, box = null } = {}) {
     return new Promise((resolve) => {
       const isWin = process.platform === 'win32';
       const approved = automatic && !isWin && getAutoCommand(command);
@@ -70,6 +72,7 @@ class CommandExecutor extends EventEmitter {
 
       let child;
       let tmpFile = null;
+      let boxed = null;
 
       try {
         if (approved) {
@@ -90,7 +93,10 @@ class CommandExecutor extends EventEmitter {
           fs.writeFileSync(tmpFile, '\ufeff' + command + PS_EXIT_TRAILER, 'utf8');
           child = cp.spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', tmpFile], spawnOpts);
         } else {
-          child = cp.spawn('bash', ['-c', command], spawnOpts);
+          // A group of its own, so that what it started ends with it.
+          boxed = box && osSandbox.wrap({ command, cwd: spawnOpts.cwd, root: box.root });
+          const { file, args } = boxed || { file: 'bash', args: ['-c', command] };
+          child = cp.spawn(file, args, { ...spawnOpts, detached: true });
         }
       } catch (err) {
         if (tmpFile) { try { fs.unlinkSync(tmpFile); } catch (_) {} }
@@ -129,24 +135,33 @@ class CommandExecutor extends EventEmitter {
       const timer = timeout
         ? setTimeout(() => {
             timedOut = true;
-            try { child.kill('SIGKILL'); } catch (_) {}
+            stopGroup(child, 'SIGKILL');
           }, timeout)
         : null;
 
       child.on('close', (code) => {
         if (timer) clearTimeout(timer);
         cleanup();
+        const refused = boxed && code !== 0 ? osSandbox.hint(stderr + stdout, box.root) : '';
+        if (refused && onData) onData(refused, 'stderr');
         resolve({
           exitCode: code === null ? (timedOut ? 124 : -1) : code,
           stdout,
           // PowerShell's error records carry lines about our temporary script
           // and its own bookkeeping; the AI gets the message itself.
-          stderr: isWin && !approved ? cleanPowerShellErrors(stderr) : stderr,
+          stderr: isWin && !approved ? cleanPowerShellErrors(stderr) : stderr + refused,
           timedOut
         });
       });
     });
   }
+}
+
+// Ends a command and what it started. On Windows only the command itself.
+function stopGroup(child, signal) {
+  try {
+    if (process.platform === 'win32') child.kill(signal); else process.kill(-child.pid, signal);
+  } catch (_) { try { child.kill(signal); } catch (_) { /* gone */ } }
 }
 
 const PS_EXIT_TRAILER = '\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }\n';

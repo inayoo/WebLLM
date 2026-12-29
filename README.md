@@ -218,8 +218,11 @@ box (dim yellow while on) and the switch in **Settings** turn it off; turning
 it off first explains what that allows, until you tick **Don't show this
 again**. The check reads the command text, so it catches the usual ways
 PowerShell, cmd and bash write files, not what a script it runs does inside.
-It is a guard rail, not a security boundary. The rules are in
-[`src/bridge/sandbox.js`](src/bridge/sandbox.js). A bridge started outside
+It is a guard rail, not a security boundary. On macOS, and on Linux with
+bubblewrap, commands also run in the system's own sandbox, which stops the write
+itself, whatever makes it. The rules are in
+[`src/bridge/sandbox.js`](src/bridge/sandbox.js) and
+[`src/bridge/osSandbox.js`](src/bridge/osSandbox.js). A bridge started outside
 the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
 `AWT_SANDBOX_ROOT` to change its default folder.
 
@@ -279,6 +282,8 @@ npm run build:cli
 npm pack ./dist/npm
 npm install -g ./webllm-cli-0.3.0.tgz
 ```
+
+One you build does not update itself; build it again for that.
 
 Open a new terminal, go to a folder and type it:
 

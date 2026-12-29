@@ -200,3 +200,10 @@ describe('safety net: what looks risky but runs', () => {
     expect(held, command).toBe(null);
   });
 });
+
+describe('safety net: macOS, and commands inside others', () => {
+  const mac = { platform: 'darwin', cwd: '/Users/me/app', home: '/Users/me', env: { HOME: '/Users/me' } };
+  it.each(['diskutil eraseDisk APFS X disk4', 'tmutil disable', 'csrutil disable', 'nvram boot-args=x', 'dscl . -create /Users/me', 'launchctl bootout system/x', 'if true; then sudo ls; fi',
+    'A=1 sudo ls', 'time shutdown -h now', "bash -lc 'reboot'", 'X=/etc; rm $X/hosts', "sed -i '' s/a/b/ /etc/hosts"])('holds %s', (command) => { expect(check(command, mac), command).not.toBe(null); });
+  it.each(['diskutil list', 'diskutil apfs list', 'tmutil status', 'csrutil status', 'nvram -p', 'launchctl list', 'echo sudo', 'env', 'time npm test'])('runs %s', (command) => { expect(check(command, mac), command).toBe(null); });
+});

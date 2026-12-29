@@ -12,6 +12,8 @@
  *   drawing views that are hidden or in a hidden window, and some sites
  *   (DeepSeek) stop showing new replies then. A shown window off the screen
  *   keeps drawing once Windows' occlusion check is off (see OCCLUSION_SWITCH).
+ *   macOS moves such a window back onto the screen unless it may be larger
+ *   than the screen (enableLargerThanScreen).
  */
 
 const path = require('path');
@@ -299,14 +301,29 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     } catch (_) { return false; } finally { if (!page.isDestroyed()) page.close(); }
   }
 
-  function parking() {
-    if (host && !host.isDestroyed()) return host;
+  function offScreen() {
     let displays = [];
     try { displays = screen.getAllDisplays(); } catch (_) {}
-    const at = parkPosition(displays.length ? displays : [{ bounds: { x: 0, y: 0 } }]);
+    return parkPosition(displays.length ? displays : [{ bounds: { x: 0, y: 0 } }]);
+  }
+  // A monitor that comes, goes or changes can bring the window into sight.
+  function moveOff() {
+    if (!host || host.isDestroyed()) return;
+    const at = offScreen();
+    host.setPosition(at.x, at.y);
+  }
+  let following = false;
+  function parking() {
+    if (host && !host.isDestroyed()) return host;
+    if (!following && screen.on) {
+      following = true;
+      ['display-added', 'display-removed', 'display-metrics-changed'].forEach((name) => screen.on(name, moveOff));
+    }
+    const at = offScreen();
     host = new BrowserWindow({
       x: at.x, y: at.y, width: PARK_SIZE.width, height: PARK_SIZE.height,
       show: false, frame: false, skipTaskbar: true, focusable: false, type: 'toolbar',
+      enableLargerThanScreen: true, hiddenInMissionControl: true, // for macOS
       title: 'WebLLM chats', backgroundColor: '#ffffff',
       webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false }
     });

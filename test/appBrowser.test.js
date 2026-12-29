@@ -64,7 +64,7 @@ function fakeElectron() {
   const electron = {
     session: { fromPartition: (p) => { log.partition = p; return ses; } },
     WebContentsView, BrowserWindow,
-    screen: { getAllDisplays: () => [{ bounds: { x: 0, y: 0 } }, { bounds: { x: -1920, y: 0 } }] },
+    screen: { displays: [{ bounds: { x: 0, y: 0 } }, { bounds: { x: -1920, y: 0 } }], heard: {}, getAllDisplays() { return this.displays; }, on(name, fn) { this.heard[name] = fn; } },
     shell: { openExternal: (url) => log.external.push(url) }
   };
   const main = new BrowserWindow({ main: true });
@@ -86,6 +86,18 @@ describe('the browser inside the app', () => {
     expect(validBounds({ x: 0, y: 0, width: 10, height: 600 })).toBeNull();
     expect(validBounds({ x: 'a', y: 0, width: 100, height: 100 })).toBeNull();
     expect(validBounds(null)).toBeNull();
+  });
+
+  it('keeps the waiting chats off every screen, also on macOS and when the monitors change', async () => {
+    const t = setup();
+    await t.browser.open('deepseek');
+    // Without the first macOS puts it back on the screen.
+    expect(t.host().opts).toMatchObject({ enableLargerThanScreen: true, hiddenInMissionControl: true });
+    const { screen } = t.electron;
+    expect(t.host().position).toEqual([-1920 - PARK_SIZE.width - 6000, 60]);
+    screen.displays.push({ bounds: { x: -9600, y: -300 } });
+    screen.heard['display-added']();
+    expect(t.host().position).toEqual([-9600 - PARK_SIZE.width - 6000, -240]);
   });
 
   it('tells its extension which bridge is the app’s, on a page of the extension', async () => {

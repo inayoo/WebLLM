@@ -170,6 +170,18 @@ function connect(cfg) {
   };
 }
 
+// The app told its own browser which bridge is its (appBrowser.js).
+if (chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.bridgeToken) rejectedPorts.clear();
+    const port = changes.bridgePort && Number(changes.bridgePort.newValue);
+    if (!port || (ws && ws.bridgePort === port)) return;
+    portIndex = 0;
+    if (ws) { try { ws.close(); } catch (_) {} } else ensureConnection();
+  });
+}
+
 function settleConnectionWaiters() {
   for (const finish of connectionWaiters) finish();
 }

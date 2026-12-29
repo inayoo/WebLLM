@@ -1,0 +1,68 @@
+name: Terminal from npm
+
+# Builds the npm package webllm-cli, installs it the way a user does, on
+# Windows, macOS and Linux, and has it do a task. It publishes nothing: that is
+# the npm job of release.yml, which runs this first.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ''
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: ['cli/**', 'desktop/**', 'bridge/**', 'src/**', 'browser/**', 'scripts/build-cli.js', 'scripts/try-*.js', 'package.json', '.github/workflows/cli.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest] # Apple chip and Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Set the version
+        if: inputs.version != ''
+        run: npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version
+      - name: Build the package and install it
+        run: |
+          npm run build:cli
+          npm pack ./dist/npm
+          npm run build:cli -- dist/npm-try --try
+          npm install -g ./webllm-cli-*.tgz
+          webllm --version
+          webllm docs > /dev/null
+          # The same with one more site, that answers without a sign-in.
+          mkdir try && npm pack ./dist/npm-try --pack-destination try
+          npm install -g ./try/webllm-cli-*.tgz
+      # Ubuntu lets no program wall off web pages unless it is allowed to.
+      - name: Libraries and permission for the browser
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libgbm1 libgtk-3-0t64 libasound2t64
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Try it
+        run: node scripts/try-cli.js
+      - name: Its browser stays out of sight and keeps drawing
+        if: runner.os != 'Linux'
+        run: npx electron scripts/try-hidden.js
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: webllm-cli
+          path: webllm-cli-*.tgz

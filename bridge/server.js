@@ -79,7 +79,7 @@ function loadToken() {
   const t = crypto.randomBytes(16).toString('hex');
   try {
     fs.mkdirSync(path.dirname(tokenFile()), { recursive: true });
-    fs.writeFileSync(tokenFile(), t, 'utf8');
+    fs.writeFileSync(tokenFile(), t, { encoding: 'utf8', mode: 0o600 }); // it lets one run commands as you
   } catch (_) {
     /* read-only fs is fine, token still returned */
   }

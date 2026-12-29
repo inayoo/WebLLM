@@ -11,7 +11,9 @@
  * - The rest wait in a helper window moved off every screen. Chromium stops
  *   drawing views that are hidden or in a hidden window, and some sites
  *   (DeepSeek) stop showing new replies then. A shown window off the screen
- *   keeps drawing once Windows' occlusion check is off (see OCCLUSION_SWITCH).
+ *   keeps drawing once the occlusion check is off (see OCCLUSION_SWITCH).
+ *   macOS moves such a window back onto the screen unless it may be larger
+ *   than the screen (enableLargerThanScreen).
  */
 
 const path = require('path');
@@ -34,9 +36,9 @@ const LOST_MS = 25000;
 const SIGNED_IN_MS = 1200;
 // The size chats lay out at while they wait off the screen.
 const PARK_SIZE = { width: 1200, height: 860 };
-// The app sets this before it starts: without it Windows reports the helper
-// window as covered and Chromium stops drawing it.
-const OCCLUSION_SWITCH = ['disable-features', 'CalculateNativeWinOcclusion'];
+// The app sets this before it starts: without it Windows and macOS report the
+// helper window as covered and Chromium stops drawing it.
+const OCCLUSION_SWITCH = process.platform === 'darwin' ? ['disable-backgrounding-occluded-windows'] : ['disable-features', 'CalculateNativeWinOcclusion'];
 // The small window a page opens in by itself when it needs you (the `webllm`
 // command: a sign-in, a human check). The page fills it under its title.
 const POPUP = { width: 460, height: 660, head: 56, edge: 8, row: 40 };
@@ -257,6 +259,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
   }
   let ses = null;
   let loading = null;
+  let origin = ''; // of the extension in here
   let host = null;
   let shown = null; // tabId shown in the panel
 
@@ -269,6 +272,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     loading = Promise.resolve()
       .then(() => extensions.loadExtension(extensionDir, { allowFileAccess: false }))
       .then((extension) => {
+        origin = (extension && extension.url) || '';
         // Its worker starts on its own only when a page wakes it; start it now
         // so it connects to the bridge before the first chat.
         const workers = ses.serviceWorkers;
@@ -284,14 +288,42 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     return loading;
   }
 
-  function parking() {
-    if (host && !host.isDestroyed()) return host;
+  // Tells the extension in here which bridge is this app's, and its token. To
+  // pair would hand the token to whoever asks first, and another WebLLM on
+  // this computer could be the one that answers.
+  async function introduce({ token, port }) {
+    if (!(await start()).ok || !origin) return false;
+    const page = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } }).webContents;
+    try {
+      await page.loadURL(new URL('options.html', origin).href);
+      await page.executeJavaScript('chrome.storage.local.set(' + JSON.stringify({ bridgeToken: token, bridgePort: port }) + ')');
+      return true;
+    } catch (_) { return false; } finally { if (!page.isDestroyed()) page.close(); }
+  }
+
+  function offScreen() {
     let displays = [];
     try { displays = screen.getAllDisplays(); } catch (_) {}
-    const at = parkPosition(displays.length ? displays : [{ bounds: { x: 0, y: 0 } }]);
+    return parkPosition(displays.length ? displays : [{ bounds: { x: 0, y: 0 } }]);
+  }
+  // A monitor that comes, goes or changes can bring the window into sight.
+  function moveOff() {
+    if (!host || host.isDestroyed()) return;
+    const at = offScreen();
+    host.setPosition(at.x, at.y);
+  }
+  let following = false;
+  function parking() {
+    if (host && !host.isDestroyed()) return host;
+    if (!following && screen.on) {
+      following = true;
+      ['display-added', 'display-removed', 'display-metrics-changed'].forEach((name) => screen.on(name, moveOff));
+    }
+    const at = offScreen();
     host = new BrowserWindow({
       x: at.x, y: at.y, width: PARK_SIZE.width, height: PARK_SIZE.height,
       show: false, frame: false, skipTaskbar: true, focusable: false, type: 'toolbar',
+      enableLargerThanScreen: true, hiddenInMissionControl: true, // for macOS
       title: 'WebLLM chats', backgroundColor: '#ffffff',
       webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false }
     });
@@ -511,7 +543,7 @@ function createAppBrowser({ electron, extensionDir, getWindow, emit, store, icon
     host = null;
   }
 
-  return { start, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, signIn, accountsChanged, signOut, contents, size, fit, has: (tabId) => views.has(tabId) };
+  return { start, introduce, open, restore, show, popup, closePopup, navigate, close, list, closeAll, fill, signIn, accountsChanged, signOut, contents, size, fit, has: (tabId) => views.has(tabId) };
 }
 
 module.exports = { createAppBrowser, sameSite, signInForm, pageNeeds, PARTITION, SITE_URLS, OCCLUSION_SWITCH, parkPosition, validBounds, PARK_SIZE };

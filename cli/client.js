@@ -14,15 +14,18 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { pipePath, readMessages, writeMessage } = require('./pipe');
+const standalone = require('./standalone');
 
 const START_MS = 60000; // an app that is just updating or starting takes a while
 const RENEW_MS = 15000;
+const AGAIN_MS = 3000;
 // It cannot start again while something else uses it.
 const OLD = 'An older WebLLM is still running, so this terminal uses it too. Close WebLLM’s window and your other webllm terminals, then start webllm again.';
 
 // This file runs in the app's own program (ELECTRON_RUN_AS_NODE), or in Node
 // from the source folder.
 function program() {
+  if (standalone.STANDALONE) return { standalone: true };
   const exe = process.execPath;
   const root = path.join(__dirname, '..');
   if (/^webllm(\.exe)?$/i.test(path.basename(exe))) return { exe, args: [], packaged: true };
@@ -71,26 +74,43 @@ class Connection extends EventEmitter {
   end() { this.socket.end(); }
 }
 
-async function connect({ onStart, pipe, launch = startApp } = {}) {
+// Starts the one from npm, after getting its browser the first time.
+async function startStandalone({ onFetch, fail }) {
+  standalone.start(await standalone.browser({ onProgress: onFetch }), fail);
+}
+
+/**
+ * @param {object} [options]
+ * @param {() => void} [options.onStart]  it was not running
+ * @param {(percent: number) => void} [options.onFetch]  from npm: its browser is downloaded, once
+ */
+async function connect({ onStart, onFetch = () => {}, pipe, launch } = {}) {
   const app = program();
-  const at = pipe || process.env.WEBLLM_PIPE || pipePath({ packaged: app.packaged });
+  const at = pipe || process.env.WEBLLM_PIPE || pipePath(app);
   let socket = await tryConnect(at);
   for (let renewed = false; ; renewed = true) {
     if (!socket) {
       if (onStart) onStart();
       // An app that starts again does so by itself. Ours is for when it does not.
-      let start = Date.now() + (renewed ? RENEW_MS : 0);
-      const until = Date.now() + START_MS;
-      while (!socket && Date.now() < until) {
-        if (Date.now() >= start) { launch(app); start = Infinity; }
+      // The one from npm does not, and refuses ours until it has ended.
+      let start = Date.now() + (renewed && !app.standalone ? RENEW_MS : 0);
+      let until = Date.now() + START_MS;
+      let failed = '';
+      while (!socket && !failed && Date.now() < until) {
+        if (Date.now() >= start) {
+          if (launch) launch(app);
+          else if (app.standalone) { await startStandalone({ onFetch, fail: (why) => { failed = why; } }); until = Date.now() + START_MS; }
+          else startApp(app);
+          start = renewed && app.standalone ? Date.now() + AGAIN_MS : Infinity;
+        }
         await new Promise((resolve) => setTimeout(resolve, 200));
         socket = await tryConnect(at);
       }
-      if (!socket) throw new Error('WebLLM did not start. Open it once, then try again.');
+      if (!socket) throw new Error(failed || (app.standalone ? 'webllm did not start. Its log: ' + standalone.logFile() : 'WebLLM did not start. Open it once, then try again.'));
     }
     const connection = new Connection(socket);
     const answer = connection.next('hello', 'renew');
-    connection.send({ type: 'hello' });
+    connection.send({ type: 'hello', screen: app.standalone ? standalone.hasScreen() : undefined });
     const hello = await answer;
     if (hello.type === 'hello') {
       // One from before it could tell does not say.
@@ -118,7 +138,8 @@ function writeJson(name, value) {
   } catch (_) { /* asked again next time */ }
 }
 const inside = (dir, root) => {
-  const rel = path.relative(root.toLowerCase(), dir.toLowerCase());
+  const fold = (at) => (process.platform === 'linux' ? at : at.toLowerCase()); // there Work and work are two folders
+  const rel = path.relative(fold(root), fold(dir));
   return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
 const trusted = (dir) => (readJson('cli.json', {}).trusted || []).some((root) => inside(dir, root));

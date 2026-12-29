@@ -1186,7 +1186,7 @@ describe('the app’s side of the command', () => {
   afterEach(() => { open.splice(0).forEach((fn) => fn()); });
   let seq = 0;
 
-  async function setup({ page = {}, allowAny = true, window = false, chats = [] } = {}) {
+  async function setup({ page = {}, allowAny = true, window = false, chats = [], more = {} } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-'));
     const chatsFile = path.join(dir, 'chats.json');
     fs.writeFileSync(chatsFile, JSON.stringify(chats));
@@ -1239,6 +1239,7 @@ describe('the app’s side of the command', () => {
       sandbox: () => box, setSandbox: (on) => { box.enabled = on; log.boxed = (log.boxed || []).concat(on); }, saved, chatsFile: () => chatsFile, onIdle: () => { log.idle++; },
       clipboard: async () => { if (page.clipboard) return page.clipboard; throw new Error('locked'); },
       outdated: () => stale.on, renew: () => { log.renewed = true; stale.renew(); },
+      ...more,
       times: { tick: 10, settle: 60, command: 400, need: 30, needOver: 30, answer: 500, problem: 100, idle: 40, open: 1500, online: 50 }
     });
     const server = service.start();
@@ -1456,6 +1457,31 @@ describe('the app’s side of the command', () => {
     expect(second.old).toBe(true);
     second.end();
     before.close();
+  });
+
+  it('says that a sign-in needs a screen where there is none, and starts again where there is one', async () => {
+    const t = await setup({ page: { needs: 'signin' }, more: { screenless: () => true } });
+    const c = await t.client();
+    c.send({ type: 'hello', screen: false });
+    expect(await c.until('hello')).toMatchObject({ old: false });
+    c.send({ type: 'open', cwd: t.dir });
+    expect(await c.until('error')).toMatchObject({ code: 'need', message: expect.stringContaining('There is no screen here') });
+    expect(t.log.popups).toEqual([]);
+    c.socket.destroy();
+    await new Promise((r) => setTimeout(r, 30));
+    const d = await t.client();
+    d.send({ type: 'hello', screen: true });
+    await d.until('renew');
+  });
+
+  it('gives its extension the token itself where it can, so that no other bridge gets it', async () => {
+    const told = [];
+    const t = await setup({ more: { introduce: async () => { told.push(1); if (told.length === 2) { t.say({ type: 'extensions', extensions: [{ clientId: 3, browser: 'WebLLM' }] }); t.tabs(); } } } });
+    const c = await t.client();
+    c.send({ type: 'open', cwd: t.dir });
+    await c.until('opened', 8000);
+    expect(told).toHaveLength(2);
+    expect(t.log.sent.some((m) => m.type === 'pair.start')).toBe(false);
   });
 
   it('knows when a file of the app changed', () => {

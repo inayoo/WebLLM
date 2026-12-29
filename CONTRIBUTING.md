@@ -117,3 +117,20 @@ This project is licensed under the **GNU General Public License v3.0 or later**
 (see [`LICENSE`](LICENSE)). By submitting a pull request you agree that your
 contribution is licensed under the same terms. Do not paste code from a project
 with an incompatible license.
+
+## The terminal on npm
+
+`npm run build:cli` puts together `webllm-cli` in `dist/npm`: `webllm` for
+DeepSeek without the app. `node scripts/try-cli.js` tries an installed one that
+was built with `npm run build:cli -- dist/npm-try --try`. GitHub does the same
+on Windows, macOS and Linux (`.github/workflows/cli.yml`).
+
+To have each release published:
+
+1. Publish it once by hand: `npm login`, then `npm publish ./dist/npm --access public`.
+   Only then name `npm install -g webllm-cli` in the README and in cli/GUIDE.md:
+   until it is there, anybody could take the name.
+2. On npmjs.com, in the package's settings, add GitHub Actions as a trusted
+   publisher: this repository, workflow `release.yml`.
+3. In the repository's settings on GitHub, add the Actions variable
+   `NPM_PUBLISH` with the value `true`.

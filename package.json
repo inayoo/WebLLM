@@ -38,6 +38,7 @@
     "bridge": "node bridge/server.js",
     "test": "node scripts/run-tests.js",
     "test:watch": "node scripts/run-tests.js --watch",
+    "build:cli": "node scripts/build-cli.js",
     "scan:secrets": "node scripts/scan-secrets.js",
     "dist": "electron-builder --win nsis --x64 --publish never",
     "dist:dir": "electron-builder --win --x64 --dir --publish never"

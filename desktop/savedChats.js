@@ -37,7 +37,8 @@ const SHELL = /^[ \t]*(`{3,}|~{3,})[ \t]*(?:bash|sh|zsh|shell|powershell|pwsh|ps
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const same = (a, b) => oneLine(a) === oneLine(b);
 const indexOf = (id) => { const n = parseInt(String(id).slice(1), 10); return Number.isInteger(n) && n >= 0 ? n : -1; };
-const folderKey = (dir) => path.resolve(String(dir)).toLowerCase();
+// On Linux Work and work are two folders.
+const folderKey = (dir) => (process.platform === 'linux' ? path.resolve(String(dir)) : path.resolve(String(dir)).toLowerCase());
 
 // A cut text says so, and does not leave a code block open.
 function clip(text, max) {

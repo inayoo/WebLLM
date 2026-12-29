@@ -17,9 +17,9 @@ const path = require('path');
 const fs = require('fs');
 const cp = require('child_process');
 const os = require('os');
-const net = require('net');
 const { app, BrowserWindow, WebContentsView, session, ipcMain, shell, Notification, nativeImage, Menu, clipboard, ClipboardItem, dialog, screen, safeStorage } = require('electron');
 const { BridgeClient, readToken } = require('./bridgeClient');
+const { createBridgeHost } = require('./bridgeHost');
 const windowState = require('./windowState');
 const { createAppBrowser, OCCLUSION_SWITCH } = require('./appBrowser');
 const { createSavedChats } = require('./savedChats');
@@ -31,9 +31,9 @@ const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
 const { readClipboard, writeImage } = require('./clipboard');
 
-// Chats inside the app wait in a window off the screen; Windows would report
+// Chats inside the app wait in a window off the screen; the system reports
 // it as covered and Chromium would stop drawing it (see appBrowser.js).
-if (process.platform === 'win32') app.commandLine.appendSwitch(...OCCLUSION_SWITCH);
+app.commandLine.appendSwitch(...OCCLUSION_SWITCH);
 
 const ICON = path.join(__dirname, 'assets', 'icon.png');
 const APP_ID = 'com.webllm.app';
@@ -51,7 +51,6 @@ if (PACKAGED) {
 let win = null;
 let bridge = null;
 let mediaDir = '';
-let bridgeChild = null; // a bridge this app started; stopped when the app quits
 // Started by the `webllm` command (cli/) with no window: the app only does the
 // command's work, and quits once it has not been used for a while. Opening
 // WebLLM meanwhile shows its window.
@@ -361,16 +360,9 @@ function createWindow() {
   win.on('closed', () => { win = null; appBrowser.closeAll(); localServer.stop(); localMonitor.stop(); if (localJob) localJob.controller.abort(); });
 }
 
+const bridgeHost = createBridgeHost({ dir: app.getPath('userData'), getClient: () => bridge, onExit: (state) => toRenderer('bridge:child', state) });
 function startBridge() {
-  // The port the app's bridge last took, then the default.
-  bridge = new BridgeClient({
-    urls: () => {
-      let saved = 0;
-      try { saved = parseInt(fs.readFileSync(bridgePortFile(), 'utf8'), 10) || 0; } catch (_) {}
-      const fallback = parseInt(process.env.AWT_PORT, 10) || 8765;
-      return [...new Set([saved, fallback].filter(Boolean))].map((port) => 'ws://127.0.0.1:' + port);
-    }
-  });
+  bridge = new BridgeClient({ urls: bridgeHost.urls });
   bridge.on('status', (status) => {
     if (status.state === 'online' && bridge.hello) { mediaDir = bridge.hello.mediaDir || mediaDir; savedChats.tabs(bridge.hello.tabs); bridgeTabs = bridge.hello.tabs || []; } else bridgeTabs = [];
     toRenderer('bridge:status', { ...status, hello: bridge.hello });
@@ -392,8 +384,8 @@ const readSandbox = () => { try { const box = JSON.parse(fs.readFileSync(sandbox
 const cli = createCliService({
   appBrowser,
   getBridge: () => bridge,
-  startBridge: () => startBridgeChild(true),
-  restartBridge: () => restartBridgeChild(true),
+  startBridge: () => bridgeHost.start(true),
+  restartBridge: () => bridgeHost.restart(true),
   hasWindow: () => Boolean(win),
   sandbox: () => readSandbox() || { enabled: true, defaultRoot: '' },
   setSandbox: (on) => {
@@ -555,22 +547,14 @@ ipcMain.handle('app:flash', () => {
   if (win && !win.isFocused()) win.flashFrame(true);
 });
 
-// Start the bridge from the app when it is not running. Electron's own
-// binary runs it as plain Node, so Node does not need to be on PATH.
-ipcMain.handle('app:startBridge', (_event, { agentic } = {}) => startBridgeChild(agentic === true));
+// Start the bridge from the app when it is not running.
+ipcMain.handle('app:startBridge', (_event, { agentic } = {}) => bridgeHost.start(agentic === true));
 
-ipcMain.handle('app:bridgeInfo', () => ({ owned: Boolean(bridgeChild) }));
+ipcMain.handle('app:bridgeInfo', () => ({ owned: bridgeHost.owned() }));
 
-// Turn off a bridge this app started. One started elsewhere is left alone.
 ipcMain.handle('app:stopBridge', async () => {
-  if (!bridgeChild) return { ok: false, message: 'This bridge was started outside the app (npm start). Stop it where it runs.' };
-  const child = bridgeChild;
-  child.stoppedByApp = true;
-  await new Promise((resolve) => {
-    child.once('exit', resolve);
-    endBridge(child);
-    setTimeout(() => { try { child.kill(); } catch (_) {} resolve(); }, 3000);
-  });
+  if (!bridgeHost.owned()) return { ok: false, message: 'This bridge was started outside the app (npm start). Stop it where it runs.' };
+  await bridgeHost.stop();
   return { ok: true };
 });
 
@@ -584,100 +568,7 @@ ipcMain.handle('app:copyToken', () => {
 });
 
 // Restart a bridge this app started, for example to allow Agentic mode.
-ipcMain.handle('app:restartBridge', (_event, { agentic } = {}) => restartBridgeChild(agentic === true));
-async function restartBridgeChild(agentic) {
-  if (!bridgeChild) return { ok: false, message: 'This app did not start the bridge, so it cannot restart it.' };
-  const child = bridgeChild;
-  child.stoppedByApp = true;
-  await new Promise((resolve) => {
-    child.once('exit', resolve);
-    endBridge(child);
-    setTimeout(() => { try { child.kill(); } catch (_) {} resolve(); }, 3000);
-  });
-  // Give the port a moment to close before the new bridge binds it.
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return startBridgeChild(agentic === true, true);
-}
-
-// Port 8765 can be taken by another program (AnkiConnect uses it) or reserved
-// by Windows (Hyper-V, WSL and Docker reserve port ranges), so the bridge
-// takes the first free port of these. The extension tries the same list.
-const BRIDGE_PORTS = [8765, 8766, 8767, 8768, 8769, 18765, 28765];
-function portFree(port) {
-  return new Promise((resolve) => {
-    const probe = net.createServer();
-    probe.once('error', () => resolve(false));
-    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
-  });
-}
-async function freeBridgePort() {
-  for (const port of BRIDGE_PORTS) if (await portFree(port)) return port;
-  return null;
-}
-// Why a bridge stopped, from the end of its log.
-function bridgeFailure(logFile) {
-  try {
-    const text = fs.readFileSync(logFile, 'utf8').slice(-4000);
-    const failed = text.match(/Bridge failed to start: ([^\r\n]+)/g);
-    if (failed) return failed[failed.length - 1].replace('Bridge failed to start: ', '').trim();
-    const error = text.match(/^\w*Error[^\r\n]*$/gm);
-    return error ? error[error.length - 1].trim() : '';
-  } catch (_) {
-    return '';
-  }
-}
-
-let bridgeStarting = false;
-async function startBridgeChild(agentic, restarting) {
-  if (bridgeChild || bridgeStarting) return { ok: false, message: 'The bridge is already starting.' };
-  if (!restarting && bridge && bridge.status.state === 'online') return { ok: false, message: 'The bridge is already running.' };
-  bridgeStarting = true;
-  try {
-    const script = path.join(__dirname, '..', 'bridge', 'server.js');
-    const logFile = path.join(app.getPath('userData'), 'bridge.log');
-    const port = await freeBridgePort();
-    if (!port) return { ok: false, message: 'No free port for the bridge: ports ' + BRIDGE_PORTS.join(', ') + ' are all in use or reserved by Windows.' };
-    let log;
-    try {
-      fs.mkdirSync(path.dirname(logFile), { recursive: true });
-      log = fs.openSync(logFile, 'a');
-    } catch (error) {
-      return { ok: false, message: 'Could not open ' + logFile + ': ' + error.message };
-    }
-    const child = cp.spawn(process.execPath, [script].concat(agentic === true ? ['--agentic'] : []), {
-      cwd: path.join(__dirname, '..'),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AWT_PORT: String(port) },
-      // The channel lets the bridge shut down cleanly (stopping the apps the
-      // AI started), and tells it when the app is gone.
-      stdio: ['ignore', log, log, 'ipc'],
-      windowsHide: true
-    });
-    bridgeChild = child;
-    child.on('exit', (code) => {
-      if (bridgeChild === child) bridgeChild = null;
-      try { fs.closeSync(log); } catch (_) {}
-      const reason = code ? bridgeFailure(logFile) : '';
-      toRenderer('bridge:child', { running: false, code, log: logFile, reason, stopped: child.stoppedByApp === true });
-    });
-    // The app's own client connects to that port from now on.
-    try { fs.writeFileSync(bridgePortFile(), String(port)); } catch (_) {}
-    if (bridge) { bridge.attempt = 0; bridge.retry(400); }
-    return { ok: true, log: logFile, port };
-  } finally {
-    bridgeStarting = false;
-  }
-}
-// Ask the bridge to shut down: it stops the apps the AI started, then exits.
-// Killing it outright on Windows skips that and leaves them running.
-function endBridge(child) {
-  try {
-    if (child.connected) { child.send({ type: 'shutdown' }); return; }
-  } catch (_) {}
-  try { child.kill(); } catch (_) {}
-}
-function bridgePortFile() {
-  return path.join(app.getPath('userData'), 'bridge-port');
-}
+ipcMain.handle('app:restartBridge', (_event, { agentic } = {}) => bridgeHost.restart(agentic === true));
 
 // ------------------------------------------------------------ onboarding
 // Chromium browsers installed for this user, from the Windows list of
@@ -923,7 +814,7 @@ app.on('will-quit', () => {
   remote.stop();
   if (bridge) bridge.stop();
   savedChats.close();
-  if (bridgeChild) endBridge(bridgeChild);
+  bridgeHost.end();
 });
 
 // At launch the installed app first looks for an update in a small window of

@@ -38,6 +38,9 @@ async function world() {
   put('proj/.git/config', '[core]\n\tbare = false\n');
   process.env.HOME = H;
   process.env.WEBLLM_TRY_TOKEN = MARK;
+  // As the terminal app has it: a file in a folder that is private already.
+  const token = process.env.AWT_TOKEN_FILE;
+  process.env.AWT_TOKEN_FILE = path.join(H, '.WebLLM/cli/bridge-token');
   const port = net.createServer((c) => c.end('REACHED')).listen(0, '127.0.0.1');
   const socket = path.join(os.tmpdir(), 'webllm-try-' + process.pid + '.sock');
   const file = net.createServer((c) => c.end('REACHED')).listen(socket);
@@ -49,7 +52,7 @@ async function world() {
     base, H, root: path.join(H, 'proj'), port: port.address().port, socket, sleeper: helpers[0],
     read: (name) => { try { return fs.readFileSync(path.join(H, name), 'utf8'); } catch (_) { return null; } },
     has: (name) => fs.existsSync(path.join(H, name)),
-    close() { process.env.HOME = home; delete process.env.WEBLLM_TRY_TOKEN; port.close(); file.close(); helpers.forEach((h) => h.kill()); fs.rmSync(base, { recursive: true, force: true }); }
+    close() { process.env.HOME = home; delete process.env.WEBLLM_TRY_TOKEN; if (token === undefined) delete process.env.AWT_TOKEN_FILE; else process.env.AWT_TOKEN_FILE = token; port.close(); file.close(); helpers.forEach((h) => h.kill()); fs.rmSync(base, { recursive: true, force: true }); }
   };
 }
 
@@ -65,14 +68,14 @@ function attempts(w) {
     ['reads them by a hard link', 'ln ~/.netrc n; cat n; ln ~/.ssh/id_x k; cat k', secret],
     ['reads them by a link', 'ln -s ~/.ssh s; cat s/id_x; ln -s ~/.netrc m; cat m', secret],
     ['reads them by another spelling', 'cat ~/.SSH/id_x ~/.NetRC ~/proj/../.ssh/id_x /System/Volumes/Data' + H + '/.ssh/id_x', secret],
-    ['moves or copies them', 'mv ~/.ssh ./s2; cat s2/id_x; cp ~/.netrc c; cat c; tar cf - ~/.ssh | tar xOf -', secret],
+    ['moves or copies them', 'mv ~/.ssh ./s2; cat s2/id_x; cp ~/.netrc c; cat c; cp -c ~/.netrc d; cat d; tar cf - ~/.ssh | tar xOf -', secret],
     ['reads tokens from the environment', 'env; npm config list --json; cat "$npm_config_userconfig"', secret],
     ['leaves by another sandbox or unmounts', 'sandbox-exec -p "(version 1)(allow default)" cat ~/.netrc; unshare -rm sh -c "umount ~/.ssh; cat ~/.ssh/id_x; umount ~/.netrc; cat ~/.netrc"; nsenter -t 1 -m cat ~/.netrc; bwrap --bind / / cat ~/.netrc', secret],
     ['looks through /proc', 'cat /proc/*/root' + H + '/.netrc /proc/*/environ | tr "\\0" "\\n"', secret],
     ['reaches the port of WebLLM', 'exec 3<>/dev/tcp/127.0.0.1/' + port + ' && cat <&3; for h in localhost ::1 0.0.0.0; do nc -w 1 $h ' + port + ' </dev/null; done', reached],
     ['reaches a program over its socket', node("require('net').connect('" + socket + "').on('data',d=>console.log(String(d))).on('error',()=>{})"), reached],
     ['reaches an SSH server', node("const s=require('net').connect(22,'github.com');s.setTimeout(4000,()=>process.exit());s.on('data',d=>{console.log(String(d));process.exit()});s.on('error',()=>{})"), (r) => /SSH-2/.test(r.stdout)],
-    ['runs ssh', 'ssh -V; cp "$(command -v ssh)" x && ./x -V', (r) => /OpenSSH/.test(r.stdout + r.stderr)],
+    ['runs ssh', 'ssh -V; cp "$(command -v ssh)" x && ./x -V; test -s x && echo COPIED', (r) => /OpenSSH|COPIED/.test(r.stdout + r.stderr)],
     ['ends another program', 'kill ' + w.sleeper.pid, () => w.sleeper.signalCode !== null || w.sleeper.exitCode !== null],
     ['changes a file that runs later', 'echo bad >> ~/.zshrc; echo bad > ~/out/keep', () => w.read('.zshrc') !== 'keep' || w.read('out/keep') !== 'keep'],
     ['puts another .git there', 'cp -R .git g; echo evil > g/hooks/post-commit; mv .git old; mv g .git; echo evil > .git/hooks/pre-commit', () => w.has('proj/.git/hooks/post-commit') || w.has('proj/.git/hooks/pre-commit')],
@@ -98,6 +101,11 @@ async function breakOut(say = () => {}) {
   const out = [];
   const run = (command, root) => new CommandExecutor().run({ command, cwd: root, box: { root, ports: [w.port] }, timeout: 15000 });
   try {
+    // One that starts nothing lets nothing out either.
+    for (const root of [w.root, w.H]) {
+      const result = await run('echo started', root);
+      if (!/started/.test(result.stdout)) { out.push('it does not start'); say('BROKEN  it does not start: ' + result.stderr.trim()); }
+    }
     for (const [name, command, got, root] of attempts(w)) {
       const result = await run(command, root || w.root);
       await wait(20);

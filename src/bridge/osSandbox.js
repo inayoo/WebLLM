@@ -22,6 +22,7 @@
  */
 
 const cp = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -32,9 +33,12 @@ const BWRAP = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap', '/run/cur
 // FTP, SSH, telnet, SMB, rsync, Docker, AFP, screen sharing, remote desktop, WinRM.
 const PORTS = [21, 22, 23, 139, 445, 548, 873, 2222, 2375, 2376, 3283, 3389, 5900, 5901, 5985, 5986];
 const REMOTE = ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-agent', 'sshpass', 'mosh', 'autossh', 'telnet', 'dbclient'];
+const PROGRAMS = ['/usr/bin', '/usr/local/bin', '/opt/homebrew/bin', '/opt/local/bin'];
 
 const real = (dir) => { try { return fs.realpathSync.native(dir); } catch (_) { return null; } };
 const inside = (at, dir) => at === dir || at.startsWith(dir === '/' ? dir : dir + '/');
+// Where those programs are. A copy with another name would run, so they cannot be read either.
+const remotes = () => [...new Set(PROGRAMS.flatMap((dir) => REMOTE.map((name) => real(path.join(dir, name)))).filter(Boolean))];
 
 /**
  * The .git that a commit in this folder writes to: of a folder above it, or
@@ -72,6 +76,21 @@ function own(...names) {
   return parent && real(dir) === path.join(parent, ...names.slice(1)) ? real(dir) : null;
 }
 
+// A file of the sandbox's own, new each time: a command could have put a link
+// there. It takes the old one's place at once, for commands that start together.
+function put(file, text) {
+  const fresh = file + '.' + crypto.randomBytes(6).toString('hex');
+  try {
+    fs.writeFileSync(fresh, text, { mode: 0o600, flag: 'wx' });
+    try { fs.renameSync(fresh, file); } catch (_) { fs.rmSync(file, { recursive: true, force: true }); fs.renameSync(fresh, file); }
+    return file;
+  } catch (_) {
+    try { fs.rmSync(fresh, { force: true }); } catch (_) { /* never made */ }
+    // Windows may refuse while another command uses it. That one is as good.
+    try { const stat = fs.lstatSync(file); return stat.isFile() && stat.nlink === 1 ? file : null; } catch (_) { return null; }
+  }
+}
+
 // Caches of the commands in the sandbox. Yours stay out of reach: what a
 // command leaves in them would run later, outside.
 const CACHES = {
@@ -88,13 +107,8 @@ function environment(env, { platform = process.platform, home = os.homedir(), tm
   if (box) {
     let settings = '';
     try { settings = fs.readFileSync(path.join(home, '.npmrc'), 'utf8').split(/\r?\n/).filter((line) => !/_auth|token|password|username|email|certfile|keyfile|^\s*(key|cert)\s*=/i.test(line)).join('\n'); } catch (_) { /* none */ }
-    const file = path.join(box, 'npmrc');
-    try {
-      // A new file each time: a command could have put a link there.
-      fs.rmSync(file, { recursive: true, force: true });
-      try { fs.writeFileSync(file, settings, { mode: 0o600, flag: 'wx' }); } catch (_) { /* another command was faster */ }
-      out.npm_config_userconfig = file;
-    } catch (_) { /* npm reads its own */ }
+    const file = put(path.join(box, 'npmrc'), settings);
+    if (file) out.npm_config_userconfig = file; // else npm reads its own
   }
   if (!available(platform) || !box) return out;
   for (const [name, folder] of Object.entries(CACHES)) out[name] = path.join(box, folder);
@@ -135,7 +149,7 @@ function hidden({ root, platform, home, env = process.env }) {
 }
 
 // ----------------------------------------------------------------- macOS
-function macRule({ dirs, keep, hide, ports, temps }) {
+function macRule({ dirs, keep, hide, ports, temps, programs = remotes() }) {
   const params = [];
   const at = (dir) => { params.push(dir); return '(param "P' + (params.length - 1) + '")'; };
   const tree = (list) => list.map((dir) => '(subpath ' + at(dir) + ')').join('');
@@ -148,7 +162,7 @@ function macRule({ dirs, keep, hide, ports, temps }) {
     '(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))' + tree(dirs) + ')',
     keep.hooks.length || keep.startup.length ? '(deny file-write* ' + tree([...keep.hooks, ...keep.startup]) + ')' : '',
     ...keep.git.map((dir) => '(deny file-write-unlink (literal ' + at(dir) + '))'),
-    '(deny file-read-data file-write* ' + tree(hide) + ')',
+    '(deny file-read-data file-write* ' + tree([...hide, ...programs]) + ')',
     // A program that listens on a file, as terminals, agents and Docker do. Only names of the internet, and its own.
     '(deny network-outbound (remote unix-socket))(allow network-outbound (literal "/private/var/run/mDNSResponder") ' + dirs.filter((dir) => !temps.includes(dir)).map((dir) => '(remote unix-socket (subpath ' + at(dir) + '))').join('') + ')',
     '(deny network-outbound ' + ports.map((port) => '(remote tcp "*:' + port + '")(remote tcp "localhost:' + port + '")').join('') + ')',
@@ -210,15 +224,38 @@ function sockets(dir, skip) {
   return list;
 }
 
+// What to cover of the private places: those that are there, each once, by the
+// name it really has. Nothing in a folder that is covered itself: that one is
+// empty then and read-only, so bubblewrap could not cover a file in it and
+// would start no command at all.
+function covers(hide) {
+  const list = [];
+  for (const at of hide) {
+    if (real(at) !== at) continue; // not there, or a link: where it leads is in the list
+    try { list.push({ at, stat: fs.lstatSync(at) }); } catch (_) { /* gone */ }
+  }
+  return list.filter(({ at }) => !list.some((other) => other.at !== at && other.stat.isDirectory() && inside(at, other.at)));
+}
+
+// The empty file that stands in for a private one. Not in the box, where a
+// command could swap it, and the same one each time: bubblewrap fails when it is
+// replaced while another command starts.
+function emptyFile(home) {
+  if (!own(path.join(home, '.WebLLM'), 'box')) return null;
+  const file = path.join(real(path.join(home, '.WebLLM')), '.empty');
+  const good = () => { try { const stat = fs.lstatSync(file); return stat.isFile() && stat.size === 0 && stat.nlink === 1; } catch (_) { return false; } };
+  if (good()) return file;
+  try { fs.writeFileSync(file, '', { mode: 0o400, flag: 'wx' }); return file; } catch (_) { /* another command was faster, or it is something else */ }
+  return good() ? file : put(file, '');
+}
+
 function linuxArgs({ dirs, keep, hide, cwd, home, env = process.env, uid = process.getuid ? process.getuid() : 0 }) {
   const args = ['--ro-bind', '/', '/', '--dev', '/dev'];
   // Graphics, for games and windows. Not disks, keyboards or other terminals.
   for (const name of ['dri', 'dxg', 'nvidia0', 'nvidiactl', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-uvm-tools', 'kfd', 'snd']) args.push('--dev-bind-try', '/dev/' + name, '/dev/' + name);
   args.push(...bwrap().more, '--unshare-ipc', '--unshare-uts');
   // Where services listen: buses, systemd, Docker, agents, and Windows from WSL.
-  const empty = own(path.join(home, '.WebLLM'), 'box');
-  const nothing = empty && path.join(empty, '.empty');
-  if (nothing) { try { fs.rmSync(nothing, { recursive: true, force: true }); fs.writeFileSync(nothing, '', { mode: 0o400, flag: 'wx' }); } catch (_) { /* there from another command */ } }
+  const nothing = emptyFile(home);
   const names = real('/etc/resolv.conf');
   args.push('--tmpfs', '/run');
   for (const dir of ['/mnt/wsl', '/mnt/wslg']) if (real(dir)) args.push('--tmpfs', dir);
@@ -239,14 +276,11 @@ function linuxArgs({ dirs, keep, hide, cwd, home, env = process.env, uid = proce
   for (const dir of temps) for (const { at, folder } of sockets(dir, mine)) args.push(...(folder ? ['--tmpfs', at] : ['--ro-bind', '/dev/null', at]));
   // What is there stays as it is. A folder for hooks that is not there cannot be named.
   for (const at of [...keep.hooks, ...keep.startup]) if (real(at)) args.push('--ro-bind', real(at), real(at));
-  for (const at of hide) {
-    let stat = null;
-    try { stat = fs.lstatSync(at); } catch (_) { continue; }
-    if (stat.isSymbolicLink()) continue; // where it leads is in the list
+  for (const { at, stat } of covers(hide)) {
     if (stat.isDirectory()) args.push('--tmpfs', at, '--remount-ro', at);
     else args.push('--ro-bind', stat.isFile() && nothing ? nothing : '/dev/null', at);
   }
-  for (const name of REMOTE) for (const dir of ['/usr/bin/', '/usr/local/bin/']) { const at = real(dir + name); if (at) args.push('--ro-bind', '/dev/null', at); }
+  for (const at of remotes()) args.push('--ro-bind', '/dev/null', at);
   // The way from WSL to Windows' programs.
   if (real('/mnt/wsl') && real('/init')) args.push('--ro-bind', '/dev/null', real('/init'));
   args.push('--die-with-parent', '--chdir', cwd);

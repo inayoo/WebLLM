@@ -51,6 +51,25 @@ describe.skipIf(!box.available())('the sandbox of macOS and Linux', () => {
     const { breakOut } = require('../scripts/try-sandbox.js');
     expect(await breakOut()).toEqual([]);
   }, 60000);
+  it('starts when a private file is in a private folder, as the token of the terminal app is', async () => {
+    const was = process.env.AWT_TOKEN_FILE;
+    const home = process.env.WEBLLM_HOME;
+    process.env.WEBLLM_HOME = path.join(base, 'home');
+    process.env.AWT_TOKEN_FILE = path.join(base, 'home', 'cli', 'profile', 'bridge-token');
+    fs.mkdirSync(path.dirname(process.env.AWT_TOKEN_FILE), { recursive: true });
+    fs.writeFileSync(process.env.AWT_TOKEN_FILE, 'MADEUPVALUE');
+    try {
+      const res = await run('echo hi > f; cat f "' + process.env.AWT_TOKEN_FILE + '" 2> /dev/null');
+      expect(res.stdout).toBe('hi\n');
+    } finally {
+      if (was === undefined) delete process.env.AWT_TOKEN_FILE; else process.env.AWT_TOKEN_FILE = was;
+      if (home === undefined) delete process.env.WEBLLM_HOME; else process.env.WEBLLM_HOME = home;
+    }
+  });
+  it('starts many at the same time', async () => {
+    const all = await Promise.all(Array.from({ length: 24 }, (_, i) => run('echo ' + i)));
+    expect(all.map((res) => res.stdout.trim() + res.stderr)).toEqual(all.map((_, i) => String(i)));
+  }, 30000);
   it('ends what a command leaves running', async () => {
     await run('nohup sleep 35.35 > /dev/null 2>&1 &');
     await wait(200);

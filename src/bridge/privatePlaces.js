@@ -64,7 +64,7 @@ function privatePlaces({ platform = process.platform, home = os.homedir(), env =
 
 // Files that run by themselves later: when a terminal opens, at sign-in, or with git.
 const STARTUP = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.zlogout', '.config/fish', '.config/autostart', '.config/systemd',
-  '.config/environment.d', '.config/git', '.gitconfig', '.xprofile', '.xinitrc', '.xsessionrc', '.vimrc', '.config/nvim', '.tmux.conf', 'Library/LaunchAgents', '.WebLLM/cli', '.WebLLM/run', '.WebLLM/cli.json'];
+  '.config/environment.d', '.config/git', '.gitconfig', '.xprofile', '.xinitrc', '.xsessionrc', '.vimrc', '.config/nvim', '.tmux.conf', 'Library/LaunchAgents', '.WebLLM/cli', '.WebLLM/run', '.WebLLM/cli.json', '.WebLLM/.empty'];
 function startupFiles({ home = os.homedir() } = {}) { return STARTUP.map((name) => nodePath.join(home, ...name.split('/'))); }
 
 // ------------------------------------------------------------ environment

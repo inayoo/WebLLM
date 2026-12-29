@@ -269,12 +269,15 @@ All features are described in [Desktop app](#desktop-app) below.
 
 ### 7. In a terminal
 
-The installer adds the command `webllm` (any case) for DeepSeek. Without the app,
-and on macOS and Linux, get it from npm (Node 22.12 or newer; see
-[cli/NPM.md](cli/NPM.md)):
+The installer adds the command `webllm` (any case) for DeepSeek. It also runs
+without the app, on Windows, macOS and Linux. That one is not on npm yet: build it
+from this repository (Node 22.12 or newer):
 
 ```sh
-npm install -g webllm-cli
+npm ci
+npm run build:cli
+npm pack ./dist/npm
+npm install -g ./webllm-cli-0.3.0.tgz
 ```
 
 Open a new terminal, go to a folder and type it:

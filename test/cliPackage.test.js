@@ -39,7 +39,7 @@ describe('the npm package', () => {
   });
   it('runs with Node, and says what is only in the app', () => {
     expect(run('--version').stdout.trim()).toBe(app.version);
-    expect(run('docs').stdout).toContain('npm install -g webllm-cli');
+    expect(run('docs').stdout).toContain('one without the app, for\nWindows, macOS and Linux');
     expect(run('docs', 'harness').stdout).toContain('# Harness API');
     expect(run('docs', 'phone').stdout).toContain('Only the WebLLM app for Windows');
     expect(run('-p', 'hi').status).toBe(2);

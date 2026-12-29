@@ -474,7 +474,7 @@ function createCliService(deps) {
     // You turned the sandbox on or off since the AI last heard of it.
     boxNote() {
       if (!this.agentic || boxed() === this.box) return '';
-      return '\n\n(WebLLM: the sandbox is ' + (this.box ? 'off now. Your commands can write outside this folder, but keep your work in it unless I ask otherwise.' : 'on again. Your commands may write only in this folder and the temp folder.') + ')';
+      return '\n\n(WebLLM: the sandbox is ' + (this.box ? 'off now. Your commands can use SSH and write outside this folder, but keep your work in it unless I ask otherwise.' : 'on again. Your commands may write only in this folder and the temp folder, and cannot use SSH or my keys.') + ')';
     }
     async queue({ text, files }) {
       const box = boxed();

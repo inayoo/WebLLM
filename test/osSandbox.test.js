@@ -47,6 +47,15 @@ describe.skipIf(!box.available())('the sandbox of macOS and Linux', () => {
     expect((await run('bash evil.sh')).stderr).toContain('[WebLLM] The sandbox is on: commands can write only inside ' + root);
     expect((await run('exit 3')).stderr).toBe('');
   });
+  it('lets nothing out: keys, SSH, sockets, other programs, and what a command leaves for the next one', async () => {
+    const { breakOut } = require('../scripts/try-sandbox.js');
+    expect(await breakOut()).toEqual([]);
+  }, 60000);
+  it('ends what a command leaves running', async () => {
+    await run('nohup sleep 35.35 > /dev/null 2>&1 &');
+    await wait(200);
+    expect(cp.spawnSync('pgrep', ['-f', 'sleep 35[.]35'], { encoding: 'utf8' }).stdout).toBe('');
+  });
   it('does not touch a command without it', async () => {
     expect((await run('echo new > ../other/keep', { box: null })).exitCode).toBe(0);
     expect(fs.readFileSync(path.join(outside, 'keep'), 'utf8')).toBe('new\n');
@@ -87,6 +96,28 @@ describe.skipIf(!posix)('ending a command on macOS and Linux', () => {
       expect([running(a), running(b)]).toEqual([false, false]);
     });
   }
+});
+
+describe('git that could run a program later', () => {
+  const { programs, guard } = require('../src/bridge/gitGuard.js');
+  it('knows such settings from the others', () => {
+    expect(programs('[core]\n\tbare = false\n\tfsmonitor = evil\n[alias]\n\tst = status\n[filter "x"]\n\tclean = evil %f\n[remote "origin"]\n\turl = https://a\n[include]\n\tpath = ../b')).toEqual(['core.fsmonitor=evil', 'alias.st=status', 'filter.x.clean=evil %f', 'include.path=../b']);
+    expect(programs('[core]\n\thooksPath = .husky/_\n[user]\n\tname = a\n[branch "x"]\n\tremote = origin\n[submodule "a"]\n\turl = b\n\tactive = true')).toEqual([]);
+  });
+  it('puts the file back only when one was added', () => {
+    cp.execFileSync('git', ['init', '-q'], { cwd: root });
+    const config = path.join(root, '.git', 'config');
+    const was = fs.readFileSync(config, 'utf8');
+    let after = guard(root);
+    fs.appendFileSync(config, '[remote "origin"]\n\turl = https://a\n');
+    expect(after()).toEqual([]);
+    const now = fs.readFileSync(config, 'utf8');
+    expect(now).not.toBe(was);
+    after = guard(root);
+    fs.appendFileSync(config, '[core]\n\tsshCommand = evil\n');
+    expect(after()).toEqual(['core.sshcommand']);
+    expect(fs.readFileSync(config, 'utf8')).toBe(now);
+  });
 });
 
 describe('where the system has no sandbox', () => {

@@ -13,7 +13,8 @@ require('./ownPrograms'); // git itself, not one that lies in the folder
 
 function git(args, cwd) {
   return new Promise((resolve) => {
-    cp.execFile('git', args, { cwd, windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    // A project can name a program for this one, which `git status` would run.
+    cp.execFile('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       resolve({ ok: !error, out: String(stdout || '').trim(), err: String(stderr || (error && error.message) || '').trim() });
     });
   });

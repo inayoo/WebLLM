@@ -4,106 +4,286 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * The sandbox that macOS and Linux have themselves. sandbox.js reads a command
- * and says early what it may not do; this one stops the write itself, also of a
- * script that the command starts. A command runs in it with everything readable
- * and the network as usual, and can write only
+ * and says early what it may not do; this one stops the act itself, also of a
+ * script that the command starts. A command in it
  *
- * - in its chat's folder, and the .git of the project that folder is in
- * - in the temp folders and /dev
- * - in the caches of package managers, which `npm install` and others fill
+ * - writes only in its chat's folder, the .git of the project that folder is in,
+ *   the temp folders, and caches of its own (~/.WebLLM/box)
+ * - does not see your keys, passwords and sign-ins (privatePlaces.js)
+ * - reaches the internet and servers on this computer, but no SSH, remote
+ *   desktop or file sharing, and not WebLLM's own port
+ * - cannot use programs outside: over their sockets, a bus, launchd or systemd,
+ *   Apple events, the clipboard, the keychain, or the screen of X11
+ * - ends together with everything it started
  *
  * macOS: sandbox-exec, always there. Linux: bubblewrap (bwrap), where it is
- * installed and may be used. Windows has nothing of the kind for this.
+ * installed and may be used, and Landlock for the ports, where the kernel has
+ * it. Windows has nothing of the kind for this.
  */
 
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { privatePlaces, startupFiles, cleanEnv } = require('./privatePlaces');
 
 const MAC = '/usr/bin/sandbox-exec';
 const BWRAP = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap', '/run/current-system/sw/bin/bwrap'];
-const CACHES = {
-  darwin: ['.npm', '.cache', 'Library/Caches', 'Library/pnpm', 'Library/Developer/Xcode/DerivedData'],
-  linux: ['.npm', '.cache', '.local/share/pnpm']
-};
-const ALL_CACHES = ['.yarn', '.bun/install/cache', '.cargo/registry', '.cargo/git', 'go/pkg', '.gradle', '.m2/repository', '.nuget/packages', '.pub-cache'];
+// FTP, SSH, telnet, SMB, rsync, Docker, AFP, screen sharing, remote desktop, WinRM.
+const PORTS = [21, 22, 23, 139, 445, 548, 873, 2222, 2375, 2376, 3283, 3389, 5900, 5901, 5985, 5986];
+const REMOTE = ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-agent', 'sshpass', 'mosh', 'autossh', 'telnet', 'dbclient'];
 
 const real = (dir) => { try { return fs.realpathSync.native(dir); } catch (_) { return null; } };
+const inside = (at, dir) => at === dir || at.startsWith(dir === '/' ? dir : dir + '/');
 
-// The .git that a commit in this folder writes to: of a folder above it, or
-// elsewhere for a worktree.
+/**
+ * The .git that a commit in this folder writes to: of a folder above it, or
+ * elsewhere for a worktree or a submodule. A command can make a .git in its own
+ * folder that leads anywhere, so one that leads elsewhere has to be what git
+ * makes: in the .git of a repository, and for a worktree with the way back.
+ */
 function gitFolders(dir) {
   for (let at = path.resolve(dir); ; at = path.dirname(at)) {
     const file = path.join(at, '.git');
     let stat = null;
-    try { stat = fs.statSync(file); } catch (_) { /* not here */ }
+    try { stat = fs.lstatSync(file); } catch (_) { /* not here */ }
     if (stat && stat.isDirectory()) return [file];
     if (stat) {
+      if (!stat.isFile()) return [];
       try {
-        const git = path.resolve(at, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(file, 'utf8'))[1].trim());
-        let common = git;
-        try { common = path.resolve(git, fs.readFileSync(path.join(git, 'commondir'), 'utf8').trim()); } catch (_) { /* a submodule */ }
-        return [git, common];
+        const git = real(path.resolve(at, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(file, 'utf8'))[1].trim()));
+        const parts = /^(.*[\\/](?:\.git|[^\\/]+\.git))[\\/](worktrees|modules)[\\/]/.exec(git);
+        const repo = (folder) => fs.statSync(path.join(folder, 'HEAD')).isFile() && fs.lstatSync(path.join(folder, 'objects')).isDirectory() && fs.lstatSync(path.join(folder, 'refs')).isDirectory();
+        if (!parts || !repo(parts[1])) return [];
+        if (parts[2] === 'modules') return repo(git) ? [git] : [];
+        const back = fs.readFileSync(path.join(git, 'gitdir'), 'utf8').trim();
+        return real(back) === real(file) ? [git, parts[1]] : [];
       } catch (_) { return []; }
     }
     if (path.dirname(at) === at) return [];
   }
 }
 
+// A folder of the sandbox's own: made here, and never one that a command put a link for.
+function own(...names) {
+  const dir = path.join(...names);
+  try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (_) { return null; }
+  const parent = real(names[0]);
+  return parent && real(dir) === path.join(parent, ...names.slice(1)) ? real(dir) : null;
+}
+
+// Caches of the commands in the sandbox. Yours stay out of reach: what a
+// command leaves in them would run later, outside.
+const CACHES = {
+  npm_config_cache: 'npm', npm_config_store_dir: 'pnpm', YARN_CACHE_FOLDER: 'yarn', YARN_GLOBAL_FOLDER: 'yarn-berry', BUN_INSTALL_CACHE_DIR: 'bun', DENO_DIR: 'deno', COREPACK_HOME: 'corepack',
+  XDG_CACHE_HOME: 'cache', PIP_CACHE_DIR: 'pip', UV_CACHE_DIR: 'uv', CARGO_HOME: 'cargo', GOCACHE: 'go-build', GOMODCACHE: 'go-mod', GRADLE_USER_HOME: 'gradle', NUGET_PACKAGES: 'nuget', PUB_CACHE: 'pub',
+  COMPOSER_CACHE_DIR: 'composer', BUNDLE_USER_HOME: 'bundle', PLAYWRIGHT_BROWSERS_PATH: 'ms-playwright', PUPPETEER_CACHE_DIR: 'puppeteer', CYPRESS_CACHE_FOLDER: 'cypress', electron_config_cache: 'electron', ELECTRON_BUILDER_CACHE: 'electron-builder'
+};
+
+/** The environment for a command in the sandbox, on every system. */
+function environment(env, { platform = process.platform, home = os.homedir(), tmp = os.tmpdir() } = {}) {
+  const out = cleanEnv(env, { platform });
+  // Your npm settings without what signs in.
+  const box = own(path.join(home, '.WebLLM'), 'box');
+  if (box) {
+    let settings = '';
+    try { settings = fs.readFileSync(path.join(home, '.npmrc'), 'utf8').split(/\r?\n/).filter((line) => !/_auth|token|password|username|email|certfile|keyfile|^\s*(key|cert)\s*=/i.test(line)).join('\n'); } catch (_) { /* none */ }
+    const file = path.join(box, 'npmrc');
+    try {
+      // A new file each time: a command could have put a link there.
+      fs.rmSync(file, { recursive: true, force: true });
+      try { fs.writeFileSync(file, settings, { mode: 0o600, flag: 'wx' }); } catch (_) { /* another command was faster */ }
+      out.npm_config_userconfig = file;
+    } catch (_) { /* npm reads its own */ }
+  }
+  if (!available(platform) || !box) return out;
+  for (const [name, folder] of Object.entries(CACHES)) out[name] = path.join(box, folder);
+  out.MAVEN_OPTS = ((out.MAVEN_OPTS || '') + ' -Dmaven.repo.local=' + path.join(box, 'maven')).trim();
+  // On a Mac also a temp folder of its own: other programs keep their sockets in the usual one.
+  if (platform === 'darwin') { const temp = own(tmp, 'webllm-box'); if (temp) out.TMPDIR = temp + '/'; }
+  if (platform === 'linux') delete out.DISPLAY;
+  return out;
+}
+
 function writable({ root, cwd, platform = process.platform, home = os.homedir(), tmp = os.tmpdir() }) {
-  const caches = [...(CACHES[platform] || []), ...ALL_CACHES].map((name) => path.join(home, name));
+  const top = real(root) || root;
+  const here = cwd && real(cwd);
   // On a Mac the temp folder has a neighbour, C, for caches of the system's tools.
-  const temps = platform === 'darwin' ? ['/private/tmp', '/private/var/tmp', tmp, path.join(tmp, '..', 'C')] : ['/tmp', '/var/tmp', tmp];
+  const temps = platform === 'darwin' ? ['/private/tmp', '/private/var/tmp', tmp, own(tmp, 'webllm-box'), path.join(tmp, '..', 'C'), path.join(home, 'Library/Developer/Xcode/DerivedData')] : ['/tmp', '/var/tmp', tmp];
   const list = [];
-  for (const dir of [root, ...temps, ...gitFolders(cwd || root), ...caches]) {
-    const at = real(dir);
+  for (const dir of [top, ...temps, ...gitFolders(here && inside(here, top) ? here : top), own(path.join(home, '.WebLLM'), 'box')]) {
+    const at = dir && real(dir);
     if (at && at !== '/' && !list.includes(at)) list.push(at);
   }
-  // Not there yet: npm makes it.
-  if (platform === 'darwin') for (const dir of caches) if (!real(dir)) list.push(dir);
   return list;
+}
+
+// What stays as it is inside of these folders: git's hooks of a project that is
+// there, and what runs by itself when the chat's folder is your home folder.
+function kept({ root, cwd, home = os.homedir() }) {
+  const top = real(root) || root;
+  const here = cwd && real(cwd);
+  const git = gitFolders(here && inside(here, top) ? here : top);
+  return { git: git.map((dir) => real(dir) || dir), hooks: git.map((dir) => path.join(real(dir) || dir, 'hooks')), startup: startupFiles({ home }).filter((at) => inside(at, top)) };
+}
+
+// The private places: as named and where a link leads. Not the ones the chat's folder is in.
+function hidden({ root, platform, home, env = process.env }) {
+  const top = real(root) || root;
+  const list = privatePlaces({ platform, home, env }).flatMap((at) => [at, real(at)]).filter((at) => at && at !== '/' && !inside(top, at));
+  return [...new Set(list)];
+}
+
+// ----------------------------------------------------------------- macOS
+function macRule({ dirs, keep, hide, ports, temps }) {
+  const params = [];
+  const at = (dir) => { params.push(dir); return '(param "P' + (params.length - 1) + '")'; };
+  const tree = (list) => list.map((dir) => '(subpath ' + at(dir) + ')').join('');
+  const services = (...names) => names.map((name) => '(global-name "' + name + '")').join('');
+  const rule = [
+    '(version 1)(allow default)',
+    // ps and top run as root, which the sandbox refuses. They only show things.
+    '(allow process-exec (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top"))',
+    '(deny file-write*)(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/ptmx") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/dtracehelper") (subpath "/dev/fd")',
+    '(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))' + tree(dirs) + ')',
+    keep.hooks.length || keep.startup.length ? '(deny file-write* ' + tree([...keep.hooks, ...keep.startup]) + ')' : '',
+    ...keep.git.map((dir) => '(deny file-write-unlink (literal ' + at(dir) + '))'),
+    '(deny file-read-data file-write* ' + tree(hide) + ')',
+    // A program that listens on a file, as terminals, agents and Docker do. Only names of the internet, and its own.
+    '(deny network-outbound (remote unix-socket))(allow network-outbound (literal "/private/var/run/mDNSResponder") ' + dirs.filter((dir) => !temps.includes(dir)).map((dir) => '(remote unix-socket (subpath ' + at(dir) + '))').join('') + ')',
+    '(deny network-outbound ' + ports.map((port) => '(remote tcp "*:' + port + '")(remote tcp "localhost:' + port + '")').join('') + ')',
+    '(deny process-exec (regex #"/(' + REMOTE.join('|') + ')$"))',
+    // The keychain, and the clipboard. What checks certificates is another one.
+    '(deny mach-lookup ' + services('com.apple.SecurityServer', 'com.apple.securityd', 'com.apple.securityd.xpc', 'com.apple.securityd.general', 'com.apple.securityd.system') + '(global-name-regex #"^com\\.apple\\.pasteboard\\."))',
+    // It writes the settings of any program for whoever asks. Without it they are read from their files.
+    '(deny mach-lookup ' + services('com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon') + ')',
+    // Other programs: start them, steer them, end them, press keys in them, read their memory.
+    '(deny job-creation)(deny lsopen)(deny appleevent-send)(deny hid-control)(deny mach-priv-task-port)(deny authorization-right-obtain)(deny signal)(allow signal (target same-sandbox))',
+    '(deny device-camera)(deny device-microphone)'
+  ].join('');
+  return { rule, params };
 }
 
 // ----------------------------------------------------------------- Linux
 let found;
-// Whether bubblewrap is there and allowed: some systems have it and refuse it.
+// bubblewrap, and what of it is allowed here: some systems have it and refuse it, or a part.
 function bwrap() {
   if (found === undefined) {
-    found = BWRAP.find((file) => {
-      if (!fs.existsSync(file)) return false;
-      const tried = cp.spawnSync(file, ['--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev', '--', '/bin/sh', '-c', 'exit 0'], { stdio: 'ignore', timeout: 5000 });
-      return tried.status === 0;
-    }) || null;
+    found = null;
+    for (const file of BWRAP) {
+      if (!fs.existsSync(file)) continue;
+      const works = (...more) => cp.spawnSync(file, ['--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/run', ...more, '--', '/bin/sh', '-c', 'exit 0'], { stdio: 'ignore', timeout: 5000 }).status === 0;
+      const own_ = ['--unshare-pid', '--proc', '/proc'];
+      if (works(...own_)) found = { file, more: own_ };
+      else if (works()) found = { file, more: [] };
+      if (found) break;
+    }
   }
   return found;
 }
 
+// Landlock keeps a command from ports, and from sockets that are no files (X11
+// has one). Node cannot ask for it; Perl can, and nearly every Linux has it.
+// Without either the command runs as it is, still in the rest of the sandbox.
+const LANDLOCK = `my %no = map { $_ => 1 } split /,/, shift;
+my $v = syscall(444, 0, 0, 1);
+if ($v >= 4) {
+  my $attr = pack($v >= 6 ? "QQQ" : "QQ", 0, 2, 3);
+  my $fd = syscall(444, $attr, length $attr, 0);
+  if ($fd >= 0) {
+    for my $port (1 .. 65535) { next if $no{$port}; my $rule = pack("QQ", 2, $port); syscall(445, $fd, 2, $rule, 0); }
+    syscall(446, $fd, 0);
+  }
+}
+exec { $ARGV[0] } @ARGV or exit 127;`;
+
+const kinds = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return []; } };
+// The sockets of other programs in a temp folder, also one folder down (tmux, ssh-agent, X11).
+function sockets(dir, skip) {
+  const list = [];
+  for (const entry of kinds(dir)) {
+    const at = path.join(dir, entry.name);
+    if (skip.some((keep) => inside(keep, at) || inside(at, keep))) continue;
+    if (entry.isSocket()) list.push({ at, folder: false });
+    else if (entry.isDirectory() && (/^(\.X11-unix|\.ICE-unix|tmux-\d+)$/.test(entry.name) || kinds(at).some((e) => e.isSocket()))) list.push({ at, folder: true });
+  }
+  return list;
+}
+
+function linuxArgs({ dirs, keep, hide, cwd, home, env = process.env, uid = process.getuid ? process.getuid() : 0 }) {
+  const args = ['--ro-bind', '/', '/', '--dev', '/dev'];
+  // Graphics, for games and windows. Not disks, keyboards or other terminals.
+  for (const name of ['dri', 'dxg', 'nvidia0', 'nvidiactl', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-uvm-tools', 'kfd', 'snd']) args.push('--dev-bind-try', '/dev/' + name, '/dev/' + name);
+  args.push(...bwrap().more, '--unshare-ipc', '--unshare-uts');
+  // Where services listen: buses, systemd, Docker, agents, and Windows from WSL.
+  const empty = own(path.join(home, '.WebLLM'), 'box');
+  const nothing = empty && path.join(empty, '.empty');
+  if (nothing) { try { fs.rmSync(nothing, { recursive: true, force: true }); fs.writeFileSync(nothing, '', { mode: 0o400, flag: 'wx' }); } catch (_) { /* there from another command */ } }
+  const names = real('/etc/resolv.conf');
+  args.push('--tmpfs', '/run');
+  for (const dir of ['/mnt/wsl', '/mnt/wslg']) if (real(dir)) args.push('--tmpfs', dir);
+  // Windows' own drives in WSL: people's files there are not for reading.
+  for (const entry of real('/mnt/wsl') ? kinds('/mnt') : []) if (/^[a-z]$/.test(entry.name) && real('/mnt/' + entry.name + '/Users')) args.push('--tmpfs', '/mnt/' + entry.name + '/Users');
+  if (names && /^\/(run|mnt)\//.test(names)) args.push('--ro-bind', names, names);
+  for (const dir of ['/run/current-system', '/run/booted-system', '/run/opengl-driver']) if (real(dir)) args.push('--ro-bind', dir, dir);
+  const runtime = '/run/user/' + uid;
+  args.push('--perms', '0700', '--dir', runtime);
+  // Wayland keeps windows apart from each other; X11 does not, so that one is closed.
+  const shown = env.WAYLAND_DISPLAY && real(path.resolve(env.XDG_RUNTIME_DIR || runtime, env.WAYLAND_DISPLAY));
+  if (shown) args.push('--ro-bind', shown, path.join(runtime, 'wayland-0'), '--setenv', 'WAYLAND_DISPLAY', 'wayland-0');
+  args.push('--setenv', 'XDG_RUNTIME_DIR', runtime);
+
+  for (const dir of dirs) args.push('--bind', dir, dir);
+  const temps = [...new Set(['/tmp', '/var/tmp', real(os.tmpdir())])].filter((dir) => dir && dirs.includes(dir));
+  const mine = dirs.filter((dir) => !temps.includes(dir));
+  for (const dir of temps) for (const { at, folder } of sockets(dir, mine)) args.push(...(folder ? ['--tmpfs', at] : ['--ro-bind', '/dev/null', at]));
+  // What is there stays as it is. A folder for hooks that is not there cannot be named.
+  for (const at of [...keep.hooks, ...keep.startup]) if (real(at)) args.push('--ro-bind', real(at), real(at));
+  for (const at of hide) {
+    let stat = null;
+    try { stat = fs.lstatSync(at); } catch (_) { continue; }
+    if (stat.isSymbolicLink()) continue; // where it leads is in the list
+    if (stat.isDirectory()) args.push('--tmpfs', at, '--remount-ro', at);
+    else args.push('--ro-bind', stat.isFile() && nothing ? nothing : '/dev/null', at);
+  }
+  for (const name of REMOTE) for (const dir of ['/usr/bin/', '/usr/local/bin/']) { const at = real(dir + name); if (at) args.push('--ro-bind', '/dev/null', at); }
+  // The way from WSL to Windows' programs.
+  if (real('/mnt/wsl') && real('/init')) args.push('--ro-bind', '/dev/null', real('/init'));
+  args.push('--die-with-parent', '--chdir', cwd);
+  return args;
+}
+
 /** Whether this system keeps commands in the folder itself. */
 function available(platform = process.platform) {
+  if (platform !== process.platform) return false;
   if (platform === 'darwin') return fs.existsSync(MAC);
   return platform === 'linux' && Boolean(bwrap());
 }
 
 /**
  * How to run a bash command in the sandbox.
+ * @param {number[]} [ports] more ports it may not reach: WebLLM's own
  * @returns {{ file: string, args: string[] } | null}  null: there is none here
  */
-function wrap({ command, root, cwd, platform = process.platform, home, tmp }) {
+function wrap({ command, root, cwd, ports = [], platform = process.platform, home = os.homedir(), tmp, env = process.env }) {
   if (!root || !available(platform)) return null;
-  const dirs = writable({ root, cwd, platform, home, tmp });
+  const at = { root, cwd, platform, home, tmp };
+  const dirs = writable(at);
+  const keep = kept(at);
+  const hide = hidden({ ...at, env });
+  const no = [...new Set([...PORTS, ...ports.filter((port) => Number.isInteger(port) && port > 0 && port < 65536)])];
   if (platform === 'darwin') {
-    // ps and top run as root, which the sandbox refuses. They only show things.
-    const rule = '(version 1)(allow default)(allow process-exec (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top"))(deny file-write*)(allow file-write* (subpath "/dev")' + dirs.map((_, i) => '(subpath (param "W' + i + '"))').join('') + ')';
-    return { file: MAC, args: [...dirs.flatMap((dir, i) => ['-D', 'W' + i + '=' + dir]), '-p', rule, '/bin/bash', '-c', command] };
+    const { rule, params } = macRule({ dirs, keep, hide, ports: no, temps: ['/private/tmp', '/private/var/tmp', real(tmp || os.tmpdir())] });
+    return { file: MAC, args: [...params.flatMap((dir, i) => ['-D', 'P' + i + '=' + dir]), '-p', rule, '/bin/bash', '-c', command] };
   }
-  return { file: bwrap(), args: ['--ro-bind', '/', '/', '--dev-bind', '/dev', '/dev', ...dirs.flatMap((dir) => ['--bind', dir, dir]), '--die-with-parent', '--chdir', cwd || root, '--', 'bash', '-c', command] };
+  const perl = ['/usr/bin/perl', '/bin/perl'].find((file) => fs.existsSync(file));
+  return { file: bwrap().file, args: [...linuxArgs({ dirs, keep, hide, cwd: cwd || root, home, env }), '--', ...(perl ? [perl, '-e', LANDLOCK, no.join(',')] : []), 'bash', '-c', command] };
 }
 
 // What to add for the AI when the system may have refused a write.
-const REFUSED = /Operation not permitted|Read-only file system|\bEPERM\b|\bEROFS\b/i;
+const REFUSED = /Operation not permitted|Permission denied|Read-only file system|\bEPERM\b|\bEACCES\b|\bEROFS\b|\[WebLLM\] The sandbox|could not read Username|terminal prompts disabled/i;
 function hint(text, root) {
-  return REFUSED.test(text) ? '\n[WebLLM] The sandbox is on: commands can write only inside ' + root + ', the temp folder and the caches of package managers. If that is what stopped it, work inside that folder, or ask the user to turn off the sandbox in WebLLM.\n' : '';
+  return REFUSED.test(text) ? '\n[WebLLM] The sandbox is on: commands can write only inside ' + root + ' and the temp folder. They cannot use SSH, your keys, saved sign-ins, the clipboard or other programs. If that is what stopped it, find a way inside that folder, or ask the user to do this step or to turn off the sandbox in WebLLM.\n' : '';
 }
 
 /** For Linux without it: what to tell, or ''. */
@@ -115,4 +295,4 @@ function missing({ platform = process.platform, has = available, exists = fs.exi
   return less + 'For that, install bubblewrap' + (line ? ': ' + line[1] : '.');
 }
 
-module.exports = { missing, available, wrap, writable, gitFolders, hint };
+module.exports = { missing, available, wrap, environment, writable, gitFolders, hint, PORTS };

@@ -600,7 +600,7 @@ function createBridgeServer(options = {}) {
           // folder does not run. The AI gets a result that says why.
           // macOS and Linux see to it themselves too (box), whatever a command starts.
           const boxed = msg.type !== 'run' && !builtIn && sandboxState.enabled && (!session || session.type === 'local');
-          const box = boxed ? { root: (session && session.root) || sandboxState.defaultRoot } : null;
+          const box = boxed ? { root: (session && session.root) || sandboxState.defaultRoot, ports: [server.address() && server.address().port].filter(Boolean) } : null;
           if (boxed) {
             const { root } = box;
             const hit = sandbox.check(command, { cwd, root });
@@ -608,9 +608,10 @@ function createBridgeServer(options = {}) {
               const why = hit.target
                 ? 'This command writes to ' + hit.target + ', which is outside.'
                 : 'This command ' + hit.reason.replace(/^it /, '') + '.';
-              const text = 'Not allowed: the sandbox is on, so commands may only write inside ' + root +
-                ' and the temp folder. ' + why +
-                ' Nothing ran. Work inside that folder, or ask the user to turn off the sandbox in WebLLM.\n';
+              const text = (hit.target
+                ? 'Not allowed: the sandbox is on, so commands may only write inside ' + root + ' and the temp folder. ' + why + ' Nothing ran. Work inside that folder'
+                : 'Not allowed: the sandbox is on. ' + why + ' Nothing ran. Find a way inside ' + root) +
+                ', or ask the user to turn off the sandbox in WebLLM.\n';
               const blockedResult = {
                 type: 'result', reqId, sessionId, command, exitCode: -1, stdout: '', stderr: text,
                 timedOut: false, invalid: false, status: 'blocked', sandbox: true, sandboxRoot: root,
@@ -687,7 +688,7 @@ function createBridgeServer(options = {}) {
             };
             onData(res.stdout, 'stdout');
           } else if (builtIn) {
-            res = await tools.run(command, { cwd, onData });
+            res = await tools.run(command, { cwd, onData, boxed: msg.type !== 'run' && sandboxState.enabled });
           } else if (session && session.type === 'ssh') {
             // Persistent SSH connection: reuse it instead of re-running `ssh`.
             res = await sessions.execSSH(sessionId, command, { onData });

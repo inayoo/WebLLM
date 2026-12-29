@@ -42,7 +42,7 @@ function fileList(root, onLoad) {
     const old = list ? list.files : [];
     list = { at: Date.now(), files: old, find: (query, max = 40) => find(list.files, query, max) };
     lists.set(root, list);
-    cp.execFile('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, out) => {
+    cp.execFile('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-co', '--exclude-standard'], { cwd: root, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, out) => {
       list.files = error ? walk(root) : out.split('\n').filter(Boolean).slice(0, MAX_FILES);
       if (onLoad) onLoad();
     });

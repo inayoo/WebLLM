@@ -6,7 +6,9 @@
  * Sandbox for commands the AI runs on its own (Agentic mode and Auto-run).
  * While it is on, such a command may write only inside its chat's folder
  * (the workspace, or the default folder for new projects) and the temp
- * folder. Reading is never limited. Commands the user runs never pass here.
+ * folder. It may not sign in to other computers, read your keys and sign-ins,
+ * use your accounts, or have a program outside work for it (sandboxReach.js).
+ * Other reading is not limited. Commands the user runs never pass here.
  *
  * check(command, { cwd, root, platform, env }) returns null, or
  * { target, reason } in plain words.
@@ -15,11 +17,13 @@
  * common ways PowerShell, cmd, and bash write files (cmdlets, their aliases,
  * redirection, installers, git, npm, pip). A program that writes files on
  * its own (a script it runs) is not seen. It is a guard rail for an AI that
- * is told the rule, not a security boundary.
+ * is told the rule, not a security boundary. On macOS and Linux the system's
+ * own sandbox is one (osSandbox.js).
  */
 
 const nodePath = require('path');
 const os = require('os');
+const sandboxReach = require('./sandboxReach');
 
 // PowerShell parameters that take a value. Every other -Name is a switch.
 const VALUED = new Set([
@@ -631,6 +635,9 @@ function check(command, opts = {}) {
     target,
     reason: why || ('it writes to ' + target + ', which is outside this chat\'s folder (' + root + ')')
   });
+
+  const reach = sandboxReach.find(command, opts, { statements, unprefix, makeResolver, dropHereDocs });
+  if (reach) return blocked(null, 'it ' + reach);
 
   for (const w of writes(command, opts)) {
     if (w.kind === 'outside') return blocked(null, w.reason);

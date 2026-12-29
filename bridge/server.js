@@ -374,7 +374,9 @@ function createBridgeServer(options = {}) {
             send({ type: 'relay.reply', relayId: msg.relayId, ok: false, message: 'That chat’s browser tab is no longer open.' });
             return;
           }
-          relay(target.ext, msg.relayId, { type: 'tab.request', tabId: target.tabId, action: msg.action, payload: msg.payload || {} });
+          const { keep, ...payload } = msg.payload || {};
+          if (keep === true && (msg.action === 'send' || msg.action === 'queue')) payload.text = String(payload.text || '') + media.keepNote(payload.files);
+          relay(target.ext, msg.relayId, { type: 'tab.request', tabId: target.tabId, action: msg.action, payload });
           return;
         }
 

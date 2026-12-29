@@ -1430,6 +1430,11 @@ describe('the app’s side of the command', () => {
     c.send({ type: 'send', text: 'and more' });
     await new Promise((r) => setTimeout(r, 30));
     expect(t.log.requests.at(-1)).toEqual(['queue', { text: 'and more', files: [] }]);
+    // Of a picture, the commands get the file: the bridge keeps it.
+    const files = [{ name: 'image-1.png', type: 'image/png', data: 'eA==' }];
+    c.send({ type: 'send', text: 'like [image 1]', files });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.log.requests.at(-1)).toEqual(['queue', { text: 'like [image 1]', files, keep: true }]);
     t.update([{ id: 'm1', role: 'model', markdown: '```powershell\nRemove-Item C:\\Windows\\x\n```', done: true }]);
     t.say({ type: 'notice', key: '3:7', level: 'warn', text: 'WebLLM held a command for you: it would delete Windows files. Nothing ran. Reading is fine.' });
     expect(await c.until('held')).toMatchObject({ reason: 'delete Windows files', command: 'Remove-Item C:\\Windows\\x', lang: 'powershell' });

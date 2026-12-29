@@ -5036,6 +5036,8 @@
       }));
     }).then(function (payloadFiles) {
       var payload = { text: out.text + earlier, files: payloadFiles };
+      // In Agentic mode a command may need the file itself.
+      if (payloadFiles.length && (state.tabs.get(key) || {}).agentic) payload.keep = true;
       if (first) payload.wait = true;
       if (brief) { payload.brief = true; session(key).firstSent = text; }
       return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
@@ -5106,7 +5108,7 @@
     return Promise.all(files.map(function (f) {
       return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
     })).then(function (payloadFiles) {
-      return req(key, 'queue', { text: out.text, files: payloadFiles });
+      return req(key, 'queue', { text: out.text, files: payloadFiles, keep: Boolean(payloadFiles.length && (state.tabs.get(key) || {}).agentic) });
     }).then(function (reply) {
       if (!reply.ok) { toast(reply.message || 'Could not queue the message.', true); restoreDraft(text, files); }
       else noteDelivered(key, out.note);

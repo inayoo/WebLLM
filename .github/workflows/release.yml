@@ -140,14 +140,15 @@ jobs:
             --target $env:GITHUB_SHA --title "WebLLM $env:VERSION" --notes-file notes.md --latest
 
   # webllm from npm (webllm-cli): the terminal for DeepSeek without the app, for
-  # Windows, macOS and Linux. Off until the repository variable NPM_PUBLISH is
-  # "true": npm has to trust this workflow first (CONTRIBUTING.md).
+  # Windows, macOS and Linux. On while the repository variable NPM_PUBLISH is
+  # "true"; npm trusts this workflow, by its name (CONTRIBUTING.md).
   try-npm:
     needs: release
     if: ${{ vars.NPM_PUBLISH == 'true' }}
     uses: ./.github/workflows/cli.yml
     with:
       version: ${{ needs.release.outputs.version }}
+      systems: '["windows-latest", "ubuntu-latest"]'
 
   npm:
     needs: [release, try-npm]

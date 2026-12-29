@@ -28,12 +28,13 @@ const LEAVE_OUT = ['cli/bin', 'cli/installer.nsh', 'cli/path.ps1'];
 const NOT_NEEDED = ['ssh2'];
 
 // The extension, for these sites only.
-function narrow(out, sites) {
+function narrow(out, sites, version) {
   const hosts = { deepseek: 'https://chat.deepseek.com/*', gemini: 'https://gemini.google.com/*' };
   const keep = sites.map((site) => hosts[site]);
   const file = path.join(out, 'browser', 'manifest.json');
   const it = JSON.parse(fs.readFileSync(file, 'utf8'));
   const mine = (list) => list.filter((host) => keep.includes(host));
+  it.version = version;
   it.description = 'The part of webllm that works in DeepSeek’s page.';
   it.host_permissions = mine(it.host_permissions);
   it.content_scripts = it.content_scripts.map((s) => ({ ...s, matches: mine(s.matches) })).filter((s) => s.matches.length);
@@ -94,8 +95,8 @@ function build(out = path.join(root, 'dist', 'npm'), { forTrying = false } = {})
   }
   fs.copyFileSync(path.join(root, 'cli', 'NPM.md'), path.join(out, 'README.md'));
   fs.rmSync(path.join(out, 'cli', 'NPM.md'));
-  narrow(out, forTrying ? ['deepseek', 'gemini'] : ['deepseek']);
   const pkg = manifest();
+  narrow(out, forTrying ? ['deepseek', 'gemini'] : ['deepseek'], pkg.version);
   if (forTrying) pkg.private = true;
   fs.writeFileSync(path.join(out, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
   check(out, pkg.dependencies);

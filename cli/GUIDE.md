@@ -5,8 +5,8 @@ files, runs commands, and goes on until the task is done. It uses your own
 DeepSeek account on chat.deepseek.com. No API key is needed.
 
 It comes with the WebLLM app for Windows. There is also one without the app, for
-Windows, macOS and Linux. The two do the same here. Each has its own sign-in,
-and both show the chats that are saved on this computer.
+Windows, macOS and Linux: `npm install -g webllm-cli`. The two do the same here.
+Each has its own sign-in, and both show the chats that are saved on this computer.
 
 ## For agents and scripts
 

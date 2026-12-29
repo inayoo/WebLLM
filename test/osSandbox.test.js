@@ -104,10 +104,14 @@ describe('screenshots on Linux', () => {
   it('takes the first program that makes a picture', async () => {
     const ran = [];
     const run = async (program) => { ran.push(program); return program === 'scrot' ? { stdout: '', stderr: '' } : { error: Object.assign(new Error('x'), { code: 'ENOENT' }), stderr: '' }; };
-    expect(await linuxRun('capture', '', '/tmp/a.png', { run, wrote: () => true })).toEqual({ ok: true, scope: 'screen' });
+    expect(await linuxRun('capture', '', '/tmp/a.png', { env: {}, run, wrote: () => true })).toEqual({ ok: true, scope: 'screen' });
     expect(ran).toEqual(['grim', 'gnome-screenshot', 'spectacle', 'scrot']);
     const none = async () => ({ error: Object.assign(new Error('x'), { code: 'ENOENT' }), stderr: '' });
-    expect((await linuxRun('capture', '', '/tmp/a.png', { run: none, wrote: () => false })).error).toMatch(/^No program for screenshots is installed/);
+    expect((await linuxRun('capture', '', '/tmp/a.png', { env: {}, run: none, wrote: () => false })).error).toMatch(/^No program for screenshots of this desktop is installed/);
+    // Those for X11 give a black picture there.
+    ran.length = 0;
+    expect((await linuxRun('capture', '', '/tmp/a.png', { env: { WAYLAND_DISPLAY: 'wayland-0' }, run, wrote: () => true })).ok).toBe(false);
+    expect(ran).toEqual(['grim', 'gnome-screenshot', 'spectacle']);
     expect((await linuxRun('capture', 'firefox', '/tmp/a.png')).ok).toBe(false);
   });
 });

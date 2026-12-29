@@ -114,7 +114,9 @@ async function macRun(mode, target, out) {
 }
 
 // ------------------------------------------------------------------ Linux
-// The whole screen, with what the desktop has for it.
+// The whole screen, with what the desktop has for it. The last ones only know
+// X11: on Wayland their picture is black, and they do not say so.
+const X11_ONLY = ['scrot', 'maim', 'import'];
 const LINUX_SHOTS = [
   ['grim', (out) => [out]], // Wayland: Sway, Hyprland
   ['gnome-screenshot', (out) => ['-f', out]],
@@ -123,15 +125,16 @@ const LINUX_SHOTS = [
   ['maim', (out) => [out]],
   ['import', (out) => ['-window', 'root', out]] // ImageMagick
 ];
-async function linuxRun(mode, target, out, { run = execFile, wrote = (file) => { try { return fs.statSync(file).size > 0; } catch (_) { return false; } } } = {}) {
+async function linuxRun(mode, target, out, { env = process.env, run = execFile, wrote = (file) => { try { return fs.statSync(file).size > 0; } catch (_) { return false; } } } = {}) {
   if (mode === 'list' || target) return { ok: false, error: 'On Linux only the whole screen can be captured: use llm2shell screenshot without a name.' };
+  const usable = LINUX_SHOTS.filter(([program]) => !(env.WAYLAND_DISPLAY && X11_ONLY.includes(program)));
   let why = '';
-  for (const [program, args] of LINUX_SHOTS) {
+  for (const [program, args] of usable) {
     const res = await run(program, args(out), { timeout: 20000 });
     if (!res.error && wrote(out)) return { ok: true, scope: 'screen' };
     if (!res.error || res.error.code !== 'ENOENT') why = why || program + ': ' + (res.stderr || (res.error && res.error.message) || 'it made no picture').trim().split('\n')[0];
   }
-  return { ok: false, error: why || 'No program for screenshots is installed. One of these does it: ' + LINUX_SHOTS.map(([name]) => name).filter((name) => name !== 'import').join(', ') + '.' };
+  return { ok: false, error: why || 'No program for screenshots of this desktop is installed. One of these does it: ' + usable.map(([name]) => name).filter((name) => name !== 'import').join(', ') + '.' };
 }
 
 /**

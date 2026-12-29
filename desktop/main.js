@@ -777,6 +777,9 @@ function updateWindowCommand(version, file, log) {
   ].join('; ');
 }
 
+// A slow computer needs more than 8 seconds to start PowerShell and reach WMI.
+// Nobody waits longer than it takes, and past this the update goes on without.
+const UPDATE_WINDOW_MS = 25000;
 function showUpdateWindow(version) {
   if (process.platform !== 'win32') return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -786,9 +789,9 @@ function showUpdateWindow(version) {
       fs.writeFileSync(file, '﻿' + source, 'utf8');
       const log = path.join(app.getPath('userData'), 'update.log');
       cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', updateWindowCommand(version, file, log)],
-        { windowsHide: true, timeout: 8000 }, (error, stdout) => {
+        { windowsHide: true, timeout: UPDATE_WINDOW_MS }, (error, stdout) => {
           const out = String(stdout || '').trim();
-          logUpdate('update window ' + (error ? 'failed ' + error.message : out));
+          logUpdate('update window ' + (!error ? out : error.killed ? 'failed: not open in time' : 'failed ' + error.message));
           resolve(!error && /rc=0/.test(out));
         });
     } catch (error) {

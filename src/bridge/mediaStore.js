@@ -10,6 +10,7 @@
  *   %TEMP%\LLM2Shell\media\2026-12-01\screenshot-explorer-1.png
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -72,6 +73,24 @@ class MediaStore {
       if (!reused) fs.writeFileSync(file, data);
       return { name, type: item.type || 'application/octet-stream', size: data.length, path: file };
     });
+  }
+
+  /**
+   * Files you attach to a message go to the chat's site, which gives the AI
+   * only what is in them. A command needs a file, so they are kept here too.
+   * Returns the note for the AI that says where, or ''.
+   */
+  keepNote(files) {
+    const list = (Array.isArray(files) ? files : []).filter((f) => f && f.name && typeof f.data === 'string' && f.data);
+    if (!list.length) return '';
+    try {
+      const saved = this.saveStable(list.map((f) => {
+        const ext = path.extname(cleanName(f.name));
+        const stem = cleanName(f.name).slice(0, -ext.length || undefined).replace(/[()\s]+/g, '-');
+        return { ...f, name: stem + '-' + crypto.createHash('sha1').update(f.data).digest('hex').slice(0, 8) + ext };
+      }));
+      return '\n\n(WebLLM note: what I attached is also a file on this computer, for your commands. ' + saved.map((file, i) => cleanName(list[i].name).replace(/[()]/g, '-') + ' is ' + file.path).join(' ; ') + ' )';
+    } catch (_) { return ''; }
   }
 
   /** Delete day folders older than keepDays. Returns the number removed. */

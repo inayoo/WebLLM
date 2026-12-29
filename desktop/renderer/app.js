@@ -2495,7 +2495,7 @@
     if (store.get('llm2shell.sandboxWarning') === 'hidden') return Promise.resolve(true);
     var opts = { checkbox: 'Don’t show this again', wide: true };
     return confirmDialog('Turn off the sandbox?', [
-      'The sandbox keeps the AI’s work in one place: in Agentic mode, its commands may only write inside the chat’s folder (' + defaultFolderLabel() + ' for chats without one) and the temp folder.',
+      'The sandbox keeps the AI’s work in one place: in Agentic mode, its commands may only write inside the chat’s folder (' + defaultFolderLabel() + ' for chats without one) and the temp folder, and cannot use SSH, your keys or your accounts.',
       'With the sandbox off, the AI’s commands can, with your Windows user’s permissions:',
       ['Create, change, and delete files anywhere you can: Desktop, Documents, Downloads, other projects',
         'Install programs and packages for the whole computer (winget, npm -g, pip)',
@@ -2528,8 +2528,8 @@
       var tab = state.tabs.get(key);
       if (!tab || !tab.agentic || !hasBriefing(s)) return;
       s.sandboxNote = on
-        ? 'WebLLM: the sandbox is on again. Your commands may only write inside the project folder and the temp folder.'
-        : 'WebLLM: I turned off the sandbox. Your commands may now write outside the project folder, but keep your work inside it unless I ask otherwise.';
+        ? 'WebLLM: the sandbox is on again. Your commands may only write inside the project folder and the temp folder, and cannot use SSH or my keys.'
+        : 'WebLLM: I turned off the sandbox. Your commands may now use SSH and write outside the project folder, but keep your work inside it unless I ask otherwise.';
     });
     renderSandbox();
     if (settingsOpen()) renderSettings();
@@ -5036,6 +5036,8 @@
       }));
     }).then(function (payloadFiles) {
       var payload = { text: out.text + earlier, files: payloadFiles };
+      // In Agentic mode a command may need the file itself.
+      if (payloadFiles.length && (state.tabs.get(key) || {}).agentic) payload.keep = true;
       if (first) payload.wait = true;
       if (brief) { payload.brief = true; session(key).firstSent = text; }
       return req(key, 'send', payload, files.length ? 150000 : first ? 60000 : 30000);
@@ -5106,7 +5108,7 @@
     return Promise.all(files.map(function (f) {
       return readBase64(f.file).then(function (data) { return { name: f.file.name, type: f.file.type || 'application/octet-stream', data: data }; });
     })).then(function (payloadFiles) {
-      return req(key, 'queue', { text: out.text, files: payloadFiles });
+      return req(key, 'queue', { text: out.text, files: payloadFiles, keep: Boolean(payloadFiles.length && (state.tabs.get(key) || {}).agentic) });
     }).then(function (reply) {
       if (!reply.ok) { toast(reply.message || 'Could not queue the message.', true); restoreDraft(text, files); }
       else noteDelivered(key, out.note);

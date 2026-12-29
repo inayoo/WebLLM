@@ -4,7 +4,8 @@
 
 LLM2Shell is a **remote command execution tool by design**. An AI model proposes
 a shell command, you click **Run**, and it executes on your machine with **your
-user privileges**. There is no sandbox and no privilege separation.
+user privileges**, outside of any sandbox. Commands that the AI runs on its own in
+Agentic mode run in one, described below.
 
 Treat it exactly like pasting a command from the internet into PowerShell: the
 click is the only gate. The project's job is to make that gate visible, informed,
@@ -39,6 +40,30 @@ and hard to trip accidentally — not to make arbitrary commands safe.
   listens on your network once you turn it on, over TLS with a pinned
   certificate, for paired phones on private addresses. It shows only pages that
   wait for a sign-in or a human check, and cannot run commands.
+
+## The sandbox of Agentic mode
+
+On by default, for commands the AI runs on its own. A command writes only in the
+chat's folder and the temp folder, and has no way to SSH, remote control, your keys,
+passwords, browser data and sign-ins, your accounts, Docker, the clipboard, or other
+programs that would work for it outside. `scripts/try-sandbox.js` tries to break out.
+
+- **macOS** (Seatbelt) and **Linux** (bubblewrap, and Landlock where the kernel has
+  it) enforce it for the command and everything it starts.
+- **Windows**, and Linux without bubblewrap: WebLLM reads the command and refuses it.
+  A script or program that the command starts is **not** limited. The environment has
+  no tokens, and git has no saved sign-in and no SSH.
+
+What it does not stop, on any system:
+
+- The internet. A command can send what it can read: the project, and files that are
+  not in a private place. Only the ports of SSH, remote desktop, file sharing and
+  WebLLM are closed; on Linux before kernel 6.7 not even those (your keys are still
+  out of reach). A server on this computer or network that asks for no password
+  answers it.
+- Code it leaves in the project (`package.json` scripts, a Makefile), once you run it.
+- On macOS, reading the environment of your other running programs.
+- MCP servers you set up and `llm2shell screenshot` work outside of it.
 
 ## Hardening checklist for users
 

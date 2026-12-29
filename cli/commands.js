@@ -84,7 +84,7 @@ function folders(typed, cwd) {
 
 function git(args, cwd) {
   return new Promise((resolve) => {
-    cp.execFile('git', ['-c', 'core.quotepath=off', '--no-pager', ...args], { cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, out, err) => resolve({ ok: !error, out: String(out || ''), err: String(err || '') }));
+    cp.execFile('git', ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '--no-pager', ...args], { cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, out, err) => resolve({ ok: !error, out: String(out || ''), err: String(err || '') }));
   });
 }
 const DIFF_LINES = 400;

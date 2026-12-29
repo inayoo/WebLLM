@@ -42,13 +42,18 @@ webllm -p --yes "explain this error" -f error.log
   the background instead.
 - Commands run in Windows PowerShell 5.1, or in bash on macOS and Linux, and
   cannot ask for input.
-- On macOS and Linux the system itself keeps commands, and what they start, in the
-  folder. They can also write in the temp folder, the project's `.git` and the
-  caches of package managers. Linux needs bubblewrap (`bwrap`) for that. On
-  Windows, and on Linux without it, WebLLM only reads each command: a script it
-  starts can still write elsewhere.
+- In the sandbox a command writes only in the folder, the temp folder and the
+  project's `.git`. It cannot use SSH, your keys, saved sign-ins and accounts,
+  Docker, the clipboard, or programs outside. `git push` needs `/sandbox` off, or
+  run it yourself: `!git push`. Packages are downloaded to a cache of its own,
+  `~/.WebLLM/box`, so the first install takes longer.
+- On macOS and Linux the system itself sees to that, also for what a command
+  starts, and ends all of it with the command. Linux needs bubblewrap (`bwrap`)
+  for that. On Windows, and on Linux without it, WebLLM only reads each command:
+  a script it starts can still do these things.
 - `/sandbox` turns that off and on, for all chats. On a Mac, a program with a
-  sandbox of its own (Chrome, `swift build`) may need it off.
+  sandbox of its own (Chrome, `swift build`) may need it off. On Linux, windows
+  need Wayland: X11 lets a program press keys in others.
 - A chat with a message that was not sent from this PC is blocked: nothing runs
   there until the person says it was theirs, or starts a new chat.
   Reading is not limited. Keep your work in git.

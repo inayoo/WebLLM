@@ -104,11 +104,11 @@ describe('sandbox', () => {
   it('sees the usual ways bash writes files', () => {
     const mac = { platform: 'darwin', root: '/Users/me/app', cwd: '/Users/me/app', env: { HOME: '/Users/me' }, home: '/Users/me', tmp: '/var/folders/x/T' };
     for (const command of ["sed -i '' s/a/b/ ~/.zshrc", 'sed -i s/a/b/ /etc/hosts', 'perl -pi -e s/a/b/ ~/x', 'dd if=/dev/zero of=~/x count=1', 'tar xzf a.tgz -C ~/', 'unzip a.zip -d ~/x',
-      'rsync -a . ~/copy', 'install -m 755 a /usr/local/bin/a', 'ditto a ~/b', 'X=~/x; touch $X', 'X=/etc; echo a > $X/b', 'export D=$HOME; rm $D/x', 'defaults write com.apple.dock x 1',
+      'rsync -a . ~/copy', 'rsync -a a host:~/b', 'install -m 755 a /usr/local/bin/a', 'ditto a ~/b', 'X=~/x; touch $X', 'X=/etc; echo a > $X/b', 'export D=$HOME; rm $D/x', 'defaults write com.apple.dock x 1',
       'sudo rm /etc/x', 'env A=1 rm ~/x', 'A=1 rm ~/x', 'find ~ -name x -delete', 'find ~/a -exec rm {} \\;', 'git -C ../other commit -m x', "bash -lc 'touch ~/x'", "eval 'touch ~/x'",
       'nohup touch ~/x', 'if true; then touch ~/x; fi', 'touch ~/My\\ Dir/x', 'crontab x', 'launchctl load x', 'patch ~/x < a', 'sort -o ~/x a']) no(command, mac);
     for (const command of ["sed -i '' s/a/b/ a", "sed -n 1,5p ~/x", 'touch /private/tmp/x', 'touch My\\ Dir/x', 'X=a; touch $X', 'A=1 npm test', 'find ~ -name x', 'find . -name x -delete', 'tar czf a.tgz src',
-      'tar tzf ~/a.tgz', 'unzip -l ~/a.zip', 'git -C sub commit -m x', 'defaults read com.apple.dock', 'crontab -l', 'launchctl list', 'echo "say \\"hi\\" > you"', 'rsync -a a host:~/b', 'for f in *.js; do node $f; done']) ok(command, mac);
+      'tar tzf ~/a.tgz', 'unzip -l ~/a.zip', 'git -C sub commit -m x', 'defaults read com.apple.dock', 'crontab -l', 'launchctl list', 'echo "say \\"hi\\" > you"', 'for f in *.js; do node $f; done']) ok(command, mac);
   });
 
   it('does nothing without a root', () => {

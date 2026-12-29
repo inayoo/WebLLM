@@ -99,6 +99,33 @@ describe('bridge relay between the desktop app and browser tabs', () => {
     desktop.close();
   });
 
+  it('keeps what you attach as a file, and tells the AI where, when asked to', async () => {
+    const desktop = await connect(bridge.port, { client: 'desktop' });
+    const ext = await connect(bridge.port, { client: 'extension', browser: 'x' });
+    ext.send({ type: 'tabs.state', tabs: [{ tabId: 4, title: 'a' }] });
+    const { tabs } = await desktop.next((m) => m.type === 'tabs' && m.tabs.length);
+    const files = [{ name: 'image 1 (2).png', type: 'image/png', data: Buffer.from('picture').toString('base64') }];
+    const ask = async (action, payload) => {
+      desktop.send({ type: 'tab.request', relayId: action + Math.random(), key: tabs[0].key, action, payload });
+      return (await ext.next((m) => m.type === 'tab.request')).payload;
+    };
+    for (const action of ['send', 'queue']) {
+      const got = await ask(action, { text: 'use this', files, keep: true });
+      expect(Object.keys(got).sort()).toEqual(['files', 'text']);
+      expect(got.files).toEqual(files);
+      const at = /^use this\n\n\(WebLLM note: what I attached is also a file on this computer, for your commands\. image 1 -2-\.png is (.+\.png) \)$/.exec(got.text)[1];
+      expect(at.startsWith(mediaRoot)).toBe(true);
+      expect(path.basename(at)).toMatch(/^image-1-2--[0-9a-f]{8}\.png$/);
+      expect(fs.readFileSync(at, 'utf8')).toBe('picture');
+      // No interface shows this note.
+      expect(got.text.replace(/\s*\(WebLLM(?: note)?: [^)]*\)/g, '')).toBe('use this');
+    }
+    expect(await ask('send', { text: 'look', files })).toEqual({ text: 'look', files });
+    expect(await ask('send', { text: 'no files', files: [], keep: true })).toEqual({ text: 'no files', files: [] });
+    desktop.close();
+    ext.close();
+  });
+
   it('shares the extension’s tabs with desktop clients, keyed by client and tab', async () => {
     const desktop = await connect(bridge.port, { client: 'desktop' });
     expect(desktop.hello).toMatchObject({ tabs: [], mediaDir: mediaRoot });

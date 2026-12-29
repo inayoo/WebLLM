@@ -455,7 +455,7 @@ function createCliService(deps) {
         const brief = this.agentic && (first || this.untold);
         const box = boxed();
         const along = this.carry ? saved.carry(this.carry, this.tabId, this.agentic) : '';
-        const reply = await this.ask('send', { text: (first && this.instructions ? this.instructions + '\n\n' : '') + String(text || '') + (brief ? this.projectNotes() : '') + (first ? '' : this.boxNote()) + along, files: list, wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
+        const reply = await this.ask('send', { text: (first && this.instructions ? this.instructions + '\n\n' : '') + String(text || '') + (brief ? this.projectNotes() : '') + (first ? '' : this.boxNote()) + along, files: list, ...(list.length && this.agentic ? { keep: true } : {}), wait: true, brief }, list.length ? 150000 : 60000, tries < 5);
         if (reply.ok) { this.untold = false; this.carry = null; this.box = box; }
         if (reply.code !== 'again') return reply;
         // You signed in, maybe to another account: is this chat still there?
@@ -474,11 +474,11 @@ function createCliService(deps) {
     // You turned the sandbox on or off since the AI last heard of it.
     boxNote() {
       if (!this.agentic || boxed() === this.box) return '';
-      return '\n\n(WebLLM: the sandbox is ' + (this.box ? 'off now. Your commands can write outside this folder, but keep your work in it unless I ask otherwise.' : 'on again. Your commands may write only in this folder and the temp folder.') + ')';
+      return '\n\n(WebLLM: the sandbox is ' + (this.box ? 'off now. Your commands can use SSH and write outside this folder, but keep your work in it unless I ask otherwise.' : 'on again. Your commands may write only in this folder and the temp folder, and cannot use SSH or my keys.') + ')';
     }
     async queue({ text, files }) {
       const box = boxed();
-      const reply = await this.ask('queue', { text: String(text || '') + this.boxNote(), files: files || [] });
+      const reply = await this.ask('queue', { text: String(text || '') + this.boxNote(), files: files || [], ...(files && files.length && this.agentic ? { keep: true } : {}) });
       if (reply.ok) this.box = box;
       if (!reply.ok) this.send({ type: 'notice', level: 'warn', text: reply.message || 'Could not queue the message.' });
       else this.queued = { at: Date.now(), seen: false };

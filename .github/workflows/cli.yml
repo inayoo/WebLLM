@@ -58,12 +58,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libnss3 libgbm1 libgtk-3-0t64 libasound2t64
+          sudo apt-get install -y -qq libnss3 libgbm1 libgtk-3-0t64 libasound2t64 bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Try it
         run: node scripts/try-cli.js
       - name: It updates itself
         run: node scripts/try-update.js
+      - name: Nothing gets out of the sandbox
+        if: runner.os != 'Windows'
+        run: node scripts/try-sandbox.js
       - name: Its browser stays out of sight and keeps drawing
         if: runner.os != 'Linux'
         run: npx electron scripts/try-hidden.js

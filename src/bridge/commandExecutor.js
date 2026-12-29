@@ -4,6 +4,7 @@ const { EventEmitter } = require('events');
 const cp = require('child_process');
 const { commandEnv } = require('./ownPrograms');
 const osSandbox = require('./osSandbox');
+const gitGuard = require('./gitGuard');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -38,7 +39,9 @@ class CommandExecutor extends EventEmitter {
    * @param {string} opts.command
    * @param {string} [opts.cwd]
    * @param {number} [opts.timeout] ms; 0 disables
-   * @param {{root:string}} [opts.box] the folder it may write in, where the system can see to that
+   * @param {{root:string, ports?:number[]}} [opts.box] the sandbox: the folder it may write in, and ports of
+   *   WebLLM it may not reach. The system sees to it on macOS and Linux; everywhere it runs without your
+   *   tokens and saved sign-ins.
    * @param {(data:string, stream:'stdout'|'stderr')=>void} [opts.onData]
    * @returns {Promise<{exitCode:number,stdout:string,stderr:string,timedOut:boolean}>}
    */
@@ -66,9 +69,10 @@ class CommandExecutor extends EventEmitter {
 
       const spawnOpts = {
         cwd: cwd || process.cwd(),
-        env: commandEnv(),
+        env: box ? osSandbox.environment(commandEnv()) : commandEnv(),
         windowsHide: true
       };
+      const putBack = box ? gitGuard.guard(spawnOpts.cwd) : null;
 
       let child;
       let tmpFile = null;
@@ -94,7 +98,7 @@ class CommandExecutor extends EventEmitter {
           child = cp.spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', tmpFile], spawnOpts);
         } else {
           // A group of its own, so that what it started ends with it.
-          boxed = box && osSandbox.wrap({ command, cwd: spawnOpts.cwd, root: box.root });
+          boxed = box && osSandbox.wrap({ command, cwd: spawnOpts.cwd, root: box.root, ports: box.ports });
           const { file, args } = boxed || { file: 'bash', args: ['-c', command] };
           child = cp.spawn(file, args, { ...spawnOpts, detached: true });
         }
@@ -142,14 +146,18 @@ class CommandExecutor extends EventEmitter {
       child.on('close', (code) => {
         if (timer) clearTimeout(timer);
         cleanup();
-        const refused = boxed && code !== 0 ? osSandbox.hint(stderr + stdout, box.root) : '';
+        // Linux ends what a command left running with it; here it could not be ended later.
+        if (boxed && process.platform === 'darwin') { try { process.kill(-child.pid, 'SIGKILL'); } catch (_) { /* nothing left */ } }
+        const settings = putBack ? putBack() : [];
+        const refused = (box && code !== 0 ? osSandbox.hint(stderr + stdout, box.root) : '') +
+          (settings.length ? '\n[WebLLM] The sandbox put .git/config back as it was: ' + settings.join(', ') + ' can make git run a program outside of the sandbox.\n' : '');
         if (refused && onData) onData(refused, 'stderr');
         resolve({
           exitCode: code === null ? (timedOut ? 124 : -1) : code,
           stdout,
           // PowerShell's error records carry lines about our temporary script
           // and its own bookkeeping; the AI gets the message itself.
-          stderr: isWin && !approved ? cleanPowerShellErrors(stderr) : stderr + refused,
+          stderr: isWin && !approved ? cleanPowerShellErrors(stderr) + refused : stderr + refused,
           timedOut
         });
       });

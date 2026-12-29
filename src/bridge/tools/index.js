@@ -24,6 +24,7 @@ const path = require('path');
 
 const { Screenshots } = require('./screenshot');
 const { McpHub } = require('./mcp');
+const { privatePlaces } = require('../privatePlaces');
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 30 * 1024 * 1024;
@@ -142,6 +143,14 @@ function signature(tool) {
   return tool.name + '(' + params.join(', ') + ')';
 }
 
+// The file itself, wherever a link to it lies.
+function isPrivate(file) {
+  const fold = (at) => (process.platform === 'linux' ? at : at.toLowerCase());
+  const real = (at) => { try { return fs.realpathSync.native(at); } catch (_) { return at; } };
+  const at = [fold(file), fold(real(file))];
+  return privatePlaces().flatMap((dir) => [fold(dir), fold(real(dir))]).some((dir) => at.some((name) => name === dir || name.startsWith(dir + path.sep)));
+}
+
 function firstSentence(text, max = 180) {
   const s = String(text || '').replace(/\s+/g, ' ').trim();
   const end = s.search(/[.!?](\s|$)/);
@@ -180,8 +189,8 @@ class LocalTools {
       if (!sub || sub === 'help' || sub === '--help' || sub === '-h') res = result(HELP);
       else if (sub === 'windows') res = await this.windows();
       else if (sub === 'screenshot') res = await this.screenshot(splitArgs(argText).join(' '));
-      else if (sub === 'attach') res = this.attach(splitArgs(argText), context.cwd);
-      else if (sub === 'show') res = this.show(splitArgs(argText), context.cwd);
+      else if (sub === 'attach') res = this.attach(splitArgs(argText), context.cwd, context.boxed);
+      else if (sub === 'show') res = this.show(splitArgs(argText), context.cwd, context.boxed);
       else if (sub === 'mcp') res = await this.mcpCommand(argText);
       else res = failure(`Unknown LLM2Shell tool "${sub}".\n\n${HELP}`, 2);
     } catch (error) {
@@ -235,7 +244,7 @@ class LocalTools {
   }
 
   // Read and check files for attach and show. Returns { files } or { error }.
-  readFiles(paths, cwd, verb) {
+  readFiles(paths, cwd, verb, boxed) {
     if (!paths.length) return { error: failure(`Name at least one file: llm2shell ${verb} <path> [<path> ...]`, 2) };
     if (paths.length > MAX_FILES) return { error: failure(`Use at most ${MAX_FILES} files at a time.`, 2) };
     const base = cwd || os.homedir();
@@ -247,6 +256,7 @@ class LocalTools {
       let stat;
       try { stat = fs.statSync(full); } catch (_) { return { error: failure(`File not found: ${full}`) }; }
       if (!stat.isFile()) return { error: failure(`Not a file: ${full}`) };
+      if (boxed && isPrivate(full)) return { error: failure(`Not allowed: the sandbox is on, and ${full} is where your keys, passwords or sign-ins are. The user can attach it.`) };
       if (stat.size > MAX_FILE_BYTES) return { error: failure(`${full} is ${formatBytes(stat.size)}; the limit is ${formatBytes(MAX_FILE_BYTES)} per file.`) };
       total += stat.size;
       if (total > MAX_TOTAL_BYTES) return { error: failure(`These files total more than ${formatBytes(MAX_TOTAL_BYTES)}. Use fewer at a time.`) };
@@ -257,8 +267,8 @@ class LocalTools {
     return { files };
   }
 
-  attach(paths, cwd) {
-    const { files, error } = this.readFiles(paths, cwd, 'attach');
+  attach(paths, cwd, boxed) {
+    const { files, error } = this.readFiles(paths, cwd, 'attach', boxed);
     if (error) return error;
     const lines = files.map((f) => `- ${f.name} (${formatBytes(f.size)}, ${f.type}) from ${f.source}`);
     const attachments = files.map(({ source, ...file }) => file);
@@ -267,8 +277,8 @@ class LocalTools {
 
   // Files for the user, not the model: the desktop app shows them as a
   // message from Gemini. The bridge saves them to the media folder.
-  show(paths, cwd) {
-    const { files, error } = this.readFiles(paths, cwd, 'show');
+  show(paths, cwd, boxed) {
+    const { files, error } = this.readFiles(paths, cwd, 'show', boxed);
     if (error) return error;
     const lines = files.map((f) => `- ${f.name} (${formatBytes(f.size)})`);
     return result('Shown to the user in the LLM2Shell app:\n' + lines.join('\n'), { show: files });

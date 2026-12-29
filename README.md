@@ -208,7 +208,11 @@ Commands you run yourself are never held. The rules are in
 **Sandbox.** On by default. While it is on, a command the AI runs on its own
 may write only inside its chat's folder (the workspace from the folder chip,
 or the default folder, `~\.WebLLM` unless you change it in
-Settings) and the temp folder. Reading is not limited. A command that writes
+Settings) and the temp folder. It cannot use SSH or control other computers,
+read your keys, passwords, browser data or sign-ins, use your accounts (`gh`,
+`npm publish`, `git push`), Docker or the clipboard, or have a program outside do
+its work. Its environment has no tokens. Other files can be read, and the
+internet and servers on this computer work. A command that writes
 elsewhere, installs packages for the whole computer (`npm -g`, `pip install`
 outside a virtual environment, `winget`, `choco`, `Install-Module`), or
 changes account settings (`setx`, `git config --global`, the registry) does
@@ -217,11 +221,14 @@ and why, so it can find a way inside the folder. The **lock** under the message
 box (dim yellow while on) and the switch in **Settings** turn it off; turning
 it off first explains what that allows, until you tick **Don't show this
 again**. The check reads the command text, so it catches the usual ways
-PowerShell, cmd and bash write files, not what a script it runs does inside.
-It is a guard rail, not a security boundary. On macOS, and on Linux with
-bubblewrap, commands also run in the system's own sandbox, which stops the write
-itself, whatever makes it. The rules are in
-[`src/bridge/sandbox.js`](src/bridge/sandbox.js) and
+PowerShell, cmd and bash do these things, not what a script it runs does inside.
+On Windows that is all there is: a guard rail, not a security boundary. On macOS,
+and on Linux with bubblewrap, commands also run in the system's own sandbox, which
+stops the act itself, whatever does it. What it does not cover is in
+[SECURITY.md](SECURITY.md). The rules are in
+[`src/bridge/sandbox.js`](src/bridge/sandbox.js),
+[`src/bridge/sandboxReach.js`](src/bridge/sandboxReach.js),
+[`src/bridge/privatePlaces.js`](src/bridge/privatePlaces.js) and
 [`src/bridge/osSandbox.js`](src/bridge/osSandbox.js). A bridge started outside
 the app has it on too; set `AWT_SANDBOX=0` to turn it off there, or
 `AWT_SANDBOX_ROOT` to change its default folder.

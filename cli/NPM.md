@@ -25,11 +25,12 @@ webllm docs                     # the guide, with known issues
 ## What it may do
 
 The first time in a folder, `webllm` asks if DeepSeek may run commands there.
-It writes only inside that folder, unless you turn that off (`/sandbox`).
+It writes only inside that folder, and cannot use SSH, your keys or your accounts,
+unless you turn that off (`/sandbox`).
 On macOS the system itself sees to that, also for what a command starts; on Linux
 it does with bubblewrap installed (`sudo apt-get install bubblewrap`). On Windows,
 and on Linux without it, `webllm` only reads each command, so a script can still
-write elsewhere. Reading is not limited. Keep your work in git.
+do these things. Other files can be read. Keep your work in git.
 
 ## Linux
 

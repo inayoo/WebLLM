@@ -168,27 +168,43 @@ class Editor {
   }
   remove(from, to) { this.parts.splice(from, to - from); this.at = from; this.goal = null; }
 
-  // The rows of the text at a width, and where the cursor is.
+  size(g) { return isPaste(g) ? this.shown(g).length : charWidth(g); }
+  // The rows of the text at a width, and where the cursor is. A word that does
+  // not fit goes to the next row, one longer than a row breaks anywhere. Spaces
+  // at the end of a row stay there, those past the edge out of sight.
   layout(max) {
-    const rows = [''];
+    const { parts } = this;
     const starts = [0];
     let col = 0;
-    let cursor = { row: 0, col: 0 };
-    const fresh = (i) => { rows.push(''); starts.push(i); col = 0; };
-    this.parts.forEach((g, i) => {
-      if (g !== '\n') {
-        const text = this.shown(g);
-        const w = isPaste(g) ? text.length : charWidth(g);
-        if (col + w > max && col) fresh(i);
-        if (i === this.at) cursor = { row: rows.length - 1, col };
-        rows[rows.length - 1] += text;
-        col += w;
-      } else {
-        if (i === this.at) cursor = { row: rows.length - 1, col };
-        fresh(i + 1);
+    let word = 0; // where the next row can start
+    parts.forEach((g, i) => {
+      if (g === '\n') { starts.push(i + 1); col = 0; return; }
+      const w = this.size(g);
+      if (g === ' ') { col += w; word = i + 1; return; }
+      const alone = isPaste(g) || w > 1; // a paste, an emoji, a Chinese character
+      if (alone) word = i;
+      while (col && col + w > max) {
+        const from = word > starts[starts.length - 1] ? word : i;
+        starts.push(from);
+        col = parts.slice(from, i).reduce((n, p) => n + this.size(p), 0);
       }
+      col += w;
+      if (alone) word = i + 1;
     });
-    if (this.at === this.parts.length) { if (col >= max) fresh(this.parts.length); cursor = { row: rows.length - 1, col }; }
+    let cursor = { row: 0, col: 0 };
+    const rows = starts.map((start, row) => {
+      const end = row + 1 < starts.length ? starts[row + 1] : parts.length;
+      let text = '';
+      let at = 0;
+      for (let i = start; i <= end; i++) {
+        if (i === this.at && (i < end || end === parts.length)) cursor = { row, col: Math.min(at, max) };
+        if (i === end || parts[i] === '\n') continue;
+        const w = this.size(parts[i]);
+        if (parts[i] !== ' ' || at + w <= max) text += this.shown(parts[i]);
+        at += w;
+      }
+      return text;
+    });
     return { rows, starts, cursor };
   }
   // Up and down move between rows, and at the edge through earlier messages.
@@ -200,7 +216,7 @@ class Editor {
       const end = to + 1 < starts.length ? starts[to + 1] - (this.parts[starts[to + 1] - 1] === '\n' ? 1 : 0) : this.parts.length;
       let col = 0;
       let i = starts[to];
-      while (i < end && col < goal) { col += isPaste(this.parts[i]) ? this.shown(this.parts[i]).length : charWidth(this.parts[i]); i++; }
+      while (i < end && col < goal) { col += this.size(this.parts[i]); i++; }
       if (i === end && to + 1 < starts.length && this.parts[i - 1] !== '\n' && i === starts[to + 1]) i--;
       this.at = Math.max(starts[to], i);
       this.goal = goal;

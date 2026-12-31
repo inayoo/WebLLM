@@ -70,8 +70,11 @@ const samePath = (a, b) => fold(a) === fold(b);
  * @param {() => void} deps.onIdle
  * @param {() => boolean} [deps.outdated]  the app's files are newer than what runs
  * @param {() => void} [deps.renew]  start the app again
+ * @param {(level: 'info'|'warn'|'error', text: string, error?: any) => void} [deps.log]
+ * @param {() => void} [deps.onUnreachable]  no terminal can connect
  */
-function createCliService(deps) {
+function createCliService(given) {
+  const deps = { log: () => {}, ...given };
   const { appBrowser, getBridge, version, saved, times = {} } = deps;
   const settleMs = times.settle || SETTLE_MS;
   const screenless = () => Boolean(deps.screenless && deps.screenless());
@@ -207,7 +210,10 @@ function createCliService(deps) {
       for (const m of this.messages.values()) if (!last || indexOf(m.id) > indexOf(last.id)) last = m;
       return last;
     }
-    fail(message, code) { this.send({ type: 'error', message, code: code || '' }); }
+    fail(message, code, error) {
+      deps.log(code === 'need' ? 'info' : 'error', message + (code ? ' (' + code + ')' : ''), error);
+      this.send({ type: 'error', message, code: code || '' });
+    }
     ready() { const tab = this.tab(); return Boolean(tab && tab.connected !== false && tab.ready && !this.wants()); }
     // This account does not have the chat the page was to show.
     gone() {
@@ -273,6 +279,7 @@ function createCliService(deps) {
         return;
       }
       this.need = kind;
+      deps.log('info', 'the page needs you: ' + kind);
       if (page && page.popup) appBrowser.closePopup(this.tabId); // for its new title
       appBrowser.popup(this.tabId, NEED_TITLES[kind], () => {
         this.away = true;
@@ -427,6 +434,7 @@ function createCliService(deps) {
       const turn = this.turn;
       if (!turn) return;
       this.turn = null;
+      if (result && result.ok === false && !result.stopped) deps.log(result.code === 'need' ? 'info' : 'error', 'no answer after ' + Math.round((Date.now() - turn.at) / 1000) + ' seconds: ' + result.message + (result.code ? ' (' + result.code + ')' : ''));
       this.keep(true);
       this.report();
       const last = this.newest();
@@ -521,7 +529,7 @@ function createCliService(deps) {
       if (turn && turn.sending) return;
       if (this.opened && !this.losing && this.gone()) {
         this.losing = this.lose()
-          .then(() => this.finish({ ok: false, message: 'This ' + NAME + ' account does not have the chat, so your message got no answer.', code: 'moved' }), (error) => { if (this.turn) this.finish({ ok: false, message: error.message }); else if (!this.closed) this.fail(error.message); })
+          .then(() => this.finish({ ok: false, message: 'This ' + NAME + ' account does not have the chat, so your message got no answer.', code: 'moved' }), (error) => { if (this.turn) this.finish({ ok: false, message: error.message }); else if (!this.closed) this.fail(error.message, '', error); })
           .finally(() => { this.losing = null; });
       }
       if (!turn || this.losing) return;
@@ -646,7 +654,7 @@ function createCliService(deps) {
     let chat = new Chat((msg) => writeMessage(socket, msg));
     chats.add(chat);
     const leave = () => { chat.close(); chats.delete(chat); };
-    const guard = (work) => Promise.resolve().then(work).catch((error) => { if (!chat.closed) chat.fail(error.message, error.code); });
+    const guard = (work) => Promise.resolve().then(work).catch((error) => { if (!chat.closed) chat.fail(error.message, error.code, error); });
     readMessages(socket, (msg) => {
       switch (msg.type) {
         case 'hello': {
@@ -654,6 +662,7 @@ function createCliService(deps) {
           const old = Boolean(deps.outdated && deps.outdated()) || (msg.screen === true && screenless());
           // Only this terminal needs it: it starts again, and the command waits.
           if (old && chats.size === 1 && chat.tabId == null && !chat.opening && !deps.hasWindow()) {
+            deps.log('info', 'starts again: ' + (deps.outdated && deps.outdated() ? 'its files are newer' : 'there is a screen now'));
             chat.send({ type: 'renew' });
             server.close();
             socket.end(() => deps.renew());
@@ -718,8 +727,8 @@ function createCliService(deps) {
     const at = deps.pipe || process.env.WEBLLM_PIPE || pipePath({ packaged: process.env.WEBLLM_PACKAGED === '1' || deps.packaged === true });
     preparePipe(at);
     server = net.createServer(connect);
-    server.on('error', () => { /* the command says the app did not answer */ });
-    server.listen(at);
+    server.on('error', (error) => { deps.log('error', 'terminals cannot connect at ' + at, error); if (deps.onUnreachable) deps.onUnreachable(); });
+    server.listen(at, () => deps.log('info', 'takes terminals at ' + at));
     rest();
     return server;
   }

@@ -14,11 +14,14 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { pipePath, readMessages, writeMessage } = require('./pipe');
+const log = require('./log');
 const standalone = require('./standalone');
 
 const START_MS = 60000; // an app that is just updating or starting takes a while
 const RENEW_MS = 15000;
-const AGAIN_MS = 3000;
+const STUCK_MS = 30000; // an engine that does not answer by then never will
+const HELLO_MS = 30000;
+const ENDING_MS = 5000; // and one that was there before is ending, or hangs
 // It cannot start again while something else uses it.
 const OLD = 'An older WebLLM is still running, so this terminal uses it too. Close WebLLM’s window and your other webllm terminals, then start webllm again.';
 
@@ -74,9 +77,50 @@ class Connection extends EventEmitter {
   end() { this.socket.end(); }
 }
 
-// Starts the one from npm, after getting its browser the first time.
-async function startStandalone({ onFetch, fail }) {
-  standalone.start(await standalone.browser({ onProgress: onFetch }), fail);
+/**
+ * Gets to the engine of webllm from npm, and starts it when none is there. Two
+ * must never overlap: on a Mac, one that starts while another is still ending
+ * hangs for good, and is in the way of every one after it.
+ * @param {string} at
+ * @param {{ onFetch?: (percent: number) => void, before?: { pid: number, at: number }[], engine?: object, times?: { stuck?: number, ending?: number, start?: number } }} options
+ *   before: engines that were there a moment ago
+ */
+async function reach(at, { onFetch = () => {}, before = [], engine = standalone, times = {} } = {}) {
+  const { stuck = STUCK_MS, ending = ENDING_MS, start = START_MS } = times;
+  const exe = await engine.browser({ onProgress: onFetch });
+  const ours = new Map(); // process: whether it is an engine
+  const first = new Map(); // process: since when we wait for it
+  let child = null;
+  let failures = 0;
+  let next = 0; // when to start one
+  let until = Date.now() + start;
+  for (;;) {
+    const socket = await tryConnect(at);
+    if (socket) return socket;
+    const there = [...before, ...engine.known()].find(({ pid }) => {
+      if (pid === process.pid || !engine.alive(pid)) return false;
+      if (!ours.has(pid)) ours.set(pid, engine.isEngine(pid));
+      return ours.get(pid);
+    });
+    const now = Date.now();
+    if (there) {
+      if (!first.has(there.pid)) first.set(there.pid, now);
+      if (now - first.get(there.pid) > ending && now - there.at > stuck) {
+        log.error('the engine, process ' + there.pid + ', runs since ' + new Date(there.at).toISOString() + ' and does not answer. It is ended.');
+        if (!await engine.end(there.pid)) throw new Error('An older webllm hangs and could not be ended (process ' + there.pid + '). End it, then start webllm again.');
+        until = Date.now() + start;
+      }
+    } else if (child && child.over) {
+      if (child.why && (!child.again || ++failures >= 3)) throw new Error(child.why);
+      child = null; // another one was there, which must have ended since
+      next = now + 1000;
+    } else if (!child && now >= next) child = engine.start(exe);
+    if (Date.now() > until) {
+      log.error('no answer from the engine after ' + Math.round(start / 1000) + ' seconds at ' + at + (there ? ', process ' + there.pid + ' is there' : ', no process is there'));
+      throw new Error('webllm did not start. The log: ' + log.file());
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 /**
@@ -88,39 +132,55 @@ async function connect({ onStart, onFetch = () => {}, pipe, launch } = {}) {
   const app = program();
   const at = pipe || process.env.WEBLLM_PIPE || pipePath(app);
   let socket = await tryConnect(at);
-  for (let renewed = false; ; renewed = true) {
-    if (!socket) {
+  let before = [];
+  let renewed = false;
+  for (let gone = 0; ;) {
+    if (!socket && app.standalone && !launch) {
+      if (onStart) onStart();
+      socket = await reach(at, { onFetch, before });
+    } else if (!socket) {
       if (onStart) onStart();
       // An app that starts again does so by itself. Ours is for when it does not.
-      // The one from npm does not, and refuses ours until it has ended.
-      let start = Date.now() + (renewed && !app.standalone ? RENEW_MS : 0);
-      let until = Date.now() + START_MS;
-      let failed = '';
-      while (!socket && !failed && Date.now() < until) {
+      let start = Date.now() + (renewed ? RENEW_MS : 0);
+      const until = Date.now() + START_MS;
+      while (!socket && Date.now() < until) {
         if (Date.now() >= start) {
-          if (launch) launch(app);
-          else if (app.standalone) { await startStandalone({ onFetch, fail: (why) => { failed = why; } }); until = Date.now() + START_MS; }
-          else startApp(app);
-          start = renewed && app.standalone ? Date.now() + AGAIN_MS : Infinity;
+          log.info('starts the WebLLM app');
+          if (launch) launch(app); else startApp(app);
+          start = Infinity;
         }
         await new Promise((resolve) => setTimeout(resolve, 200));
         socket = await tryConnect(at);
       }
-      if (!socket) throw new Error(failed || (app.standalone ? 'webllm did not start. Its log: ' + standalone.logFile() : 'WebLLM did not start. Open it once, then try again.'));
+      if (!socket) { log.error('the WebLLM app did not answer at ' + at); throw new Error('WebLLM did not start. Open it once, then try again. The log: ' + log.file()); }
     }
+    if (app.standalone) before = standalone.known();
     const connection = new Connection(socket);
-    const answer = connection.next('hello', 'renew');
+    let timer = null;
+    const answer = Promise.race([connection.next('hello', 'renew'), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('WebLLM does not answer. The log: ' + log.file())), HELLO_MS); })]);
     connection.send({ type: 'hello', screen: app.standalone ? standalone.hasScreen() : undefined });
-    const hello = await answer;
+    let hello;
+    try { hello = await answer; } catch (error) {
+      log.warn(connection.closed ? 'it went away before it said hello' : 'it took the connection and says nothing');
+      const hangs = !connection.closed;
+      connection.socket.destroy();
+      // It was just ending, or it hangs. More than that is a fault.
+      if (!app.standalone || ++gone > 3) throw error;
+      if (hangs) for (const { pid } of before) if (standalone.alive(pid) && standalone.isEngine(pid)) await standalone.end(pid);
+      socket = null;
+      continue;
+    } finally { clearTimeout(timer); }
     if (hello.type === 'hello') {
       // One from before it could tell does not say.
       connection.hello = hello;
       connection.old = hello.old !== false;
       return connection;
     }
+    log.info('what runs is older than its files: it starts again');
     connection.socket.destroy();
     socket = null;
     if (renewed) throw new Error('WebLLM is being updated. Try again in a moment.');
+    renewed = true;
   }
 }
 
@@ -153,4 +213,4 @@ function set(name, value) { writeJson('cli.json', { ...readJson('cli.json', {}),
 const history = () => readJson('cli-history.json', []).filter((t) => typeof t === 'string');
 function remember(list) { writeJson('cli-history.json', list.slice(-300)); }
 
-module.exports = { OLD, connect, program, trusted, trust, setting, set, history, remember, inside };
+module.exports = { OLD, connect, reach, program, trusted, trust, setting, set, history, remember, inside };

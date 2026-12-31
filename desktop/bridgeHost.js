@@ -13,6 +13,7 @@ const cp = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { trim } = require('../cli/log');
 
 // Port 8765 can be taken by another program (AnkiConnect uses it) or reserved
 // by Windows (Hyper-V, WSL and Docker reserve port ranges), so the bridge
@@ -75,6 +76,7 @@ function createBridgeHost({ dir, getClient, onExit = () => {} }) {
       let log;
       try {
         fs.mkdirSync(dir, { recursive: true });
+        trim(logFile);
         log = fs.openSync(logFile, 'a', 0o600);
       } catch (error) {
         return { ok: false, message: 'Could not open ' + logFile + ': ' + error.message };
@@ -88,10 +90,11 @@ function createBridgeHost({ dir, getClient, onExit = () => {} }) {
         windowsHide: true
       });
       child = mine;
-      mine.on('exit', (code) => {
+      mine.on('error', (error) => { if (child === mine) child = null; onExit({ running: false, code: 1, log: logFile, reason: error.message, stopped: false }); });
+      mine.on('exit', (code, signal) => {
         if (child === mine) child = null;
         try { fs.closeSync(log); } catch (_) {}
-        const reason = code ? bridgeFailure(logFile) : '';
+        const reason = signal && !mine.stoppedByApp ? 'it was ended by ' + signal : code ? bridgeFailure(logFile) : '';
         // Another program took the port just before it did.
         if (/EADDRINUSE/.test(reason) && !mine.stoppedByApp && tries < 3) { start(agentic, true, tries + 1); return; }
         onExit({ running: false, code, log: logFile, reason, stopped: mine.stoppedByApp === true });
@@ -128,7 +131,7 @@ function createBridgeHost({ dir, getClient, onExit = () => {} }) {
     stop,
     restart,
     owned: () => Boolean(child),
-    end: () => { if (child) endBridge(child); },
+    end: () => { if (child) { child.stoppedByApp = true; endBridge(child); } },
     // The port the app's bridge last took, then the default.
     urls: () => {
       let saved = 0;

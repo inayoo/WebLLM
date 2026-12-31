@@ -212,7 +212,50 @@ describe('the message box', () => {
     expect(e.text).toBe('one wo\nthree');
     e.key({ name: 'killstart' });
     expect(e.text).toBe('one wo\n');
-    expect(e.layout(3).rows).toEqual(['one', ' wo', '']);
+    expect(e.layout(3).rows).toEqual(['one', 'wo', '']);
+  });
+  it('takes a word that does not fit to the next row as a whole', () => {
+    const typed = (text, max) => { const e = new Editor(); for (const c of text) e.key({ name: 'text', text: c }, max); return e; };
+    expect(typed('how are yo', 10).layout(10)).toEqual({ rows: ['how are yo'], starts: [0], cursor: { row: 0, col: 10 } });
+    expect(typed('how are you', 10).layout(10)).toEqual({ rows: ['how are ', 'you'], starts: [0, 8], cursor: { row: 1, col: 3 } });
+    // Spaces after a full row stay on it, past its edge.
+    expect(typed('how are yo  ', 10).layout(10)).toMatchObject({ rows: ['how are yo'], cursor: { row: 0, col: 10 } });
+    expect(typed('how are yo  so', 10).layout(10)).toMatchObject({ rows: ['how are yo', 'so'], cursor: { row: 1, col: 2 } });
+    // One longer than a row has to break; Chinese has no spaces to break at.
+    expect(typed('see abcdefghijkl', 10).layout(10).rows).toEqual(['see ', 'abcdefghij', 'kl']);
+    expect(typed('ab 你好你好', 6).layout(6).rows).toEqual(['ab 你', '好你好']);
+    // Up and down keep to the rows as they are shown.
+    const e = typed('how are you today', 10);
+    expect(e.layout(10)).toMatchObject({ rows: ['how are ', 'you today'], cursor: { row: 1, col: 9 } });
+    e.key({ name: 'up' }, 10);
+    expect(e.layout(10).cursor).toEqual({ row: 0, col: 7 });
+    e.key({ name: 'down' }, 10);
+    expect(e.layout(10).cursor).toEqual({ row: 1, col: 9 });
+  });
+  it('shows every message whole, within the box, with the cursor where the next letter goes', () => {
+    let seed = 7;
+    const random = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+    const bits = ['a', 'b', 'c', 'd', ' ', ' ', '  ', '\n', '好', '😀', 'e', 'longerword'];
+    for (let n = 0; n < 1500; n++) {
+      const max = 4 + random(12);
+      const text = Array.from({ length: random(40) }, () => bits[random(bits.length)]).join('');
+      const e = new Editor();
+      e.insert(text);
+      const { rows, starts } = e.layout(max);
+      const real = starts.map((from, i) => e.parts.slice(from, starts[i + 1]).join(''));
+      expect(real.join('')).toBe(text);
+      rows.forEach((row, i) => {
+        expect(width(row)).toBeLessThanOrEqual(max);
+        expect(row.trimEnd()).toBe(real[i].replace('\n', '').trimEnd());
+        // A row that ends inside a word: that word is longer than a row.
+        if (i + 1 < rows.length && /[a-z]$/.test(real[i]) && /^[a-z]/.test(real[i + 1])) expect(real[i].length).toBe(max);
+      });
+      for (e.at = 0; e.at <= e.parts.length; e.at++) {
+        const { cursor } = e.layout(max);
+        const row = starts.filter((from) => from <= e.at).length - 1;
+        expect(cursor).toEqual({ row, col: Math.min(max, width(e.parts.slice(starts[row], e.at).join(''))) });
+      }
+    }
   });
   it('shows a long paste as one mark, and sends all of it', () => {
     const e = new Editor();

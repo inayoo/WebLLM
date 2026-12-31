@@ -17,6 +17,7 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const log = require('./log');
 const { home } = require('./standalone');
 
 const NAME = 'webllm-cli';
@@ -88,6 +89,7 @@ async function update({ root = ROOT, run = npm, onInstall = () => {}, writable =
   const [found, global] = await Promise.all([run(['view', NAME + '@latest', 'version', '--json'], { timeout: 60000 }), run(['root', '-g'], { timeout: 60000 })]);
   let version = '';
   try { version = [].concat(JSON.parse(found.out)).pop(); } catch (_) { /* said below */ }
+  if (!found.ok || typeof version !== 'string' || !version) log.error('could not look for an update. npm said:\n' + (found.err || found.out).trim().slice(-3000));
   if (!found.ok || typeof version !== 'string' || !version) return { state: 'failed', why: whyNot(found.err) };
   if (!newer(version, now)) return { state: 'newest', version: now };
   const real = (dir) => { try { return fs.realpathSync.native(dir); } catch (_) { return ''; } };
@@ -99,6 +101,7 @@ async function update({ root = ROOT, run = npm, onInstall = () => {}, writable =
   const done = await run(['install', '-g', NAME + '@' + version, '--ignore-scripts', '--engine-strict', '--no-audit', '--no-fund', '--loglevel=error']);
   // What is there now counts, not what npm says.
   if (mine(root).version === version) return { state: 'updated', version };
+  log.error('could not install ' + version + '. npm said:\n' + (done.err || done.out).trim().slice(-3000));
   return { state: 'failed', version, why: whyNot(done.err) };
 }
 
@@ -119,6 +122,7 @@ async function work(options) {
   if (!lock()) return { state: 'busy' };
   try {
     const result = await update(options);
+    log.write(result.state === 'failed' ? 'error' : 'info', 'update: ' + [result.state, result.version, result.why].filter(Boolean).join(', '));
     const wait = result.state === 'failed' && result.version ? AFTER_FAILURE : EVERY;
     fs.writeFileSync(stateFile(), JSON.stringify({ ...result, next: Date.now() + wait }));
     fs.writeFileSync(logFile(), new Date().toISOString() + ' ' + JSON.stringify(result) + '\n');
@@ -163,6 +167,9 @@ async function command({ out = console.log, err = console.error, pkg = mine(), d
   return 1;
 }
 
-if (require.main === module) work().then((result) => process.exit(result.state === 'busy' ? 1 : 0), () => process.exit(1));
+if (require.main === module) {
+  log.open('updater');
+  work().then((result) => process.exit(result.state === 'busy' ? 1 : 0), (error) => { log.error('the update failed', error); process.exit(1); });
+}
 
 module.exports = { newer, origin, npmProgram, whyNot, update, work, background, command, say, stateFile, lockFile };

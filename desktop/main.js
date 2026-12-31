@@ -29,6 +29,8 @@ const { buildStamp } = require('./buildStamp');
 const webllmHome = require('./webllmHome');
 const localAi = require('./localAi');
 const { createCliService } = require('./cliService');
+const log = require('../cli/log');
+log.open('app');
 const { readClipboard, writeImage } = require('./clipboard');
 
 // Chats inside the app wait in a window off the screen; the system reports
@@ -360,7 +362,7 @@ function createWindow() {
   win.on('closed', () => { win = null; appBrowser.closeAll(); localServer.stop(); localMonitor.stop(); if (localJob) localJob.controller.abort(); });
 }
 
-const bridgeHost = createBridgeHost({ dir: app.getPath('userData'), getClient: () => bridge, onExit: (state) => toRenderer('bridge:child', state) });
+const bridgeHost = createBridgeHost({ dir: app.getPath('userData'), getClient: () => bridge, onExit: (state) => { if (!state.stopped) log.error('the bridge ended' + (state.code == null ? '' : ' with exit code ' + state.code) + (state.reason ? ': ' + state.reason : '')); toRenderer('bridge:child', state); } });
 function startBridge() {
   bridge = new BridgeClient({ urls: bridgeHost.urls });
   bridge.on('status', (status) => {
@@ -382,6 +384,7 @@ function startBridge() {
 const sandboxFile = () => path.join(app.getPath('userData'), 'sandbox.json');
 const readSandbox = () => { try { const box = JSON.parse(fs.readFileSync(sandboxFile(), 'utf8')); return box && typeof box === 'object' ? box : null; } catch (_) { return null; } };
 const cli = createCliService({
+  log: log.write,
   appBrowser,
   getBridge: () => bridge,
   startBridge: () => bridgeHost.start(true),

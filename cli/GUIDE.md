@@ -107,6 +107,16 @@ and says so; the next `webllm` is the new one. `webllm update` does it at once.
 Where npm may not write without `sudo`, it only tells you the command. `-p` and
 `--stream` never look. Set `WEBLLM_NO_UPDATES=1` to turn it off.
 
+## When something does not work
+
+`webllm log` or `/log` shows what went wrong and what led to it. It is in
+`~/.WebLLM/cli/webllm.log`, with the older part in `webllm.log.1`. Your chats,
+tokens and email addresses are not in it, so you can send it along with a bug
+report. What the browser itself said is in `engine.log` next to it.
+
+An engine that hangs is ended and started again by the next `webllm`, which can
+take half a minute.
+
 ## Your own harness
 
 `webllm --stream` lets a program of yours use DeepSeek: your own instructions,

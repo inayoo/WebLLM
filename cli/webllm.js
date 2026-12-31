@@ -14,11 +14,13 @@
 process.env.NoDefaultCurrentDirectoryInExePath = '1';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const tty = require('tty');
 const { styles, clean } = require('./text');
 const { OLD, connect, trusted, trust } = require('./client');
 const { readFiles } = require('./files');
+const log = require('./log');
 const { docs } = require('./commands');
 const { stream } = require('./stream');
 const { hasScreen } = require('./standalone');
@@ -36,6 +38,7 @@ const USAGE = `WebLLM ${VERSION}: DeepSeek in your terminal, working in the curr
   webllm login               sign in to DeepSeek
   webllm logout              sign out, to use another account
   webllm update              get the newest version now
+  webllm log                 what went wrong, for when something does not work
   webllm docs                the guide: known issues, and how agents use this
   webllm --stream            for programs: build your own harness on DeepSeek
   webllm docs api            how: the harness API, and the one for a phone app
@@ -92,7 +95,7 @@ function parseArgs(argv) {
         o.words.push(arg);
     }
   }
-  if (o.words.length === 1 && /^(login|logout|help|version|update|docs)$/i.test(o.words[0])) { o[o.words[0].toLowerCase()] = true; o.words = []; }
+  if (o.words.length === 1 && /^(login|logout|help|version|update|docs|logs?)$/i.test(o.words[0])) { o[o.words[0].toLowerCase().replace('logs', 'log')] = true; o.words = []; }
   const page = /^docs (api|harness|phone)$/i.exec(o.words.join(' '));
   if (page) { o.docs = page[1].toLowerCase(); o.words = []; }
   o.prompt = o.words.join(' ').trim();
@@ -175,7 +178,7 @@ async function print(o, cwd) {
       connection.send({ type: 'stop' });
       setTimeout(() => resolve({ ok: false, stopped: true, message: 'Stopped.' }), 6000);
     });
-    connection.on('close', () => resolve({ ok: false, message: 'WebLLM closed.' }));
+    connection.on('close', () => { log.error('WebLLM closed during the task'); resolve({ ok: false, message: 'WebLLM closed. The log: ' + log.file() }); });
     connection.on('message', (msg) => {
       switch (msg.type) {
         case 'need': if (msg.need) say(msg.title + ' in the small window that opened. The task goes on after that.'); break;
@@ -240,6 +243,13 @@ async function main(argv) {
   if (o.help) { process.stdout.write(USAGE); return 0; }
   if (o.version) { console.log(VERSION); return 0; }
   if (o.docs) { process.stdout.write(docs(o.docs === true ? 'guide' : o.docs)); return 0; }
+  if (o.log) {
+    const text = log.read();
+    if (process.stderr.isTTY) console.error(log.file() + '\n');
+    console.log(text || 'Nothing yet.');
+    return 0;
+  }
+  log.info('webllm ' + VERSION + ' starts (' + (o.update ? 'update' : o.login ? 'login' : o.logout ? 'logout' : o.stream ? '--stream' : o.print ? '-p' : 'terminal') + '), Node ' + process.versions.node + ', ' + process.platform + ' ' + os.release() + ' ' + process.arch + (process.env.TERM_PROGRAM ? ', ' + process.env.TERM_PROGRAM : ''));
   if (o.update) return updates.command();
   if (o.login) return login();
   if (o.logout) return logout();
@@ -271,11 +281,13 @@ async function main(argv) {
 }
 
 if (require.main === module) {
+  log.open('terminal');
   main(process.argv.slice(2)).then((code) => {
     // Let what was written go out first.
     process.exitCode = code;
     process.stdout.write('', () => process.exit(code));
   }, (error) => {
+    log.error('webllm stopped', error);
     console.error(error.message);
     process.exit(2);
   });

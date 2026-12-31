@@ -16,6 +16,7 @@ const { Screen } = require('./screen');
 const { Transcript, seconds } = require('./transcript');
 const { Editor, readKeys, imageMark } = require('./editor');
 const updates = require('./update');
+const log = require('./log');
 const osSandbox = require('../src/bridge/osSandbox');
 const { OLD, connect, trusted, trust, setting, set, history, remember } = require('./client');
 const { fileList, readFiles, isMedia, MAX_BYTES } = require('./files');
@@ -230,7 +231,8 @@ class Tui {
           this.opening = false;
           this.status = '';
           this.script.settle();
-          this.script.problem('WebLLM closed. Your next message opens this chat again.');
+          log.error('WebLLM closed while this terminal was open');
+          this.script.problem('WebLLM closed. Your next message opens this chat again. /log has what went wrong.');
           this.working = null;
           this.draw();
         });
@@ -240,6 +242,7 @@ class Tui {
     try { return await this.linking; } catch (error) {
       this.update(0); // that may be what helps
       this.status = '';
+      log.error('could not get to WebLLM', error);
       this.script.problem(error.message);
       this.draw();
       return null;
@@ -679,6 +682,11 @@ class Tui {
       case 'docs': case 'api': {
         const text = docs(/^(api|harness|phone)$/i.test(rest) ? rest.toLowerCase() : name === 'api' ? 'api' : 'guide');
         script.put(() => [...splitBlocks(text).flatMap((b) => [...renderBlock(b, script.max - 2, script.st).map((l) => indent('  ', l)), '']), '']);
+        return;
+      }
+      case 'log': {
+        const text = log.read(40);
+        script.put(() => [...(clean(text) || 'Nothing yet.').split('\n').flatMap((l) => wrap(this.st.dim(l), script.max, { first: '  ', rest: '    ', mark: true })), '', '  ' + log.file(), '']);
         return;
       }
       case 'pwd': script.note(this.cwd + (this.branch ? ' (' + this.branch + ')' : '')); return;

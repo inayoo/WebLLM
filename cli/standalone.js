@@ -12,7 +12,9 @@
  *
  * - browser/<version>   the browser, checked against Electron's checksums
  * - profile             the sign-in, and what the engine keeps
- * - engine.log          what the engine said, for when it does not start
+ * - engine.log          what the browser itself said
+ * - engine.json         the engine that runs, or ran last
+ * - webllm.log          what went wrong (log.js)
  */
 
 const cp = require('child_process');
@@ -21,12 +23,14 @@ const { createRequire } = require('module');
 const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const log = require('./log');
 
 // WEBLLM_ENGINE=1 runs a copy from source this way (for testing).
 const STANDALONE = require('../package.json').name === 'webllm-cli' || process.env.WEBLLM_ENGINE === '1';
 const ENGINE = path.join(__dirname, 'engine.js');
 const home = () => path.join(process.env.WEBLLM_HOME || path.join(os.homedir(), '.WebLLM'), 'cli');
 const logFile = () => path.join(home(), 'engine.log');
+const stateFile = () => path.join(home(), 'engine.json');
 
 const BINARY = { win32: 'electron.exe', darwin: 'Electron.app/Contents/MacOS/Electron', linux: 'electron' };
 const HAVE = { win32: ['x64', 'arm64'], darwin: ['x64', 'arm64'], linux: ['x64', 'arm64'] };
@@ -76,6 +80,7 @@ async function browser({ onProgress = () => {}, dir = path.join(home(), 'browser
     if (!fs.existsSync(path.join(files, BINARY[platform]))) throw new Error('it is not complete');
     try { fs.renameSync(files, at); } catch (error) { if (!fs.existsSync(exe)) throw error; }
   } catch (error) {
+    log.error('could not get the browser, Electron ' + version, error);
     const why = (error && error.cause && error.cause.message) || (error && error.message) || error;
     throw new Error('Could not get the browser that webllm needs: ' + why + '. Check your internet connection and try again.');
   } finally {
@@ -99,25 +104,73 @@ function flags({ platform = process.platform, env = process.env, screenless = fa
 }
 const hasScreen = (platform = process.platform, env = process.env) => platform !== 'linux' || Boolean(env.DISPLAY);
 
-/** Starts the engine. onExit gets the reason when it ends by itself. */
-function start(exe, onExit, screenless = false) {
+const TRY_AGAIN = 75; // the engine ends with it when it hung at its start
+
+/**
+ * Starts the engine.
+ * @returns {{ pid: number, over: boolean, why: string, again: boolean }} over:
+ *   it ended; why: for a reason that another try does not change
+ */
+function start(exe, { state = { pid: 0, over: false, why: '', again: false }, screenless = false } = {}) {
   fs.mkdirSync(home(), { recursive: true });
-  const log = fs.openSync(logFile(), 'w', 0o600);
+  log.trim(logFile());
+  const out = fs.openSync(logFile(), 'a', 0o600);
+  const from = fs.fstatSync(out).size;
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NoDefaultCurrentDirectoryInExePath; // for the command only (webllm.js)
-  const child = cp.spawn(exe, [...flags({ screenless }), ENGINE], { detached: true, stdio: ['ignore', log, log], env, cwd: os.homedir(), windowsHide: true });
-  fs.closeSync(log);
-  child.on('error', (error) => onExit('webllm could not start its browser: ' + error.message));
-  child.on('exit', (code) => {
-    if (!code) return; // another one is running already
+  const child = cp.spawn(exe, [...flags({ screenless }), ENGINE], { detached: true, stdio: ['ignore', out, out], env, cwd: os.homedir(), windowsHide: true });
+  fs.closeSync(out);
+  state.pid = child.pid || 0;
+  log.info('starts the engine' + (screenless ? ' without a screen' : '') + (child.pid ? ', process ' + child.pid : ''));
+  child.on('error', (error) => { log.error('the engine could not be started: ' + exe, error); Object.assign(state, { over: true, why: 'webllm could not start its browser: ' + error.message }); });
+  child.on('exit', (code, signal) => {
+    if (code === 0) { state.over = true; return; } // it was done, or another one is running already
     let text = '';
-    try { text = fs.readFileSync(logFile(), 'utf8'); } catch (_) { /* no log */ }
+    try { text = fs.readFileSync(logFile()).subarray(from).toString('utf8'); } catch (_) { /* no log */ }
+    log.error('the engine, process ' + child.pid + ', ended with ' + (signal || 'exit code ' + code) + '. The browser said:\n' + (text.trim().split('\n').slice(-20).join('\n') || '(nothing)'));
     // A screen that is not there any more, as after an ssh session.
-    if (!screenless && /Missing X server or \$DISPLAY/.test(text)) { start(exe, onExit, true); return; }
-    onExit(whyNot(text, exe));
+    if (!screenless && /Missing X server or \$DISPLAY/.test(text)) { start(exe, { state, screenless: true }); return; }
+    // It hung, or crashed: that can go well the next time.
+    const again = Boolean(signal) || code === TRY_AGAIN || code > 255;
+    Object.assign(state, { over: true, again, why: whyNot(text, exe) });
   });
   child.unref();
+  return state;
+}
+
+// ------------------------------------------------- the engine that is there
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+// What a process was started with, or '': a number is given out again.
+function commandOf(pid) {
+  const run = (file, args) => { try { return String(cp.execFileSync(file, args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000, windowsHide: true })); } catch (_) { return ''; } };
+  if (process.platform === 'linux') { try { return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').replace(/\0/g, ' '); } catch (_) { return ''; } }
+  if (process.platform === 'win32') return run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '").CommandLine']);
+  return run('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)]);
+}
+const isEngine = (pid) => /[\\/]cli[\\/]engine\.js/.test(commandOf(pid));
+
+/** The engines this home knows of: { pid, at }, also ones that have ended. */
+function known() {
+  const list = [];
+  try { const s = JSON.parse(fs.readFileSync(stateFile(), 'utf8')); if (Number.isInteger(s.pid) && s.pid > 0) list.push({ pid: s.pid, at: Number(s.at) || 0 }); } catch (_) { /* none yet */ }
+  // One from before engine.json: the browser's own lock names its process.
+  try {
+    const lock = path.join(home(), 'profile', 'SingletonLock');
+    const pid = Number(/-(\d+)$/.exec(fs.readlinkSync(lock))[1]);
+    if (pid > 0 && !list.some((e) => e.pid === pid)) list.push({ pid, at: fs.lstatSync(lock).mtimeMs });
+  } catch (_) { /* not on Windows */ }
+  return list;
+}
+
+/** Ends an engine that does not answer. */
+async function end(pid) {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    if (!alive(pid)) return true;
+    try { process.kill(pid, signal); } catch (_) { /* gone, or not yours */ }
+    for (let n = 0; n < 20 && alive(pid); n++) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return !alive(pid);
 }
 
 // How this Linux installs what the browser needs.
@@ -143,7 +196,7 @@ function whyNot(text, exe, { install = installLine } = {}) {
     return 'This Linux does not let webllm’s browser wall off web pages. Allow it once, then start webllm again:\n  sudo chown root:root "' + box + '" && sudo chmod 4755 "' + box + '"';
   }
   const last = text.trim().split('\n').filter(Boolean).pop() || '';
-  return 'webllm’s browser stopped' + (last ? ': ' + last.slice(0, 300) : '.') + '\nIts log: ' + logFile();
+  return 'webllm’s browser stopped' + (last ? ': ' + last.slice(0, 300) : '.') + '\nThe log: ' + log.file();
 }
 
-module.exports = { STANDALONE, browser, start, flags, hasScreen, whyNot, installLine, cpu, home, logFile };
+module.exports = { STANDALONE, TRY_AGAIN, browser, start, known, alive, isEngine, end, flags, hasScreen, whyNot, installLine, cpu, home, logFile, stateFile };

@@ -34,6 +34,7 @@ const COMMANDS = [
   { name: 'open', detail: 'Open this chat in your browser', also: ['browser'] },
   { name: 'status', detail: 'Chat, folder, settings and context', also: ['context', 'usage'] },
   { name: 'docs', detail: 'The guide, with known issues', also: ['issues', 'guide'] },
+  { name: 'log', detail: 'What went wrong, when something does not work', also: ['logs', 'errors'] },
   { name: 'api', detail: 'Build on WebLLM: your own harness, or a phone app', args: 'harness or phone' },
   { name: 'login', detail: 'Open DeepSeek’s sign-in window' },
   { name: 'logout', detail: 'Sign out of DeepSeek, to use another account' },
